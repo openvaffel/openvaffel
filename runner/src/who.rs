@@ -545,8 +545,10 @@ pub fn drafts_list(webview: tauri::Webview, who: State<Who>) -> Result<Value, St
 }
 
 /// Home opens an app being made (just started, or from its tile).
+/// Async: it adds webviews to the window, which deadlocks on Windows when
+/// done from a synchronous command (those run on the window's own thread).
 #[tauri::command]
-pub fn draft_show(id: String, webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
+pub async fn draft_show(id: String, webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
     let who = app.state::<Who>();
     if webview.label() != "main" || !who.home.manager {
         return Err("not allowed".into());
@@ -581,9 +583,10 @@ pub fn draft_full(open: bool, webview: tauri::Webview, app: AppHandle) -> Result
     Ok(())
 }
 
-/// The conversation's way back to Home.
+/// The conversation's way back to Home. Async for the same reason as
+/// `draft_show`: it removes webviews from the window.
 #[tauri::command]
-pub fn draft_home(webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
+pub async fn draft_home(webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
     let who = app.state::<Who>();
     if webview.label() != "talk" || !who.home.manager {
         return Err("not allowed".into());
