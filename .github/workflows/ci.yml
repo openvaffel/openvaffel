@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, windows]
+    branches: [main, 'windows**']
   pull_request:
 
 jobs:
@@ -40,6 +40,24 @@ jobs:
         run: |
           ./runner/scripts/bundle_windows.ps1
           ./tools/smoke/windows.ps1
+      - name: Setup opens OpenAs
+        shell: pwsh
+        run: |
+          $T = "$env:RUNNER_TEMP\oa-setup"
+          $env:OPENAS_ROOT = "$T\root"; $env:OPENAS_INSTALL_DIR = "$T\Apps"
+          & target\release\openas.exe setup
+          Write-Host "setup exit code: $LASTEXITCODE"
+          Start-Sleep 15
+          $procs = Get-Process | Where-Object { $_.Path -like "$T\Apps\*" }
+          foreach ($p in $procs) { Write-Host "RUNNING $($p.Id) $($p.Path) window=$($p.MainWindowHandle) title='$($p.MainWindowTitle)'" }
+          if (-not $procs) { Write-Host "RUNNING none" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("target\smoke\desktop-after-setup.png")
+          Get-ChildItem "$T\root" -Recurse -File | Select-Object -First 20 | ForEach-Object { Write-Host "FILE $($_.FullName)" }
+          $procs | Stop-Process -Force -ErrorAction SilentlyContinue
       - name: Keep the screenshot
         if: always()
         uses: actions/upload-artifact@v4
