@@ -5,13 +5,11 @@
 //! openas reinstall [app]           copy the current Runner into your apps again
 //! openas setup                     install the OpenAs window (list + New App)
 //! openas serve                     the Helper (apps start it when needed)
-//! openas mcp                       an MCP server on stdio, for any MCP client
 use anyhow::{bail, Result};
 use openas_core::{install, make, paths};
 use serde_json::json;
 
 mod helper;
-mod mcp;
 
 fn say(s: &str) {
     eprintln!("{s}");
@@ -133,9 +131,8 @@ summary: {}", f.summary);
         }
         ["setup"] => setup()?,
         ["serve"] => helper::serve()?,
-        ["mcp"] => mcp::serve()?,
         _ => bail!(
-            "usage:\n  openas new \"<what you want>\"\n  openas change <app> \"<change>\"\n  openas undo <app>\n  openas list\n  openas share <app>\n  openas import <file.openas>\n  openas reinstall [<app>]\n  openas setup\n  openas serve\n  openas mcp"
+            "usage:\n  openas new \"<what you want>\"\n  openas change <app> \"<change>\"\n  openas undo <app>\n  openas list\n  openas share <app>\n  openas import <file.openas>\n  openas reinstall [<app>]\n  openas setup\n  openas serve"
         ),
     }
     Ok(())

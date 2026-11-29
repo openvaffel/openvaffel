@@ -1,5 +1,5 @@
 //! OpenAs core: app folders, providers, making and changing apps, the load
-//! check and installing. The CLI, the Helper and the MCP server all use it.
+//! check and installing. The CLI and the Helper both use it.
 
 pub mod agent;
 pub mod check;

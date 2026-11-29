@@ -46,7 +46,7 @@ pub fn runner_exe() -> PathBuf {
 }
 
 /// The `openas` program that serves as the Helper: the one running now when
-/// that is it, else the one beside it (the MCP server and the Helper are the
+/// that is it, else the one beside it (the command and the Helper are the
 /// same program).
 pub fn helper_exe(current: &std::path::Path) -> PathBuf {
     if let Ok(h) = std::env::var("OPENAS_HELPER") {

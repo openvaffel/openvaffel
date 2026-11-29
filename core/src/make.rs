@@ -603,60 +603,6 @@ pub fn check_folder(folder: &Path) -> Result<Vec<String>> {
     Ok(problems)
 }
 
-/// An app someone else wrote (an MCP client's own model): check it and, if it
-/// passes, install it. Nothing is kept when it fails, so the writer can fix
-/// and try again.
-pub fn create_from(html: &str, svg: Option<&str>, source: &str) -> Result<Outcome> {
-    std::fs::create_dir_all(paths::apps())?;
-    let tmp = paths::apps().join(format!(".new-{}-{}", now(), std::process::id()));
-    std::fs::create_dir_all(tmp.join("app"))?;
-    std::fs::write(tmp.join("app/index.html"), html)?;
-    let problems = check_folder(&tmp)?;
-    let name = extract::title(html).unwrap_or_else(|| "New App".into());
-    let mut info = AppInfo {
-        id: String::new(),
-        name: name.clone(),
-        provider: source.into(),
-        model: source.into(),
-        created: now(),
-        installed: None,
-        cdhash: None,
-        shared: false,
-    };
-    if !problems.is_empty() {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Ok(Outcome {
-            info,
-            folder: PathBuf::new(),
-            spend: Spend::zero(),
-            problems,
-            warning: None,
-        });
-    }
-    let id = unique_id(&name);
-    let folder = paths::apps().join(&id);
-    let name = free_name(&name, &folder);
-    info.name = name.clone();
-    std::fs::rename(&tmp, &folder)?;
-    let svg = svg
-        .filter(|s| s.contains("<svg"))
-        .map(str::to_string)
-        .unwrap_or_else(|| install::fallback_icon(&id));
-    std::fs::write(folder.join("icon.svg"), &svg)?;
-    let app = install::install(&folder, &id, &name, &svg)?;
-    info.id = id;
-    info.cdhash = install::cdhash(&app);
-    info.installed = Some(app);
-    write_info(&folder, &info)?;
-    Ok(Outcome {
-        info,
-        folder,
-        spend: Spend::zero(),
-        problems,
-        warning: None,
-    })
-}
-
 /// A new version written by someone else: snapshot, check, and put the old
 /// version back if it fails. An open window reloads on success.
 pub fn update_from(app: &str, html: &str) -> Result<Outcome> {

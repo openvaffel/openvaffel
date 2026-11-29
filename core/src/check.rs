@@ -74,7 +74,7 @@ pub fn run(folder: &Path) -> Result<Report> {
         .arg(folder)
         .arg("--report")
         .arg(&report)
-        // Never onto our stdout: the MCP server speaks JSON-RPC there.
+        // Never onto our stdout: the commands print their own results there.
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
