@@ -26,7 +26,7 @@ pub(crate) fn bridge() -> String {
     format!("{BRIDGE_HEAD}{}{BRIDGE_TAIL}", powers::BRIDGE_JS)
 }
 
-/// For the change sheet and the manager window (both OpenAs' own pages).
+/// For the change sheet and the manager window (both OpenVaffel's own pages).
 pub(crate) fn oa_bridge(name: &str) -> String {
     format!(
         r#"(() => {{
@@ -73,7 +73,7 @@ pub(crate) const CHECK: &str = r#"
 "#;
 
 /// What a page may load. An app reaches the internet only once the person
-/// allowed it (`powers::net`), never because the model wrote so; OpenAs' own
+/// allowed it (`powers::net`), never because the model wrote so; OpenVaffel's own
 /// pages never do.
 /// `ipc:` and `ipc.localhost` are how the page talks to the Runner.
 pub(crate) fn policy(network: bool) -> String {

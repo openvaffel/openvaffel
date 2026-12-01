@@ -1,15 +1,15 @@
 //! Who a webview speaks for.
 //!
 //! An installed app's process is that one app, whichever of its webviews
-//! calls. OpenAs's own window also shows apps while they're made: there the
-//! home page (`main`) speaks for OpenAs, and the draft's page (`app`) and its
+//! calls. OpenVaffel's own window also shows apps while they're made: there the
+//! home page (`main`) speaks for OpenVaffel, and the draft's page (`app`) and its
 //! conversation (`talk`) speak for the draft, with a draft's limits, never
-//! OpenAs's. Every command that acts for someone asks here first; nothing
+//! OpenVaffel's. Every command that acts for someone asks here first; nothing
 //! reads the process's own identity directly (a test below holds that).
 
 use crate::*;
 
-/// An app being made, as OpenAs's window shows it.
+/// An app being made, as OpenVaffel's window shows it.
 #[derive(Clone)]
 pub(crate) struct Draft {
     pub(crate) app: Arc<App>,
@@ -88,7 +88,7 @@ impl Who {
     }
 }
 
-// ---- OpenAs's window: home, and the app being made ---------------------------
+// ---- OpenVaffel's window: home, and the app being made ---------------------------
 
 /// The drafts folder of this setup.
 fn apps_dir(home: &App) -> PathBuf {
@@ -189,7 +189,7 @@ pub(crate) fn drafts(home: &App) -> Vec<Value> {
     out
 }
 
-/// The draft's page: its own origin, so it shares nothing with OpenAs's pages.
+/// The draft's page: its own origin, so it shares nothing with OpenVaffel's pages.
 fn draft_url() -> WebviewUrl {
     #[cfg(windows)]
     return url("/index.html");
@@ -197,7 +197,7 @@ fn draft_url() -> WebviewUrl {
     WebviewUrl::CustomProtocol("app://draft/index.html".parse().unwrap())
 }
 
-/// Shows an app being made in OpenAs's window, in place of Home.
+/// Shows an app being made in OpenVaffel's window, in place of Home.
 pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
     let who = app.state::<Who>();
     if !who.home.manager {
@@ -225,7 +225,7 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
         making: true,
         env: who.home.env.clone(),
     };
-    // OpenAs is here to choose Save as App or Discard for it; while OpenAs
+    // OpenVaffel is here to choose Save as App or Discard for it; while OpenVaffel
     // runs, the build waits for that choice.
     let _ = std::fs::write(
         folder.with_extension("open"),
@@ -245,7 +245,7 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
         }
         None => {
             let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html"))
-                .initialization_script(oa_bridge("OpenAs"))
+                .initialization_script(oa_bridge("OpenVaffel"))
                 .on_navigation(|u| u.scheme() == "app" || u.host_str() == Some("app.localhost"))
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
             win.add_child(
@@ -315,7 +315,7 @@ pub(crate) fn go_home(app: &AppHandle, saved: Option<&str>) {
         let _ = a.close();
     }
     if let Some(w) = app.get_window("main") {
-        let _ = w.set_title("OpenAs");
+        let _ = w.set_title("OpenVaffel");
     }
     layout(app);
     if let Some(m) = app.get_webview("main") {
@@ -353,7 +353,7 @@ fn make_room(win: &tauri::Window) {
     let _ = win.set_position(tauri::LogicalPosition::new(x, y));
 }
 
-/// The bar across the top of OpenAs's window, and the panel the app being
+/// The bar across the top of OpenVaffel's window, and the panel the app being
 /// made sits in: the conversation page draws both to these numbers.
 pub(crate) const BAR_H: f64 = 52.0;
 const PANEL_INSET: f64 = 8.0;
@@ -533,7 +533,7 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
     });
 }
 
-// ---- Commands for OpenAs's window --------------------------------------------
+// ---- Commands for OpenVaffel's window --------------------------------------------
 
 /// Home asks for the apps being made, for its shelf.
 #[tauri::command]
@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn in_openas_only_home_speaks_for_openas() {
+    fn in_openvaffel_only_home_speaks_for_openvaffel() {
         let who = Who::new(app(true, false, "/home"), store());
         assert!(who.me_by_label("main").unwrap().manager);
         // No draft shown: the draft's labels speak for nobody.
@@ -663,7 +663,7 @@ mod tests {
     }
 
     /// Every command reaches its app through `Who`, so a draft's page in
-    /// OpenAs's window can never act as OpenAs. A command that takes the
+    /// OpenVaffel's window can never act as OpenVaffel. A command that takes the
     /// process's own `App` or `Store` straight from Tauri state fails this.
     #[test]
     fn no_command_reads_the_process_identity_directly() {

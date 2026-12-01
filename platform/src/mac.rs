@@ -29,6 +29,11 @@ pub fn default_install_dir() -> PathBuf {
         .join("Applications")
 }
 
+/// The same folder before the rename.
+pub fn old_default_install_dir() -> PathBuf {
+    default_install_dir()
+}
+
 pub fn runner_bundle_in(target: &Path) -> PathBuf {
     target.join("Runner.app")
 }
@@ -107,10 +112,11 @@ pub fn make_copy(
     }
     if who.manager {
         dict.insert("OAManager".into(), plist::Value::Boolean(true));
-        // OpenAs opens shared apps (.openas files).
+        // OpenVaffel opens shared apps (.vaffel files, and .openas files
+        // shared before the rename).
         let mut ty = plist::Dictionary::new();
-        ty.insert("UTTypeIdentifier".into(), s("app.openas.shared"));
-        ty.insert("UTTypeDescription".into(), s("OpenAs shared app"));
+        ty.insert("UTTypeIdentifier".into(), s("com.openvaffel.shared"));
+        ty.insert("UTTypeDescription".into(), s("OpenVaffel shared app"));
         ty.insert(
             "UTTypeConformsTo".into(),
             plist::Value::Array(vec![s("public.data"), s("public.archive")]),
@@ -118,7 +124,7 @@ pub fn make_copy(
         let mut tags = plist::Dictionary::new();
         tags.insert(
             "public.filename-extension".into(),
-            plist::Value::Array(vec![s("openas")]),
+            plist::Value::Array(vec![s("vaffel"), s("openas")]),
         );
         ty.insert(
             "UTTypeTagSpecification".into(),
@@ -129,12 +135,12 @@ pub fn make_copy(
             plist::Value::Array(vec![plist::Value::Dictionary(ty)]),
         );
         let mut doc = plist::Dictionary::new();
-        doc.insert("CFBundleTypeName".into(), s("OpenAs shared app"));
+        doc.insert("CFBundleTypeName".into(), s("OpenVaffel shared app"));
         doc.insert("CFBundleTypeRole".into(), s("Viewer"));
         doc.insert("LSHandlerRank".into(), s("Owner"));
         doc.insert(
             "LSItemContentTypes".into(),
-            plist::Value::Array(vec![s("app.openas.shared")]),
+            plist::Value::Array(vec![s("com.openvaffel.shared")]),
         );
         dict.insert(
             "CFBundleDocumentTypes".into(),
@@ -167,9 +173,9 @@ pub fn make_copy(
 
 fn plist_key(var: &str) -> Option<&'static str> {
     match var {
-        "OPENAS_ROOT" => Some("OARoot"),
-        "OPENAS_INSTALL_DIR" => Some("OAInstallDir"),
-        "OPENAS_ID_PREFIX" => Some("OAIdPrefix"),
+        "OPENVAFFEL_ROOT" => Some("OARoot"),
+        "OPENVAFFEL_INSTALL_DIR" => Some("OAInstallDir"),
+        "OPENVAFFEL_ID_PREFIX" => Some("OAIdPrefix"),
         _ => None,
     }
 }
@@ -205,7 +211,7 @@ pub fn making_copy(runner: &Path, dir: &Path) -> Result<PathBuf> {
     let plist = app.join("Contents/Info.plist");
     for cmd in [
         "Set :CFBundleName New app",
-        "Set :CFBundleIdentifier app.openas.making",
+        "Set :CFBundleIdentifier com.openvaffel.making",
     ] {
         let _ = Command::new("/usr/libexec/PlistBuddy")
             .args(["-c", cmd])

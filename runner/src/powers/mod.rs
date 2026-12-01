@@ -296,14 +296,14 @@ mod tests {
     #[cfg(windows)]
     fn wide_folders_are_refused_on_windows() {
         let home = dirs::home_dir().unwrap();
-        let app = home.join(r"AppData\Roaming\OpenAs\apps\x");
+        let app = home.join(r"AppData\Roaming\OpenVaffel\apps\x");
         assert!(too_wide(Path::new(r"C:\"), &app));
         assert!(too_wide(Path::new(r"D:\"), &app));
         assert!(too_wide(home.parent().unwrap(), &app));
         assert!(too_wide(&home, &app));
         assert!(too_wide(&home.join("AppData"), &app));
         assert!(too_wide(
-            &home.join(r"AppData\Local\Programs\OpenAs\Tea Timer"),
+            &home.join(r"AppData\Local\Programs\OpenVaffel\Tea Timer"),
             &app
         ));
         assert!(too_wide(Path::new(r"C:\Windows\System32"), &app));
@@ -316,13 +316,13 @@ mod tests {
     #[cfg(unix)]
     fn wide_folders_are_refused() {
         let home = dirs::home_dir().unwrap();
-        let app = home.join("Library/Application Support/OpenAs/apps/x");
+        let app = home.join("Library/Application Support/OpenVaffel/apps/x");
         assert!(too_wide(Path::new("/"), &app));
         assert!(too_wide(Path::new("/Users"), &app));
         assert!(too_wide(&home, &app));
         assert!(too_wide(&home.join("Library"), &app));
         assert!(too_wide(
-            &home.join("Library/Application Support/OpenAs"),
+            &home.join("Library/Application Support/OpenVaffel"),
             &app
         ));
         assert!(too_wide(Path::new("/Applications"), &app));

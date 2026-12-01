@@ -39,7 +39,7 @@ const ON_WINDOWS: [(&str, &str); 12] = [
     ("everyday ones like ⌘C", "everyday ones like Ctrl+C"),
     ("keyboard shortcuts a Mac user expects", "keyboard shortcuts a Windows user expects"),
     ("Feels like a Mac app", "Feels like a Windows app"),
-    ("OpenAs gives it the macOS icon shape, size and shadow", "OpenAs gives it a rounded shape, size and shadow"),
+    ("OpenVaffel gives it the macOS icon shape, size and shadow", "OpenVaffel gives it a rounded shape, size and shadow"),
 ];
 
 /// The builder's instructions for the system it runs on.
@@ -56,7 +56,8 @@ pub(super) fn builder_prompt() -> std::borrow::Cow<'static, str> {
 }
 pub const MODEL_DEFAULT: &str = "claude-opus-5-5";
 pub(super) fn model() -> String {
-    std::env::var("OPENAS_AGENT_MODEL").unwrap_or_else(|_| crate::model::settings().build_model)
+    openvaffel_platform::names::var("AGENT_MODEL")
+        .unwrap_or_else(|_| crate::model::settings().build_model)
 }
 /// The last backstop. A build normally ends long before: it finishes, or
 /// the progress checks below see it going in circles.
@@ -71,8 +72,9 @@ pub(super) const IDLE_STOP: usize = 32;
 /// work in small steps and keep polishing until the limit cuts them off.
 pub(super) const WRAP_UP: usize = 15;
 
+/// `OPENVAFFEL_<k>` (or `OPENAS_<k>`) as a number, else `d`.
 pub(super) fn env_f(k: &str, d: f64) -> f64 {
-    std::env::var(k)
+    openvaffel_platform::names::var(k)
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(d)

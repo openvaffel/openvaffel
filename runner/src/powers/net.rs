@@ -9,7 +9,7 @@
 //! version (or from before versions) asks again. A change being tried keeps
 //! its own answer in `.pending/permissions.json`: Discard drops it with the
 //! change, Save makes it the saved version's. The load check reads the
-//! stage's `network` as written by the Helper; a draft being tried in OpenAs
+//! stage's `network` as written by the Helper; a draft being tried in OpenVaffel
 //! is online once it asks (`.preview-internet`), and the installed app asks
 //! the person again at its first launch.
 
@@ -138,7 +138,7 @@ pub(crate) fn no_peers_config(
     }
 }
 
-/// A draft tried in OpenAs that asked for the internet.
+/// A draft tried in OpenVaffel that asked for the internet.
 pub(crate) fn preview_mark(folder: &Path) -> PathBuf {
     folder.join(".preview-internet")
 }
@@ -363,7 +363,7 @@ mod tests {
     fn what_each_window_may_reach() {
         let f = tmp("windows");
         assert!(!online(&me(&f, false, false)));
-        // A draft tried in OpenAs: online once it asked.
+        // A draft tried in OpenVaffel: online once it asked.
         assert!(!online(&me(&f, true, false)));
         std::fs::write(preview_mark(&f), "").unwrap();
         assert!(online(&me(&f, true, false)));

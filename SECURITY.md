@@ -1,6 +1,6 @@
 # Security
 
-OpenAs runs code that a model wrote. This page says what that code can and
+OpenVaffel runs code that a model wrote. This page says what that code can and
 can't reach, and where the limits are.
 
 ## What an app can do
@@ -36,13 +36,13 @@ whether or not its code asks.
 
 The internet limit is a content security policy in WebKit, not a firewall, and
 an app with full access can run programs that ignore it. While you try a new app
-in OpenAs before saving it, it gets the internet if it asks; the installed app
+in OpenVaffel before saving it, it gets the internet if it asks; the installed app
 asks you at its first launch. Apps made before the internet became a permission
 keep it for the version they run, until they change.
 
 ## Shared apps
 
-A `.openas` file holds an app's code and icon, never its data. Opening one
+A `.vaffel` file holds an app's code and icon, never its data. Opening one
 checks it before anything is installed: no links, only the expected files,
 `index.html` required, and limits on size and file count. A shared app starts
 with no permissions and can never get full access, even after you change it.
@@ -54,8 +54,8 @@ Making and changing apps goes through the Helper, a background process with a
 Unix socket only your user can open. It checks who is calling, from the
 calling process's id, its program and that program's bundle, and answers only:
 
-- the `openas` command itself;
-- the OpenAs window it installed (checked by its code signature hash);
+- the `openvaffel` command itself;
+- the OpenVaffel window it installed (checked by its code signature hash);
 - an app it installed, checked the same way, and only about that app (change,
   undo, versions and restore).
 
@@ -77,7 +77,7 @@ already running as your user, which could do anything you can.
 ## Keys, data and spending
 
 Provider keys are kept in the macOS Keychain and sent only to the provider you
-chose. Nothing goes to a server of ours; there isn't one. OpenAs stores keys
+chose. Nothing goes to a server of ours; there isn't one. OpenVaffel stores keys
 through Apple's `security` tool, so any program running as you, including an
 app you gave full access, can read them without a prompt. While a key is being
 saved it is briefly visible in the process list.

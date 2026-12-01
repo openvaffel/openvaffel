@@ -182,7 +182,7 @@ pub fn data_shape(folder: &Path) -> Option<String> {
 /// one app never replaces another. An app's own earlier copy doesn't count.
 fn free_name(name: &str, folder: &Path) -> String {
     let taken = |n: &str| {
-        let app = openas_platform::install_path(&paths::install_dir(), n);
+        let app = openvaffel_platform::install_path(&paths::install_dir(), n);
         app.exists() && !install::owned_by(&app, folder)
     };
     let name = &install::clean_name(name);
@@ -207,7 +207,7 @@ pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
     let name = &free_name(name, &folder);
     std::fs::rename(dir, &folder)?;
     let _ = std::fs::remove_file(folder.join("draft.json"));
-    // Tried online in OpenAs; the installed app asks the person itself.
+    // Tried online in OpenVaffel; the installed app asks the person itself.
     let _ = std::fs::remove_file(folder.join(".preview-internet"));
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&id));
@@ -235,7 +235,7 @@ pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
 }
 
 /// Leftovers nobody installed (a crash, a closed window) go after a day. A
-/// draft from the step-wise builder (it has making.json) is on OpenAs's shelf,
+/// draft from the step-wise builder (it has making.json) is on OpenVaffel's shelf,
 /// finished or not, and stays until the person saves or discards it.
 pub fn sweep_drafts() {
     for e in std::fs::read_dir(paths::apps())
@@ -275,10 +275,12 @@ pub fn rename(app: &str, name: &str) -> Result<AppInfo> {
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
     let path = install::install(&folder, &info.id, name, &svg)?;
-    if let Some(old) = info.installed.take().filter(|o| {
-        *o != path && openas_platform::is_install(o) && o.starts_with(paths::install_dir())
-    }) {
-        openas_platform::remove_install(&old);
+    if let Some(old) = info
+        .installed
+        .take()
+        .filter(|o| *o != path && openvaffel_platform::is_install(o) && paths::in_install_dir(o))
+    {
+        openvaffel_platform::remove_install(&old);
     }
     info.name = name.into();
     info.cdhash = install::cdhash(&path);
@@ -777,6 +779,15 @@ pub fn reinstall(app: &str) -> Result<AppInfo> {
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
     let path = install::install(&folder, &info.id, &info.name, &svg)?;
+    // A copy in the install folder from before the rename (Windows moved it
+    // from Programs\OpenAs) goes once the new one is in place.
+    if let Some(old) = info
+        .installed
+        .take()
+        .filter(|o| *o != path && openvaffel_platform::is_install(o) && paths::in_install_dir(o))
+    {
+        openvaffel_platform::remove_install(&old);
+    }
     info.cdhash = install::cdhash(&path);
     info.installed = Some(path);
     write_info(&folder, &info)?;
@@ -789,7 +800,7 @@ mod tests {
     #[test]
     fn versions_are_named_capped_and_reversible() {
         let root = std::env::temp_dir().join(format!("oa-versions-{}", std::process::id()));
-        std::env::set_var("OPENAS_ROOT", &root);
+        std::env::set_var("OPENVAFFEL_ROOT", &root);
         // A brand-new setup has nothing to carry over and says so at once,
         // so an app made before the next command is never stamped online.
         let _ = std::fs::remove_dir_all(&root);
@@ -890,7 +901,7 @@ mod tests {
         .unwrap();
         migrate_internet().unwrap();
         assert!(read_net(&later).is_none());
-        std::env::remove_var("OPENAS_ROOT");
+        std::env::remove_var("OPENVAFFEL_ROOT");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -926,7 +937,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oa-names-{}", std::process::id()));
         let apps = dir.join("Applications");
         // An installed copy of "Habits" that belongs to /x/apps/habits.
-        let habits = openas_platform::install_path(&apps, "Habits");
+        let habits = openvaffel_platform::install_path(&apps, "Habits");
         #[cfg(target_os = "macos")]
         {
             std::fs::create_dir_all(habits.join("Contents")).unwrap();
@@ -943,16 +954,16 @@ mod tests {
         {
             std::fs::create_dir_all(&habits).unwrap();
             std::fs::write(
-                habits.join("openas-app.json"),
-                r#"{"folder":"/x/apps/habits","name":"Habits","id":"app.openas.habits"}"#,
+                habits.join("openvaffel-app.json"),
+                r#"{"folder":"/x/apps/habits","name":"Habits","id":"com.openvaffel.habits"}"#,
             )
             .unwrap();
         }
-        std::env::set_var("OPENAS_INSTALL_DIR", &apps);
+        std::env::set_var("OPENVAFFEL_INSTALL_DIR", &apps);
         assert_eq!(free_name("Habits", Path::new("/x/apps/other")), "Habits 2");
         assert_eq!(free_name("Habits", Path::new("/x/apps/habits")), "Habits"); // its own copy
         assert_eq!(free_name("Notes", Path::new("/x/apps/other")), "Notes");
-        std::env::remove_var("OPENAS_INSTALL_DIR");
+        std::env::remove_var("OPENVAFFEL_INSTALL_DIR");
         let _ = std::fs::remove_dir_all(dir);
     }
 

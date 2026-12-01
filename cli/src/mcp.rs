@@ -1,4 +1,4 @@
-//! `openas mcp`: an MCP server over stdio, so any MCP client (Open WebUI,
+//! `openvaffel mcp`: an MCP server over stdio, so any MCP client (Open WebUI,
 //! Goose, Jan, LM Studio, Claude, Cursor…) can make apps with its own model.
 //! The client's model writes the HTML; we check it, install it, and hand
 //! back what broke so it can fix it. No key, no provider: the user's own
@@ -7,10 +7,10 @@
 use std::io::{BufRead, Write};
 
 use anyhow::{anyhow, Result};
-use openas_core::make;
+use openvaffel_core::make;
 use serde_json::{json, Value};
 
-const INSTRUCTIONS: &str = "OpenAs turns one HTML file into a real desktop app with its own window, name, icon and notifications. \
+const INSTRUCTIONS: &str = "OpenVaffel turns one HTML file into a real desktop app with its own window, name, icon and notifications. \
 Call get_app_format first and follow it exactly. Then create_app with the file and an SVG icon. \
 If it returns problems, fix them and call create_app again. To change an app, read_app, then update_app with the complete new file; \
 the user's saved data is kept, so keep using the same app.store keys.";
@@ -54,7 +54,7 @@ fn call(name: &str, a: &Value) -> Result<String> {
                 return Ok(format!("Not installed. Fix these and call create_app again:\n- {}", o.problems.join("\n- ")));
             }
             if let Some(p) = &o.info.installed {
-                let _ = openas_platform::launch(p, false);
+                let _ = openvaffel_platform::launch(p, false);
             }
             format!("Installed \"{}\" (id {}) and opened it.", o.info.name, o.info.id)
         }
@@ -83,7 +83,7 @@ fn call(name: &str, a: &Value) -> Result<String> {
         "open_app" => {
             let info = make::read_info(&make::find(s("app")?)?)?;
             let p = info.installed.ok_or_else(|| anyhow!("not installed"))?;
-            openas_platform::launch(&p, false)?;
+            openvaffel_platform::launch(&p, false)?;
             format!("Opened \"{}\".", info.name)
         }
         _ => return Err(anyhow!("unknown tool {name}")),
@@ -110,7 +110,7 @@ pub fn serve() -> Result<()> {
             "initialize" => Ok(json!({
                 "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "openas", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "openvaffel", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS
             })),
             "ping" => Ok(json!({})),

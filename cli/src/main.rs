@@ -1,13 +1,13 @@
-//! openas new "<what you want>"     make an app and install it
-//! openas change <app> "<change>"   change an app (its data is kept)
-//! openas undo <app>                put back the version before the last change
-//! openas list                      your apps
-//! openas reinstall [app]           copy the current Runner into your apps again
-//! openas setup                     install the OpenAs window (list + New App)
-//! openas serve                     the Helper (apps start it when needed)
-//! openas mcp                       an MCP server on stdio, for any MCP client
+//! openvaffel new "<what you want>"     make an app and install it
+//! openvaffel change <app> "<change>"   change an app (its data is kept)
+//! openvaffel undo <app>                put back the version before the last change
+//! openvaffel list                      your apps
+//! openvaffel reinstall [app]           copy the current Runner into your apps again
+//! openvaffel setup                     install the OpenVaffel window (list + New App)
+//! openvaffel serve                     the Helper (apps start it when needed)
+//! openvaffel mcp                       an MCP server on stdio, for any MCP client
 use anyhow::{bail, Result};
-use openas_core::{install, make, paths};
+use openvaffel_core::{install, make, paths};
 use serde_json::json;
 
 mod helper;
@@ -19,14 +19,34 @@ fn say(s: &str) {
 
 const MANAGER_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#0B0B0C"/><circle cx="422.5" cy="512" r="179" fill="none" stroke="#FFFFFF" stroke-width="128"/><rect x="716.5" y="627" width="128" height="128" fill="#FF4A1C"/></svg>"##;
 
-/// Installs "OpenAs" itself: a Runner copy marked as the manager, recorded
+/// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
 /// so the Helper trusts exactly this copy to make apps.
 fn setup() -> Result<()> {
     let folder = paths::root().join("manager");
     std::fs::create_dir_all(folder.join("app"))?;
     // A second copy (the proof of concept) takes its own name, so it never replaces the first.
-    let name = std::env::var("OPENAS_MANAGER_NAME").unwrap_or_else(|_| "OpenAs".into());
+    let name =
+        openvaffel_platform::names::var("MANAGER_NAME").unwrap_or_else(|_| "OpenVaffel".into());
     let app = install::install_as(&folder, "manager", &name, MANAGER_ICON, true)?;
+    // The person's own OpenAs.app from before the rename goes, now that
+    // OpenVaffel.app is in its place: only the copy manager.json records,
+    // only if it has the old manager id and belongs to this setup, and never
+    // for a second copy with its own name (OPENVAFFEL_MANAGER_NAME).
+    let old_manager = format!("{}manager", openvaffel_platform::names::OLD_ID_PREFIX);
+    if let Some(old) = helper::manager_record()
+        .and_then(|m| m.get("installed")?.as_str().map(std::path::PathBuf::from))
+        .filter(|old| {
+            openvaffel_platform::names::env("MANAGER_NAME").is_none()
+                && *old != app
+                && openvaffel_platform::is_install(old)
+                && paths::in_install_dir(old)
+                && install::owned_by(old, &folder)
+                && openvaffel_platform::read_identity(old).is_some_and(|w| w.id == old_manager)
+        })
+    {
+        openvaffel_platform::remove_install(&old);
+        eprintln!("Removed {}", old.display());
+    }
     let record = json!({ "installed": app, "cdhash": install::cdhash(&app) });
     std::fs::write(
         paths::root().join("manager.json"),
@@ -34,7 +54,7 @@ fn setup() -> Result<()> {
     )?;
     eprintln!("Installed {}", app.display());
     // In the background, so it never takes over the screen.
-    openas_platform::launch(&app, true)?;
+    openvaffel_platform::launch(&app, true)?;
     Ok(())
 }
 
@@ -44,11 +64,13 @@ fn main() -> Result<()> {
     if let Err(e) = make::migrate_internet() {
         eprintln!("couldn't carry the apps' internet setting over: {e}");
     }
+    // Keys saved when this was called OpenAs, once.
+    openvaffel_core::keys::carry_over();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         // Builds an app with the step-wise builder (same limits as the window)
         // and installs it.
         ["new", prompt] => {
-            let (ws, f) = openas_core::agent::new_draft(prompt, &make::Events::lines(&say))?;
+            let (ws, f) = openvaffel_core::agent::new_draft(prompt, &make::Events::lines(&say))?;
             if let Some(why) = &f.unfinished {
                 eprintln!("It stopped before it was finished: {why}");
             }
@@ -57,45 +79,45 @@ fn main() -> Result<()> {
 summary: {}", info.name, f.summary);
             if let Some(p) = &info.installed {
                 // A test run never brings a window in front of the person.
-                let quiet = std::env::var("OPENAS_QUIET_WINDOW").is_ok();
-                openas_platform::launch(p, quiet)?;
+                let quiet = openvaffel_platform::names::var("QUIET_WINDOW").is_ok();
+                openvaffel_platform::launch(p, quiet)?;
             }
         }
         // A change, kept straight away (in the app's column it waits for Save).
         ["change", app, request] => {
-            let (_, f) = openas_core::agent::change(app, request, &make::Events::lines(&say))?;
-            openas_core::agent::save_change(app)?;
+            let (_, f) = openvaffel_core::agent::change(app, request, &make::Events::lines(&say))?;
+            openvaffel_core::agent::save_change(app)?;
             println!("changed: {app}
 summary: {}", f.summary);
         }
         ["make-start", request] => {
-            let ws = openas_core::agent::start_make(request, &std::env::current_exe()?, true)?;
+            let ws = openvaffel_core::agent::start_make(request, &std::env::current_exe()?, true)?;
             println!("{}", ws.display());
         }
         // Share an app as one file (code and icon, never data), or install one.
-        ["share", app] => println!("{}", openas_core::share::export(&make::find(app)?, None)?.display()),
-        ["share", app, dir] => println!("{}", openas_core::share::export(&make::find(app)?, Some(std::path::Path::new(dir)))?.display()),
+        ["share", app] => println!("{}", openvaffel_core::share::export(&make::find(app)?, None)?.display()),
+        ["share", app, dir] => println!("{}", openvaffel_core::share::export(&make::find(app)?, Some(std::path::Path::new(dir)))?.display()),
         ["import", file] => {
-            let r = openas_core::share::open(std::path::Path::new(file))?;
-            let info = openas_core::share::install(&r, &r.name.clone())?;
+            let r = openvaffel_core::share::open(std::path::Path::new(file))?;
+            let info = openvaffel_core::share::install(&r, &r.name.clone())?;
             println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default());
         }
-        ["make-run", draft] => openas_core::agent::make_run(std::path::Path::new(draft))?,
+        ["make-run", draft] => openvaffel_core::agent::make_run(std::path::Path::new(draft))?,
         ["keep", draft, name] => {
             let info = make::install_draft(std::path::Path::new(draft), name)?;
             println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default());
         }
         // Development: an icon as it will look installed.
         ["icon-preview", svg, png] => {
-            openas_core::install::render_png(&std::fs::read_to_string(svg)?, std::path::Path::new(png))?;
+            openvaffel_core::install::render_png(&std::fs::read_to_string(svg)?, std::path::Path::new(png))?;
         }
         ["icon-preview", svg, png, px] => {
-            openas_core::install::shaped(&std::fs::read_to_string(svg)?, px.parse()?)?.save_png(png)?;
+            openvaffel_core::install::shaped(&std::fs::read_to_string(svg)?, px.parse()?)?.save_png(png)?;
         }
         // Development: what making one app would cost with this model.
-        ["estimate", provider, model] => println!("{}", openas_core::agent::estimate(provider, model).map_or("unknown".into(), |v| v.to_string())),
+        ["estimate", provider, model] => println!("{}", openvaffel_core::agent::estimate(provider, model).map_or("unknown".into(), |v| v.to_string())),
         ["spent"] => {
-            let (total, v) = openas_core::agent::spent();
+            let (total, v) = openvaffel_core::agent::spent();
             println!("total ${total:.2}\n{}", serde_json::to_string_pretty(&v["jobs"]).unwrap_or_default());
         }
         ["undo", app] => {
@@ -122,10 +144,10 @@ summary: {}", f.summary);
         }
         ["import-key"] => {
             // Moves keys from an old .env into the Keychain, without printing them.
-            for (id, p) in openas_core::model::providers()? {
+            for (id, p) in openvaffel_core::model::providers()? {
                 if let Some(var) = &p.key_env {
-                    if let Some(k) = openas_core::model::legacy_key(var) {
-                        openas_core::keys::set(&id, &k)?;
+                    if let Some(k) = openvaffel_core::model::legacy_key(var) {
+                        openvaffel_core::keys::set(&id, &k)?;
                         eprintln!("Saved the {} key in the Keychain.", p.name);
                     }
                 }
@@ -135,7 +157,7 @@ summary: {}", f.summary);
         ["serve"] => helper::serve()?,
         ["mcp"] => mcp::serve()?,
         _ => bail!(
-            "usage:\n  openas new \"<what you want>\"\n  openas change <app> \"<change>\"\n  openas undo <app>\n  openas list\n  openas share <app>\n  openas import <file.openas>\n  openas reinstall [<app>]\n  openas setup\n  openas serve\n  openas mcp"
+            "usage:\n  openvaffel new \"<what you want>\"\n  openvaffel change <app> \"<change>\"\n  openvaffel undo <app>\n  openvaffel list\n  openvaffel share <app>\n  openvaffel import <file.vaffel>\n  openvaffel reinstall [<app>]\n  openvaffel setup\n  openvaffel serve\n  openvaffel mcp"
         ),
     }
     Ok(())

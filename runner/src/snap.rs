@@ -95,7 +95,7 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let seen_p = seen.clone();
     let dir_p = dir.clone();
-    context.config_mut().identifier = "app.openas.snap".into();
+    context.config_mut().identifier = "com.openvaffel.snap".into();
     #[allow(unused_mut)]
     let mut app = tauri::Builder::default()
         .register_uri_scheme_protocol("app", move |_ctx, req| {
@@ -282,7 +282,7 @@ fn screenshot(win: &tauri::WebviewWindow, tx: std::sync::mpsc::Sender<Option<Vec
         // SAFETY: the controller belongs to this live web view, on its thread.
         let core = unsafe { p.controller().CoreWebView2() };
         match core {
-            Ok(core) => openas_platform::capture::png(
+            Ok(core) => openvaffel_platform::capture::png(
                 &core,
                 Box::new(move |png| {
                     let _ = tx.send(png);

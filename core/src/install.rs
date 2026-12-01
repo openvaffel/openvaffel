@@ -7,13 +7,40 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::paths;
 
-/// `app.openas.<slug>`: stable for the app's folder, so reinstalling keeps
+/// `com.openvaffel.<slug>`: stable for the app's folder, so reinstalling keeps
 /// its notification settings and Dock place.
-/// `OPENAS_ID_PREFIX` keeps a test setup's apps apart from the real ones
+/// `OPENVAFFEL_ID_PREFIX` keeps a test setup's apps apart from the real ones
 /// (Launch Services knows apps by this id).
 pub fn bundle_id(app_id: &str) -> String {
-    let prefix = std::env::var("OPENAS_ID_PREFIX").unwrap_or_else(|_| "app.openas.".into());
+    let prefix = openvaffel_platform::names::var("ID_PREFIX")
+        .unwrap_or_else(|_| openvaffel_platform::names::ID_PREFIX.into());
     format!("{prefix}{app_id}")
+}
+
+/// The id for this app's copy at `dest`. A copy installed before the rename
+/// (`app.openas.<slug>`) keeps its id when the app is installed again (a
+/// reinstall, a new name, a new install folder), so it keeps its
+/// notification settings and Dock place; every new copy gets `bundle_id`.
+/// The old copy is found at `dest` or where the app's app.json says.
+fn id_for(dest: &Path, folder: &Path, app_id: &str) -> String {
+    let recorded = crate::make::read_info(folder)
+        .ok()
+        .and_then(|i| i.installed);
+    [Some(dest.to_path_buf()), recorded]
+        .into_iter()
+        .flatten()
+        .filter(|copy| owned_by(copy, folder))
+        .filter_map(|copy| openvaffel_platform::read_identity(&copy))
+        .map(|who| who.id)
+        .find(|id| is_old_id_of(id, app_id))
+        .unwrap_or_else(|| bundle_id(app_id))
+}
+
+/// Whether `id` is the pre-rename id of `app_id` (`app.openas.<slug>`, or
+/// `app.openas.<test prefix>.<slug>`).
+fn is_old_id_of(id: &str, app_id: &str) -> bool {
+    id.strip_prefix(openvaffel_platform::names::OLD_ID_PREFIX)
+        .is_some_and(|rest| rest == app_id || rest.ends_with(&format!(".{app_id}")))
 }
 
 /// The icon as macOS draws app icons: the artwork inside the system's rounded
@@ -131,7 +158,7 @@ pub fn render_png(svg: &str, out: &Path) -> Result<()> {
 /// of the folder on Windows): what the Helper checks a caller against, so
 /// only the exact copy it installed is trusted.
 pub fn cdhash(app: &Path) -> Option<String> {
-    openas_platform::seal(app)
+    openvaffel_platform::seal(app)
 }
 
 /// The name an app's bundle gets: no path characters, no invisible or control
@@ -167,7 +194,7 @@ pub fn clean_name(name: &str) -> String {
     if n.is_empty() {
         return "New App".into();
     }
-    if openas_platform::allowed_name(n) {
+    if openvaffel_platform::allowed_name(n) {
         return n.into();
     }
     // Windows refuses more: <>"|?* in names, a trailing dot, CON and friends.
@@ -175,7 +202,7 @@ pub fn clean_name(name: &str) -> String {
     let n = n.trim_end_matches(['.', ' ']).trim();
     if n.is_empty() {
         "New App".into()
-    } else if openas_platform::allowed_name(n) {
+    } else if openvaffel_platform::allowed_name(n) {
         n.into()
     } else {
         format!("{n} App")
@@ -185,7 +212,7 @@ pub fn clean_name(name: &str) -> String {
 /// Whether an installed copy belongs to the app kept in `folder`.
 pub fn owned_by(app: &Path, folder: &Path) -> bool {
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    openas_platform::read_identity(app)
+    openvaffel_platform::read_identity(app)
         .is_some_and(|who| who.folder == folder || canon(&who.folder) == canon(folder))
 }
 
@@ -193,7 +220,7 @@ pub fn install(folder: &Path, app_id: &str, name: &str, svg: &str) -> Result<Pat
     install_as(folder, app_id, name, svg, false)
 }
 
-/// `manager`: the OpenAs window itself (the list and New App), which may
+/// `manager`: the OpenVaffel window itself (the list and New App), which may
 /// ask the Helper to make apps. Every other copy may only change itself.
 pub fn install_as(
     folder: &Path,
@@ -212,7 +239,7 @@ pub fn install_as(
     let dest_dir = paths::install_dir();
     std::fs::create_dir_all(&dest_dir)?;
     let safe_name = clean_name(name);
-    let app = openas_platform::install_path(&dest_dir, &safe_name);
+    let app = openvaffel_platform::install_path(&dest_dir, &safe_name);
     // Only ever replace this app's own copy, never another app of that name.
     if app.exists() && !owned_by(&app, folder) {
         bail!("An app called \u{201c}{safe_name}\u{201d} is already installed");
@@ -223,10 +250,10 @@ pub fn install_as(
     } else {
         fallback_icon(app_id)
     };
-    let who = openas_platform::Identity {
+    let who = openvaffel_platform::Identity {
         folder: folder.to_path_buf(),
         name: safe_name.clone(),
-        id: bundle_id(app_id),
+        id: id_for(&app, folder, app_id),
         // Where to find the Helper when the app's menu needs it.
         helper: std::env::current_exe()
             .ok()
@@ -235,13 +262,16 @@ pub fn install_as(
         // Apps opened from the Finder or Start menu get no environment, so a
         // non-default setup (a test root) travels in the copy and on to the
         // Helper it starts.
-        env: openas_platform::CARRIED_ENV
+        env: openvaffel_platform::CARRIED_ENV
             .iter()
-            .filter_map(|var| Some((var.to_string(), std::env::var(var).ok()?)))
+            .filter_map(|var| {
+                let name = var.strip_prefix("OPENVAFFEL_")?;
+                Some((var.to_string(), openvaffel_platform::names::env(name)?))
+            })
             .collect(),
     };
     let icon = |px: u32| -> Result<Vec<u8>> { Ok(shaped(&svg, px)?.encode_png()?) };
-    openas_platform::make_copy(&runner, &app, &who, &icon)?;
+    openvaffel_platform::make_copy(&runner, &app, &who, &icon)?;
     let _ = render_png(&svg, &folder.join("icon.png"));
     Ok(app)
 }
@@ -252,9 +282,9 @@ mod tests {
 
     #[test]
     fn names_lose_path_and_invisible_characters() {
-        assert_eq!(clean_name("OpenAs:"), "OpenAs");
+        assert_eq!(clean_name("OpenVaffel:"), "OpenVaffel");
         assert_eq!(clean_name("a/b\\c"), "abc");
-        assert_eq!(clean_name("Open\u{200B}As"), "OpenAs");
+        assert_eq!(clean_name("Open\u{200B}Vaffel"), "OpenVaffel");
         assert_eq!(clean_name("  ..hidden "), "hidden");
         assert_eq!(clean_name("/:"), "New App");
         assert_eq!(clean_name(&"x".repeat(80)).len(), 60);
@@ -282,8 +312,64 @@ mod tests {
             .unwrap();
         assert!(owned_by(&tmp.join("X.app"), Path::new("/x/apps/mine")));
         assert!(!owned_by(&tmp.join("X.app"), Path::new("/x/apps/other")));
-        // Not an OpenAs app at all.
+        // Not an OpenVaffel app at all.
         assert!(!owned_by(&tmp.join("Nope.app"), Path::new("/x/apps/mine")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn only_an_apps_own_old_id_carries_over() {
+        assert!(is_old_id_of("app.openas.tea", "tea"));
+        assert!(is_old_id_of("app.openas.dev.tea", "tea"));
+        assert!(!is_old_id_of("app.openas.tea", "coffee"));
+        assert!(!is_old_id_of("app.openas.greentea", "tea"));
+        assert!(!is_old_id_of("com.openvaffel.tea", "tea"));
+        assert!(!is_old_id_of("com.example.tea", "tea"));
+    }
+
+    /// A copy installed before the rename keeps its id when installed again;
+    /// a new copy, or one that belongs to another app, gets the new one.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_copy_from_before_the_rename_keeps_its_id() {
+        let tmp = std::env::temp_dir().join(format!("ov-oldid-{}", std::process::id()));
+        let app = tmp.join("Tea.app");
+        std::fs::create_dir_all(app.join("Contents")).unwrap();
+        let folder = tmp.join("apps/tea");
+        let mut d = plist::Dictionary::new();
+        d.insert(
+            "OAAppFolder".into(),
+            plist::Value::String(folder.to_string_lossy().into_owned()),
+        );
+        d.insert(
+            "CFBundleIdentifier".into(),
+            plist::Value::String("app.openas.tea".into()),
+        );
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        assert_eq!(id_for(&app, &folder, "tea"), "app.openas.tea");
+        assert_eq!(
+            id_for(&app, &tmp.join("apps/other"), "tea"),
+            bundle_id("tea")
+        );
+        assert_eq!(
+            id_for(&tmp.join("New.app"), &folder, "tea"),
+            bundle_id("tea")
+        );
+        // A new name: the copy app.json records still lends its id.
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("app.json"),
+            serde_json::json!({ "id": "tea", "name": "Tea", "provider": "x", "model": "x",
+                "created": 0, "installed": app })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            id_for(&tmp.join("Green Tea.app"), &folder, "tea"),
+            "app.openas.tea"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

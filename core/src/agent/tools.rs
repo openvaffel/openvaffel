@@ -371,9 +371,9 @@ fn shrink_png(from: &Path, to: &Path, max: u32) -> Result<()> {
 }
 
 /// The builder's eyes: the Runner in snap mode (runner/src/snap.rs), or a
-/// stand-in taking the same arguments (OPENAS_SNAP, for tests).
+/// stand-in taking the same arguments (OPENVAFFEL_SNAP, for tests).
 pub(super) fn snap_command() -> Command {
-    match std::env::var("OPENAS_SNAP") {
+    match openvaffel_platform::names::var("SNAP") {
         Ok(p) => Command::new(p),
         Err(_) => {
             let mut c = Command::new(paths::runner_exe());

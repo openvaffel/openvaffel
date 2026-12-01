@@ -1,4 +1,4 @@
-//! OpenAs core: app folders, providers, making and changing apps, the load
+//! OpenVaffel core: app folders, providers, making and changing apps, the load
 //! check and installing. The CLI, the Helper and the MCP server all use it.
 
 pub mod agent;

@@ -106,7 +106,7 @@ pub fn settings() -> Settings {
 }
 
 /// A provider's key: from the environment (for scripts), else the Keychain
-/// (entered in the OpenAs window).
+/// (entered in the OpenVaffel window).
 pub fn key_for(provider_id: &str, var: &str) -> Option<String> {
     std::env::var(var)
         .ok()
@@ -175,7 +175,7 @@ impl Client {
         let key = match &provider.key_env {
             Some(var) => Some(key_for(provider_id, var).ok_or_else(|| {
                 anyhow!(
-                    "No key for {} yet. Add one in OpenAs ▸ Model.",
+                    "No key for {} yet. Add one in OpenVaffel ▸ Model.",
                     provider.name
                 )
             })?),

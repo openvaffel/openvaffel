@@ -9,10 +9,10 @@ pub(crate) struct Job {
     pub(crate) thought: Option<String>,
     pub(crate) done: Option<Value>,
     /// The connection, so Stop can cut it (the Helper then stops the model).
-    pub(crate) conn: Option<openas_platform::ipc::Stopper>,
+    pub(crate) conn: Option<openvaffel_platform::ipc::Stopper>,
 }
 
-/// Shared app files opened with OpenAs (Finder, a double-click), waiting
+/// Shared app files opened with OpenVaffel (Finder, a double-click), waiting
 /// for the home window to show them.
 #[derive(Default)]
 pub(crate) struct Inbox(pub(crate) Mutex<Vec<String>>);
@@ -49,7 +49,7 @@ pub(crate) fn helper_request(
     req: &Value,
     job: &Arc<Mutex<Job>>,
 ) -> Result<Value, String> {
-    use openas_platform::ipc;
+    use openvaffel_platform::ipc;
     use std::io::{BufRead, BufReader, Write};
     let root = root(me);
     let connect = || ipc::connect(&root);
@@ -59,15 +59,15 @@ pub(crate) fn helper_request(
             let helper = me
                 .helper
                 .clone()
-                .ok_or("this app doesn't know where OpenAs is")?;
-            openas_platform::proc::background(&mut std::process::Command::new(&helper))
+                .ok_or("this app doesn't know where OpenVaffel is")?;
+            openvaffel_platform::proc::background(&mut std::process::Command::new(&helper))
                 .arg("serve")
                 .envs(me.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .map_err(|e| format!("couldn't start OpenAs ({}): {e}", helper.display()))?;
+                .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
             let mut tries = 0;
             loop {
                 std::thread::sleep(Duration::from_millis(100));
@@ -76,7 +76,7 @@ pub(crate) fn helper_request(
                 }
                 tries += 1;
                 if tries > 50 {
-                    return Err("OpenAs didn't start".into());
+                    return Err("OpenVaffel didn't start".into());
                 }
             }
         }
@@ -116,7 +116,7 @@ pub(crate) fn helper_request(
         {
             "Stopped.".into()
         } else {
-            "OpenAs stopped answering".into()
+            "OpenVaffel stopped answering".into()
         },
     )
 }
@@ -149,7 +149,7 @@ pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<
     }
 }
 
-/// Whether a window may follow (poll, stop) jobs: OpenAs' own sheets and
+/// Whether a window may follow (poll, stop) jobs: OpenVaffel's own sheets and
 /// the manager's window. An app's page may not.
 pub(crate) fn may_follow(webview: &tauri::Webview, me: &App) -> Result<(), String> {
     match webview.label() {
@@ -169,7 +169,7 @@ pub(crate) fn start_job(app: &AppHandle, req: Value) -> u64 {
         .insert(id, job.clone());
     let handle = app.clone();
     std::thread::spawn(move || {
-        // The connection is this process's own: the Helper knows OpenAs and
+        // The connection is this process's own: the Helper knows OpenVaffel and
         // each app by the process that calls. What a webview may ask was
         // settled by `vet` before the job started.
         let me = handle.state::<Who>().home.clone();

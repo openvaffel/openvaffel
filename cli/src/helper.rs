@@ -7,8 +7,8 @@
 //!
 //! Who's calling (S4): the peer's process id, its executable, and that
 //! executable's bundle. A caller is trusted only as
-//! - the owner: this same `openas` binary (the command line);
-//! - the manager: the "OpenAs" copy recorded in `<root>/manager.json`;
+//! - the owner: this same `openvaffel` binary (the command line);
+//! - the manager: the "OpenVaffel" copy recorded in `<root>/manager.json`;
 //! - an app: an installed copy recorded in some app's `app.json`, whose code
 //!   hash still matches the one taken at install. An app may change and undo
 //!   only itself.
@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use openas_core::{make, model, paths};
-use openas_platform::ipc::{Conn, Listener};
+use openvaffel_core::{make, model, paths};
+use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
 
 const IDLE_EXIT: Duration = Duration::from_secs(600);
@@ -51,7 +51,7 @@ fn same(a: &Path, b: &Path) -> bool {
 }
 
 fn trusted_copy(bundle: &Path, recorded: Option<&str>) -> bool {
-    recorded.is_some_and(|want| openas_platform::sealed(bundle, want))
+    recorded.is_some_and(|want| openvaffel_platform::sealed(bundle, want))
 }
 
 pub fn manager_record() -> Option<Value> {
@@ -65,8 +65,8 @@ fn identify(conn: &Conn) -> Result<Caller> {
     if same(&exe, &std::env::current_exe()?) {
         return Ok(Caller::Owner);
     }
-    let bundle = openas_platform::bundle_of(&exe)
-        .ok_or_else(|| anyhow!("{} is not an OpenAs app", exe.display()))?;
+    let bundle = openvaffel_platform::bundle_of(&exe)
+        .ok_or_else(|| anyhow!("{} is not an OpenVaffel app", exe.display()))?;
     if let Some(m) = manager_record() {
         if m.get("installed")
             .and_then(Value::as_str)
@@ -84,7 +84,7 @@ fn identify(conn: &Conn) -> Result<Caller> {
         }
     }
     bail!(
-        "{} is not an app OpenAs installed (or it was modified)",
+        "{} is not an app OpenVaffel installed (or it was modified)",
         bundle.display()
     )
 }
@@ -132,7 +132,7 @@ pub enum Request {
     /// in its own window while it's made.
     Make {
         request: String,
-        /// Open the separate making window. OpenAs's own window sends false:
+        /// Open the separate making window. OpenVaffel's own window sends false:
         /// it shows the draft in place.
         #[serde(default = "yes")]
         window: bool,
@@ -257,7 +257,8 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
     }
     match req {
         Request::Make { request, window } => {
-            let ws = openas_core::agent::start_make(&request, &std::env::current_exe()?, window)?;
+            let ws =
+                openvaffel_core::agent::start_make(&request, &std::env::current_exe()?, window)?;
             Ok(json!({ "draft": ws.file_name().map(|f| f.to_string_lossy().into_owned()) }))
         }
         Request::Rename { app, name } => {
@@ -265,25 +266,25 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(json!({ "id": info.id, "name": info.name }))
         }
         Request::Change { app, request } => {
-            let (_, f) = openas_core::agent::change(&app, &request, ev)?;
+            let (_, f) = openvaffel_core::agent::change(&app, &request, ev)?;
             Ok(json!({ "id": app, "problems": [], "summary": f.summary, "pending": true }))
         }
         Request::SaveChange { app } => {
-            openas_core::agent::save_change(&app)?;
+            openvaffel_core::agent::save_change(&app)?;
             Ok(json!({ "saved": true }))
         }
         Request::DiscardChange { app } => {
-            openas_core::agent::discard_change(&app)?;
+            openvaffel_core::agent::discard_change(&app)?;
             Ok(json!({ "discarded": true }))
         }
         Request::Versions { app } => Ok(json!({ "versions": make::versions(&app)? })),
         Request::Restore { app, version } => {
-            openas_core::agent::discard_change(&app)?;
+            openvaffel_core::agent::discard_change(&app)?;
             make::restore(&app, version)?;
             Ok(json!({ "restored": true }))
         }
         Request::Undo { app } => {
-            openas_core::agent::discard_change(&app)?;
+            openvaffel_core::agent::discard_change(&app)?;
             make::undo(&app)?;
             Ok(json!({ "undone": true }))
         }
@@ -301,7 +302,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             let folder = make::find(&app)?;
             let info = make::read_info(&folder)?;
             let path = info.installed.ok_or_else(|| anyhow!("not installed"))?;
-            openas_platform::launch(&path, false)?;
+            openvaffel_platform::launch(&path, false)?;
             Ok(json!({ "opened": true }))
         }
         Request::Settings => {
@@ -323,20 +324,20 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(
                 json!({ "provider": s.provider, "build_model": s.build_model, "providers": providers, "ready": ready,
                        "first_run": !configured, "monthly_limit": s.monthly_limit, "app_limit": s.app_limit,
-                       "spent_this_month": openas_core::agent::spent_this_month() }),
+                       "spent_this_month": openvaffel_core::agent::spent_this_month() }),
             )
         }
         Request::SharePeek { file } => {
-            let r = openas_core::share::open(std::path::Path::new(&file))?;
+            let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
             Ok(
-                json!({ "name": r.name, "made_with": r.made_with, "icon": openas_core::share::icon(&r), "files": openas_core::share::code(&r) }),
+                json!({ "name": r.name, "made_with": r.made_with, "icon": openvaffel_core::share::icon(&r), "files": openvaffel_core::share::code(&r) }),
             )
         }
         Request::ShareInstall { file, name } => {
-            let r = openas_core::share::open(std::path::Path::new(&file))?;
-            let info = openas_core::share::install(&r, &name)?;
+            let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
+            let info = openvaffel_core::share::install(&r, &name)?;
             if let Some(app) = &info.installed {
-                let _ = openas_platform::launch(app, false);
+                let _ = openvaffel_platform::launch(app, false);
             }
             Ok(json!({ "id": info.id, "name": info.name }))
         }
@@ -356,7 +357,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
                     .as_ref()
                     .and_then(|v| model::key_for(&provider, v))
             });
-            match openas_core::oai::list_models(&p.base_url, key.as_deref()) {
+            match openvaffel_core::oai::list_models(&p.base_url, key.as_deref()) {
                 Ok(m) => Ok(json!({ "models": m })),
                 Err(_) => Ok(
                     json!({ "models": [], "message": format!("Couldn't get {}'s model list.", p.name) }),
@@ -390,7 +391,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             match model::Client::trial(&provider, key)?.test(&model_id) {
                 model::Test::Ok => {
                     if let Some(k) = &fresh {
-                        openas_core::keys::set(&provider, k)?;
+                        openvaffel_core::keys::set(&provider, k)?;
                     }
                     let mut s = model::settings();
                     s.provider = provider;

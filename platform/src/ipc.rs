@@ -21,11 +21,11 @@ fn fnv(p: &Path) -> u64 {
 
 /// Where the Helper of the setup at `root` listens: `<root>/helper.sock`
 /// (or a short path in the temp folder when that is too long for a Unix
-/// socket, about 104 bytes on a Mac); on Windows `\\.\pipe\openas-<hash>`.
+/// socket, about 104 bytes on a Mac); on Windows `\\.\pipe\openvaffel-<hash>`.
 pub fn address(root: &Path) -> PathBuf {
     #[cfg(windows)]
     {
-        PathBuf::from(format!(r"\\.\pipe\openas-{:016x}", fnv(root)))
+        PathBuf::from(format!(r"\\.\pipe\openvaffel-{:016x}", fnv(root)))
     }
     #[cfg(not(windows))]
     {
@@ -33,7 +33,7 @@ pub fn address(root: &Path) -> PathBuf {
         if p.as_os_str().len() < 100 {
             return p;
         }
-        std::env::temp_dir().join(format!("openas-{:016x}.sock", fnv(root)))
+        std::env::temp_dir().join(format!("openvaffel-{:016x}.sock", fnv(root)))
     }
 }
 

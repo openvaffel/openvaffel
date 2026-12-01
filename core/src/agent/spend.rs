@@ -35,14 +35,14 @@ pub fn estimate(provider: &str, model: &str) -> Option<Value> {
     Some(json!({ "low": each[0], "typical": each[1], "high": each[2] }))
 }
 
-/// One ledger for every run on this Mac, whatever OPENAS_ROOT says, so a
+/// One ledger for every run on this Mac, whatever OPENVAFFEL_ROOT says, so a
 /// scratch root can't start the count again at zero.
 pub(super) fn ledger_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("OPENAS_LEDGER_DIR") {
+    if let Ok(d) = openvaffel_platform::names::var("LEDGER_DIR") {
         return PathBuf::from(d);
     }
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let dir = home.join("Library/Application Support/OpenAs");
+    let dir = home.join("Library/Application Support/OpenVaffel");
     // The ledger from before the rename comes along once, so the count goes on.
     let old = home.join("Library/Application Support/Open Apps POC");
     if !dir.join("spend.json").exists() && old.join("spend.json").exists() {
@@ -90,8 +90,8 @@ pub fn spent_this_month() -> f64 {
 pub fn limits() -> (f64, f64) {
     let s = crate::model::settings();
     (
-        env_f("OPENAS_SPEND_CAP", s.monthly_limit),
-        env_f("OPENAS_APP_CAP", s.app_limit),
+        env_f("SPEND_CAP", s.monthly_limit),
+        env_f("APP_CAP", s.app_limit),
     )
 }
 

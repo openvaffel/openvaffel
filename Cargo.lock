@@ -2790,25 +2790,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openas"
+name = "openvaffel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "openas-core",
- "openas-platform",
+ "openvaffel-core",
+ "openvaffel-platform",
  "plist",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "openas-core"
+name = "openvaffel-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
  "keyring",
- "openas-platform",
+ "openvaffel-platform",
  "plist",
  "regex",
  "resvg",
@@ -2819,10 +2819,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "openas-platform"
+name = "openvaffel-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "libc",
  "plist",
  "serde",
@@ -3461,7 +3462,7 @@ dependencies = [
  "dirs",
  "objc2",
  "objc2-web-kit",
- "openas-platform",
+ "openvaffel-platform",
  "serde",
  "serde_json",
  "tauri",

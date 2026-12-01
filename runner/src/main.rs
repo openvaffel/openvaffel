@@ -1,4 +1,4 @@
-//! OpenAs runner: the one window type. It opens an app folder
+//! OpenVaffel runner: the one window type. It opens an app folder
 //! (`<folder>/app/index.html`), serves it from its own `app://` origin, and
 //! gives the page `window.app`: `store` (JSON in `<folder>/data/`, which
 //! changes never touch) and `notify`. When the app's file changes on disk (a
@@ -14,7 +14,7 @@
 //! `--check <folder> --report <file>` for the load check (no window shown,
 //! nothing saved, exits when done).
 //!
-//! The manager ("OpenAs" itself) is a copy with `OAManager`: its window
+//! The manager ("OpenVaffel" itself) is a copy with `OAManager`: its window
 //! shows the built-in list and New App page and may make apps. An ordinary
 //! app's page can't reach the Helper at all; only its change sheet can, and
 //! only for this app.
@@ -38,7 +38,8 @@ use tauri_plugin_notification::NotificationExt;
 
 mod powers;
 
-pub(crate) const RUNNER_ID: &str = "app.openas.runner";
+/// The prebuilt Runner's id, and the one it had before the rename.
+pub(crate) use openvaffel_platform::names::RUNNER_IDS;
 pub(crate) const CHANGE_PAGE: &str = include_str!("../pages/change.html");
 pub(crate) const MANAGER_PAGE: &str = include_str!("../pages/manager.html");
 pub(crate) const VERSIONS_PAGE: &str = include_str!("../pages/versions.html");
@@ -70,13 +71,19 @@ use serve::*;
 use talk::*;
 pub(crate) use who::{Draft, Who};
 
-/// `.openas` files named on a command line (how Windows opens a shared app
-/// with OpenAs).
+/// `.vaffel` files (or `.openas`, from before the rename) named on a command
+/// line (how Windows opens a shared app with OpenVaffel).
+/// A shared app's file: `.vaffel`, or `.openas` from before the rename.
+fn is_shared_file(p: &std::path::Path) -> bool {
+    p.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("vaffel") || x.eq_ignore_ascii_case("openas"))
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 fn shared_files(args: &[String]) -> Vec<String> {
     args.iter()
         .skip(1)
-        .filter(|a| a.to_lowercase().ends_with(".openas") && std::path::Path::new(a).is_file())
+        .filter(|a| is_shared_file(std::path::Path::new(a)) && std::path::Path::new(a).is_file())
         .cloned()
         .collect()
 }
@@ -111,7 +118,7 @@ fn main() {
     let me = which_app();
     // Windows: the process is this app on the taskbar (its shortcut's id).
     if let Some(id) = &me.id {
-        openas_platform::adopt_identity(id);
+        openvaffel_platform::adopt_identity(id);
     }
     let checking = me.check.clone();
     let manager = me.manager;
@@ -135,7 +142,7 @@ fn main() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
     // Windows: one window per app, as on a Mac. Opening it again brings the
-    // window forward (and hands OpenAs a shared file opened with it). Only
+    // window forward (and hands OpenVaffel a shared file opened with it). Only
     // installed copies: checks and drafts run side by side.
     #[cfg(windows)]
     if me.id.is_some() && checking.is_none() {
@@ -154,7 +161,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_uri_scheme_protocol("app", move |ctx, req| {
             let rel = req.uri().path().trim_start_matches('/');
-            // OpenAs's window: the draft's page gets the draft's files and
+            // OpenVaffel's window: the draft's page gets the draft's files and
             // nothing else; with no draft shown, nothing at all.
             if ctx.webview_label() == "app" {
                 if let Some(who) = ctx.app_handle().try_state::<Who>().filter(|w| w.home.manager) {
@@ -166,7 +173,7 @@ fn main() {
             }
             let csp = policy(online(&me_proto));
             let ok = respond;
-            // OpenAs' own pages: never any internet (the build preview
+            // OpenVaffel's own pages: never any internet (the build preview
             // inside the manager inherits this).
             match rel {
                 "__oa/change.html" => return ok(CHANGE_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
@@ -196,7 +203,7 @@ fn main() {
                     match out {
                         Ok(o) if o.status.success() => {
                             let file = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                            openas_platform::reveal(std::path::Path::new(&file));
+                            openvaffel_platform::reveal(std::path::Path::new(&file));
                         }
                         other => eprintln!("share failed: {other:?}"),
                     }
@@ -218,7 +225,7 @@ fn main() {
             }
             "mb-quit" => app.exit(0),
             id if id.starts_with("mb:") => powers::emit(app, "menu-bar", json!(&id[3..])),
-            // A finished app's own edits (OpenAs's window only shows drafts).
+            // A finished app's own edits (OpenVaffel's window only shows drafts).
             "save-app" | "discard-app" if !app.state::<App>().making && !app.state::<App>().manager => {
                 let me = app.state::<App>();
                 let op = if event.id().as_ref() == "save-app" { "save_change" } else { "discard_change" };
@@ -239,7 +246,7 @@ fn main() {
         })
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            if checking.is_some() || std::env::var("OPENAS_QUIET_WINDOW").is_ok() {
+            if checking.is_some() || openvaffel_platform::names::var("QUIET_WINDOW").is_ok() {
                 // The load check never shows in the Dock; nor do test windows,
                 // which also never take focus from the person at the Mac.
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -257,7 +264,7 @@ fn main() {
             // No browser tabs opened from a check or from the making window.
             let quiet = checking.is_some() || app.state::<App>().making;
             let (net_nav, net_win) = (me_web.clone(), me_web.clone());
-            // OpenAs' own window may open its few help links (a new window,
+            // OpenVaffel's own window may open its few help links (a new window,
             // like the token page) in the browser; it never navigates away.
             let own_links = manager;
             let making = app.state::<App>().making;
@@ -280,7 +287,7 @@ fn main() {
                     // A web link opens in the browser only if this app may use
                     // the internet: otherwise a page could send data out in a URL.
                     if web && !quiet && online(&net_nav) {
-                        openas_platform::open_url(u.as_str());
+                        openvaffel_platform::open_url(u.as_str());
                     }
                     // The window stays on the app: web pages open in the browser,
                     // and other schemes (file:, ssh:, …) go nowhere.
@@ -290,7 +297,7 @@ fn main() {
                 .on_new_window(move |u, _| {
                     // Only web pages go to the browser; never file:, ssh:, other apps' schemes.
                     if matches!(u.scheme(), "http" | "https") && !quiet && (own_links || online(&net_win)) {
-                        openas_platform::open_url(u.as_str());
+                        openvaffel_platform::open_url(u.as_str());
                     }
                     NewWindowResponse::Deny
                 })
@@ -334,7 +341,7 @@ fn main() {
             if !split {
                 b = wire!(b);
             }
-            b = if manager { b.initialization_script(oa_bridge("OpenAs")) } else { b.initialization_script(bridge()) };
+            b = if manager { b.initialization_script(oa_bridge("OpenVaffel")) } else { b.initialization_script(bridge()) };
             if let Some(report) = checking.clone() {
                 b = b.initialization_script(CHECK).visible(false).focused(false).skip_taskbar(true);
                 // A page that never finishes loading still gets a report.
@@ -350,7 +357,7 @@ fn main() {
             // column beside it (hidden until asked for, open while it's made).
             let open_talk = making;
             let main: tauri::Window = if split {
-                let quiet_win = std::env::var("OPENAS_QUIET_WINDOW").is_ok();
+                let quiet_win = openvaffel_platform::names::var("QUIET_WINDOW").is_ok();
                 let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).build()?;
                 let ab = wire!(tauri::webview::WebviewBuilder::new("app", url("/index.html"))).initialization_script(bridge());
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
@@ -359,7 +366,7 @@ fn main() {
                 app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk) });
                 win
             } else if manager && checking.is_none() {
-                // OpenAs's window: Home, and in its place an app being made
+                // OpenVaffel's window: Home, and in its place an app being made
                 // (its page and its conversation), added by `who::show`.
                 // One bar across the whole window, drawn by the pages, with the
                 // traffic lights inside it (as Claude's own window does).
@@ -378,7 +385,7 @@ fn main() {
                     ..Default::default()
                 };
                 let win = tauri::window::WindowBuilder::from_config(app, &cfg)?.build()?;
-                let hb = wire!(tauri::webview::WebviewBuilder::new("main", url(page))).initialization_script(oa_bridge("OpenAs"));
+                let hb = wire!(tauri::webview::WebviewBuilder::new("main", url(page))).initialization_script(oa_bridge("OpenVaffel"));
                 win.add_child(hb, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
                 win
             } else {
@@ -554,10 +561,10 @@ fn main() {
                     let _ = w.set_focus();
                 }
             }
-            // A shared app file opened with OpenAs: the home window shows it.
+            // A shared app file opened with OpenVaffel: the home window shows it.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &e {
-                let files: Vec<String> = urls.iter().filter_map(|u| u.to_file_path().ok()).filter(|p| p.extension().is_some_and(|x| x == "openas")).map(|p| p.to_string_lossy().into_owned()).collect();
+                let files: Vec<String> = urls.iter().filter_map(|u| u.to_file_path().ok()).filter(|p| is_shared_file(p)).map(|p| p.to_string_lossy().into_owned()).collect();
                 take_shared(app, files);
             }
             #[cfg(windows)]

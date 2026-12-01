@@ -5,7 +5,7 @@ use super::*;
 pub struct Tray(pub Mutex<Option<TrayIcon>>);
 
 /// Only an app's own page: the "app" webview, or the whole window when there's
-/// no column. Never OpenAs' own window or the column.
+/// no column. Never OpenVaffel's own window or the column.
 pub(crate) fn only_app(webview: &tauri::Webview, me: &App) -> Result<(), String> {
     if !me.manager && (webview.label() == "app" || webview.label() == "main") {
         Ok(())
@@ -50,7 +50,7 @@ pub async fn perm_request(
     let me = who.me(&webview)?;
     only_app(&webview, &me)?;
     let mut out = serde_json::Map::new();
-    // A draft tried in OpenAs gets the internet when it asks, so the person
+    // A draft tried in OpenVaffel gets the internet when it asks, so the person
     // can judge the real thing; the installed app asks them at first launch.
     if me.making && me.check.is_none() && names.iter().any(|n| n == "internet") {
         let mark = preview_mark(&me.folder);
@@ -279,7 +279,7 @@ pub(crate) fn ask_folder(
         }
     }
     // Starts in Downloads, the folder people most often mean (tests start elsewhere).
-    let start = std::env::var("OPENAS_PICK_START")
+    let start = openvaffel_platform::names::var("PICK_START")
         .map(PathBuf::from)
         .unwrap_or_else(|_| dirs::home_dir().unwrap_or_default().join("Downloads"));
     let mut f = app
@@ -309,10 +309,10 @@ pub(crate) fn ask_folder(
 
 /// A folder that would give more than one folder's worth of access: the disk,
 /// your home folder or anything above it, the Library folders, or anything
-/// holding OpenAs' own data or the installed apps (an app could rewrite
+/// holding OpenVaffel's own data or the installed apps (an app could rewrite
 /// its own grants there).
 pub fn too_wide(p: &Path, app_folder: &Path) -> bool {
-    let canon = |q: &Path| openas_platform::canonical(q);
+    let canon = |q: &Path| openvaffel_platform::canonical(q);
     // Windows: compare resolved paths throughout (a Mac keeps the path given).
     #[cfg(windows)]
     let p = &canon(p);
@@ -324,7 +324,7 @@ pub fn too_wide(p: &Path, app_folder: &Path) -> bool {
             .unwrap_or(app_folder),
     );
     let exe = std::env::current_exe().ok().map(|e| canon(&e));
-    let bundle = exe.as_deref().and_then(openas_platform::bundle_of);
+    let bundle = exe.as_deref().and_then(openvaffel_platform::bundle_of);
     // iCloud Drive and cloud-storage folders live in Library: a folder inside
     // one of them is fine; the drive itself is too much.
     let clouds = [
@@ -340,7 +340,7 @@ pub fn too_wide(p: &Path, app_folder: &Path) -> bool {
         // A disk itself (D:\ on Windows, / on a Mac).
         || p.parent().is_none()
         || (p.starts_with(home.join("Library")) && !in_cloud)
-        || openas_platform::closed_folders(&home)
+        || openvaffel_platform::closed_folders(&home)
             .iter()
             .any(|c| p.starts_with(canon(c)))
         // Where this app and its siblings are installed (a setup may use

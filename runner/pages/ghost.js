@@ -1,7 +1,7 @@
 // The builder's test pointer, replayed over the app while it is made.
-// The Runner fills in __OPENAS_GHOST__ with the recorded moves.
+// The Runner fills in __OPENVAFFEL_GHOST__ with the recorded moves.
 (() => {
-  const g = __OPENAS_GHOST__;
+  const g = __OPENVAFFEL_GHOST__;
   const old = document.getElementById("__oa_ghost"); if (old) old.remove();
   const sx = innerWidth / (+g.w || innerWidth), sy = innerHeight / (+g.h || innerHeight);
   const box = document.createElement("div"); box.id = "__oa_ghost";

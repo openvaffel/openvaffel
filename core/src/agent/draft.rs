@@ -174,7 +174,7 @@ pub(super) enum Choice {
 
 /// Waits for Save as App (with the name the person chose) or Discard. Only
 /// the person's choice saves: a finished draft whose window is gone stays a
-/// draft, waiting on OpenAs's shelf as "Ready to save".
+/// draft, waiting on OpenVaffel's shelf as "Ready to save".
 pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
     let (keep, discard) = (ws.with_extension("keep"), ws.with_extension("discard"));
     loop {
@@ -192,8 +192,8 @@ pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
             return Choice::Discard;
         }
         // Gone from disk: nothing to save. Otherwise it waits, however long,
-        // for the person to choose: closing a window or quitting OpenAs is
-        // never a Save. Its tile on OpenAs's shelf opens it again.
+        // for the person to choose: closing a window or quitting OpenVaffel is
+        // never a Save. Its tile on OpenVaffel's shelf opens it again.
         if !ws.is_dir() {
             return Choice::Discard;
         }
@@ -203,13 +203,13 @@ pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
 
 /// Builds a prepared draft, waits for Save as App (or Discard) in the making
 /// window, then installs it and opens the finished app. Runs as its own
-/// process (`openas make-run <draft>`), so closing the making window doesn't
+/// process (`openvaffel make-run <draft>`), so closing the making window doesn't
 /// stop it. When it's installed (or discarded), `<draft>.moved` says so, so
-/// the making window can step aside. OPENAS_AUTO_KEEP saves without asking
+/// the making window can step aside. OPENVAFFEL_AUTO_KEEP saves without asking
 /// (scripts and tests).
 pub fn make_run(ws: &Path) -> Result<()> {
     // Held for as long as this build runs. The system lets go of it however
-    // the process ends (crash, kill, restart), so OpenAs can tell a build
+    // the process ends (crash, kill, restart), so OpenVaffel can tell a build
     // that's working from one that died without saying so.
     let _alive = std::fs::OpenOptions::new()
         .create(true)
@@ -258,7 +258,7 @@ pub fn make_run(ws: &Path) -> Result<()> {
 /// Waits for the person's choice on a finished draft, then installs it (and
 /// opens it) or throws it away.
 fn keep_or_discard(ws: &Path, made_name: &str) -> Result<()> {
-    let name = if std::env::var("OPENAS_AUTO_KEEP").is_ok() {
+    let name = if openvaffel_platform::names::var("AUTO_KEEP").is_ok() {
         made_name.to_string()
     } else {
         match wait_for_choice(ws, made_name) {
@@ -281,8 +281,8 @@ fn keep_or_discard(ws: &Path, made_name: &str) -> Result<()> {
     )?;
     if !app.as_os_str().is_empty() {
         // A test run never brings a window in front of the person.
-        let quiet = std::env::var("OPENAS_QUIET_WINDOW").is_ok();
-        let _ = openas_platform::launch(&app, quiet);
+        let quiet = openvaffel_platform::names::var("QUIET_WINDOW").is_ok();
+        let _ = openvaffel_platform::launch(&app, quiet);
     }
     Ok(())
 }
@@ -315,7 +315,7 @@ pub(super) fn making_window(ws: &Path) -> PathBuf {
         ".window-{}",
         ws.file_name().unwrap_or_default().to_string_lossy()
     ));
-    openas_platform::making_copy(&paths::runner_bundle(), &dir)
+    openvaffel_platform::making_copy(&paths::runner_bundle(), &dir)
         .unwrap_or_else(|_| paths::runner_exe())
 }
 
@@ -325,12 +325,12 @@ const BUILD_LOCK: &str = "build.lock";
 
 /// Starts making an app: the build in its own process, and (with `window`)
 /// the making window beside it. Returns the draft folder.
-/// `window`: open the making window too. OpenAs's own window shows the draft
+/// `window`: open the making window too. OpenVaffel's own window shows the draft
 /// itself and passes false; the command line and other callers pass true.
-pub fn start_make(request: &str, openas: &Path, window: bool) -> Result<PathBuf> {
+pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<PathBuf> {
     let ws = prepare_draft(request)?;
     let log = std::fs::File::create(ws.join("make.log"))?;
-    openas_platform::proc::background(&mut Command::new(openas))
+    openvaffel_platform::proc::background(&mut Command::new(openvaffel))
         .arg("make-run")
         .arg(&ws)
         .stdin(std::process::Stdio::null())
@@ -344,7 +344,7 @@ pub fn start_make(request: &str, openas: &Path, window: bool) -> Result<PathBuf>
         .arg("--app")
         .arg(&ws)
         .arg("--making")
-        .env("OPENAS_HELPER", openas)
+        .env("OPENVAFFEL_HELPER", openvaffel)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -1,10 +1,10 @@
-//! Everything in OpenAs that differs between macOS and Windows lives here,
+//! Everything in OpenVaffel that differs between macOS and Windows lives here,
 //! behind one set of functions; no other crate checks which system it's on
 //! (the Runner's window code aside).
 //!
 //! - An installed app is a copy of the prebuilt Runner made into that app:
 //!   on a Mac `<dir>/<Name>.app`, on Windows `<dir>\<Name>\<Name>.exe` with
-//!   `openas-app.json` beside it and a Start menu shortcut.
+//!   `openvaffel-app.json` beside it and a Start menu shortcut.
 //! - The Helper listens on a Unix socket (Mac) or a named pipe (Windows) and
 //!   names its caller by the caller's program file.
 //! - Programs an app runs are stopped with everything they started: a process
@@ -27,10 +27,11 @@ use win as os;
 #[cfg(windows)]
 pub mod capture;
 pub mod ipc;
+pub mod names;
 pub mod proc;
 
 /// What makes a Runner copy a particular app. Written into the copy at
-/// install (Info.plist on a Mac, openas-app.json on Windows) and read by the
+/// install (Info.plist on a Mac, openvaffel-app.json on Windows) and read by the
 /// Runner when it starts.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Identity {
@@ -38,27 +39,38 @@ pub struct Identity {
     pub folder: PathBuf,
     /// The name people see.
     pub name: String,
-    /// `app.openas.<id>`: Launch Services, notifications, the taskbar.
+    /// `com.openvaffel.<id>` (`app.openas.<id>` for a copy installed before
+    /// the rename): Launch Services, notifications, the taskbar.
     pub id: String,
-    /// The `openas` program that runs the Helper.
+    /// The `openvaffel` program that runs the Helper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<PathBuf>,
-    /// The OpenAs window itself (may ask the Helper to make apps).
+    /// The OpenVaffel window itself (may ask the Helper to make apps).
     #[serde(default)]
     pub manager: bool,
-    /// A non-default setup (OPENAS_ROOT, OPENAS_INSTALL_DIR,
-    /// OPENAS_ID_PREFIX), carried to apps opened without an environment.
+    /// A non-default setup (OPENVAFFEL_ROOT, OPENVAFFEL_INSTALL_DIR,
+    /// OPENVAFFEL_ID_PREFIX), carried to apps opened without an environment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
 }
 
 /// The environment variables a copy carries (see `Identity::env`).
-pub const CARRIED_ENV: [&str; 3] = ["OPENAS_ROOT", "OPENAS_INSTALL_DIR", "OPENAS_ID_PREFIX"];
+pub const CARRIED_ENV: [&str; 3] = [
+    "OPENVAFFEL_ROOT",
+    "OPENVAFFEL_INSTALL_DIR",
+    "OPENVAFFEL_ID_PREFIX",
+];
 
 /// Where installed apps go by default: ~/Applications on a Mac,
-/// %LOCALAPPDATA%\Programs\OpenAs on Windows.
+/// %LOCALAPPDATA%\Programs\OpenVaffel on Windows.
 pub fn default_install_dir() -> PathBuf {
     os::default_install_dir()
+}
+
+/// Where apps were installed by default before the rename (on Windows
+/// Programs\OpenAs; on a Mac the same ~/Applications).
+pub fn old_default_install_dir() -> PathBuf {
+    os::old_default_install_dir()
 }
 
 /// The prebuilt Runner in a development tree's target folder:
@@ -106,9 +118,16 @@ pub fn making_copy(runner: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     os::making_copy(runner, dir)
 }
 
-/// The identity written into an installed copy.
+/// The identity written into an installed copy. A copy installed before
+/// the rename is read as it is now: its folder where the data moved to
+/// (`names::current_folder`) and its carried settings under their new names.
 pub fn read_identity(install: &Path) -> Option<Identity> {
-    os::read_identity(install)
+    let mut who = os::read_identity(install)?;
+    who.folder = names::current_folder(&who.folder);
+    for (var, _) in &mut who.env {
+        *var = names::current_env_name(var);
+    }
+    Some(who)
 }
 
 /// The identity of the copy this program is (None for the plain Runner).
@@ -286,7 +305,7 @@ mod tests {
             );
             d.insert(
                 "CFBundleIdentifier".into(),
-                plist::Value::String("app.openas.runner".into()),
+                plist::Value::String("com.openvaffel.runner".into()),
             );
             plist::Value::Dictionary(d)
                 .to_file_xml(c.join("Info.plist"))
@@ -297,14 +316,14 @@ mod tests {
             std::fs::create_dir_all(&runner).unwrap();
             std::fs::write(exe_in(&runner), b"MZ stand-in").unwrap();
         }
-        std::env::set_var("OPENAS_INSTALL_DIR", &tmp);
+        std::env::set_var("OPENVAFFEL_INSTALL_DIR", &tmp);
         let who = Identity {
             folder: tmp.join("apps/tea"),
             name: "Tea Timer".into(),
-            id: "app.openas.test.tea".into(),
-            helper: Some(tmp.join("openas")),
+            id: "com.openvaffel.test.tea".into(),
+            helper: Some(tmp.join("openvaffel")),
             manager: false,
-            env: vec![("OPENAS_ROOT".into(), tmp.to_string_lossy().into_owned())],
+            env: vec![("OPENVAFFEL_ROOT".into(), tmp.to_string_lossy().into_owned())],
         };
         let dest = install_path(&tmp.join("Applications"), &who.name);
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
@@ -324,7 +343,7 @@ mod tests {
         }
         remove_install(&dest);
         assert!(!dest.exists());
-        std::env::remove_var("OPENAS_INSTALL_DIR");
+        std::env::remove_var("OPENVAFFEL_INSTALL_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

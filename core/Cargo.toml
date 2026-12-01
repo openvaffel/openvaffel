@@ -1,5 +1,5 @@
 [package]
-name = "openas-core"
+name = "openvaffel-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "../README.md"
 keywords.workspace = true
 categories.workspace = true
-description = "OpenAs: app folders, providers, building, checking and installing"
+description = "OpenVaffel: app folders, providers, building, checking and installing"
 
 [dependencies]
 anyhow = "1"
@@ -19,7 +19,7 @@ dirs = "7"
 regex = "1"
 resvg = "0.50"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-openas-platform = { path = "../platform" }
+openvaffel-platform = { path = "../platform" }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

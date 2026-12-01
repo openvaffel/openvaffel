@@ -40,7 +40,7 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
         };
         #[cfg(target_os = "macos")]
         {
-            // The dialog shows the app being saved, not OpenAs.
+            // The dialog shows the app being saved, not OpenVaffel.
             let icon = me.folder.join("icon.svg");
             let icon = icon.exists().then(|| icon.to_string_lossy().into_owned());
             if let Ok(win) = talk.window().ns_window() {

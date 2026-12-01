@@ -1,16 +1,16 @@
 # Contributing
 
-Thanks for looking. OpenAs is small on purpose; changes that keep it that way
+Thanks for looking. OpenVaffel is small on purpose; changes that keep it that way
 are the easiest to take.
 
 ## Building
 
-    ./install.sh          # build everything and install OpenAs in ~/Applications
+    ./install.sh          # build everything and install OpenVaffel in ~/Applications
 
 To work without touching your own apps, give the build a separate setup:
 
-    OPENAS_ROOT=/tmp/oa OPENAS_INSTALL_DIR=/tmp/oa/apps OPENAS_ID_PREFIX=app.openas.dev. \
-      target/release/openas setup
+    OPENVAFFEL_ROOT=/tmp/oa OPENVAFFEL_INSTALL_DIR=/tmp/oa/apps OPENVAFFEL_ID_PREFIX=com.openvaffel.dev. \
+      target/release/openvaffel setup
 
 ## Before a pull request
 

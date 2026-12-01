@@ -1,5 +1,5 @@
 //! Windows: an installed app is a folder `<dir>\<Name>\` holding `<Name>.exe`
-//! (a copy of Runner.exe), `openas-app.json` (its identity) and `app.ico`,
+//! (a copy of Runner.exe), `openvaffel-app.json` (its identity) and `app.ico`,
 //! plus a Start menu shortcut that carries the app's AppUserModelID, so the
 //! taskbar shows and groups it as its own program.
 
@@ -18,10 +18,16 @@ use windows::Win32::UI::Shell::{IShellLinkW, SetCurrentProcessExplicitAppUserMod
 
 use crate::Identity;
 
-pub(crate) const IDENTITY_FILE: &str = "openas-app.json";
+pub(crate) const IDENTITY_FILE: &str = "openvaffel-app.json";
+/// The identity file of copies installed before the rename (read, never written).
+const OLD_IDENTITY_FILE: &str = "openas-app.json";
 const ICON_FILE: &str = "app.ico";
 
 pub fn default_install_dir() -> PathBuf {
+    local_app_data().join("Programs").join("OpenVaffel")
+}
+
+pub fn old_default_install_dir() -> PathBuf {
     local_app_data().join("Programs").join("OpenAs")
 }
 
@@ -67,7 +73,7 @@ pub fn install_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 pub fn is_install(path: &Path) -> bool {
-    path.join(IDENTITY_FILE).is_file()
+    path.join(IDENTITY_FILE).is_file() || path.join(OLD_IDENTITY_FILE).is_file()
 }
 
 pub fn make_copy(
@@ -108,7 +114,7 @@ pub fn make_copy(
     std::fs::write(&ico, make_ico(icon)?)?;
     // Only the real setup gets Start menu entries and the file type; a test
     // setup (its own install folder) leaves the person's menu alone.
-    if std::env::var_os("OPENAS_INSTALL_DIR").is_none() {
+    if crate::names::env("INSTALL_DIR").is_none() {
         shortcut(&exe_in(dest), &ico, &who.name, &who.id)?;
         if who.manager {
             let _ = register_shared_files(&exe_in(dest), &ico);
@@ -184,7 +190,7 @@ fn shortcut(exe: &Path, ico: &Path, name: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// `.openas` files open with OpenAs (per user, no admin rights).
+/// `.vaffel` files open with OpenVaffel (per user, no admin rights).
 fn register_shared_files(exe: &Path, ico: &Path) -> Result<()> {
     use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
     use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
@@ -205,14 +211,19 @@ fn register_shared_files(exe: &Path, ico: &Path) -> Result<()> {
         }
         Ok(())
     };
-    set(r"Software\Classes\.openas", "OpenAs.Shared")?;
-    set(r"Software\Classes\OpenAs.Shared", "OpenAs shared app")?;
+    set(r"Software\Classes\.vaffel", "OpenVaffel.Shared")?;
+    // Files shared before the rename open here too.
+    set(r"Software\Classes\.openas", "OpenVaffel.Shared")?;
     set(
-        r"Software\Classes\OpenAs.Shared\DefaultIcon",
+        r"Software\Classes\OpenVaffel.Shared",
+        "OpenVaffel shared app",
+    )?;
+    set(
+        r"Software\Classes\OpenVaffel.Shared\DefaultIcon",
         &ico.to_string_lossy(),
     )?;
     set(
-        r"Software\Classes\OpenAs.Shared\shell\open\command",
+        r"Software\Classes\OpenVaffel.Shared\shell\open\command",
         &format!("\"{}\" \"%1\"", exe.display()),
     )?;
     // SAFETY: no item pointers are passed with SHCNE_ASSOCCHANGED.
@@ -239,8 +250,10 @@ pub fn making_copy(runner: &Path, dir: &Path) -> Result<PathBuf> {
 }
 
 pub fn read_identity(install: &Path) -> Option<Identity> {
-    let who: Identity =
-        serde_json::from_slice(&std::fs::read(install.join(IDENTITY_FILE)).ok()?).ok()?;
+    let bytes = std::fs::read(install.join(IDENTITY_FILE))
+        .or_else(|_| std::fs::read(install.join(OLD_IDENTITY_FILE)))
+        .ok()?;
+    let who: Identity = serde_json::from_slice(&bytes).ok()?;
     (!who.folder.as_os_str().is_empty()).then_some(who)
 }
 

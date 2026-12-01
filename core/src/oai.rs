@@ -27,7 +27,7 @@ pub struct Oai {
 /// $ per million tokens (input, output) for a model. On the Hugging Face
 /// router the price is read from its live model list, taking the dearest
 /// provider that supports tools (the router may pick any of them), so the
-/// ledger can only overcount. Elsewhere OPENAS_AGENT_PRICE="in,out", or a
+/// ledger can only overcount. Elsewhere OPENVAFFEL_AGENT_PRICE="in,out", or a
 /// high default so the caps still hold.
 pub fn price(base: &str, model: &str) -> (f64, f64) {
     known_price(base, model).unwrap_or((10.0, 50.0))
@@ -36,10 +36,13 @@ pub fn price(base: &str, model: &str) -> (f64, f64) {
 /// The real price if it can be found: the env override, the Hugging Face
 /// router's or OpenRouter's live lists, or free for a model on this Mac.
 pub fn known_price(base: &str, model: &str) -> Option<(f64, f64)> {
-    if let Some((i, o)) = std::env::var("OPENAS_AGENT_PRICE").ok().and_then(|v| {
-        let (a, b) = v.split_once(',')?;
-        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-    }) {
+    if let Some((i, o)) = openvaffel_platform::names::var("AGENT_PRICE")
+        .ok()
+        .and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+    {
         return Some((i, o));
     }
     if base.contains("://localhost") || base.contains("://127.0.0.1") {
@@ -156,12 +159,12 @@ fn who(base: &str) -> String {
 pub fn plain_error(who: &str, status: u16, msg: &str) -> String {
     match status {
         401 | 403 => format!(
-            "{who} didn't accept the key. Click the model name in the OpenAs window to change it."
+            "{who} didn't accept the key. Click the model name in the OpenVaffel window to change it."
         ),
         402 => {
             format!("{who} says the account has no credit left. Add credit there, then try again.")
         }
-        404 => format!("{who} doesn't have that model any more. Choose another one in OpenAs."),
+        404 => format!("{who} doesn't have that model any more. Choose another one in OpenVaffel."),
         429 => format!("{who} is busy or rate-limited. Try again in a minute."),
         500..=599 => format!("{who} had a problem on its side ({status}). Try again in a minute."),
         _ => format!("{who} answered {status}: {msg}"),
@@ -169,7 +172,7 @@ pub fn plain_error(who: &str, status: u16, msg: &str) -> String {
 }
 
 pub fn sees_images(model: &str) -> bool {
-    if let Ok(v) = std::env::var("OPENAS_AGENT_VISION") {
+    if let Ok(v) = openvaffel_platform::names::var("AGENT_VISION") {
         return v == "1";
     }
     let m = model.split(':').next().unwrap_or(model);

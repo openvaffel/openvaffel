@@ -228,7 +228,7 @@ pub fn run_program(
     // Finder lack), so a time limit stops everything it started.
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd);
-    openas_platform::proc::grouped(&mut cmd);
+    openvaffel_platform::proc::grouped(&mut cmd);
     let mut child = cmd
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -239,7 +239,7 @@ pub fn run_program(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("couldn't run “{program}”: {e}"))?;
-    let group = openas_platform::proc::Group::of(&child);
+    let group = openvaffel_platform::proc::Group::of(&child);
     if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = w.write_all(text.as_bytes());

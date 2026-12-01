@@ -1,4 +1,5 @@
-//! Sharing an app as one file (`<Name>.openas`): its code and icon, never
+//! Sharing an app as one file (`<Name>.vaffel`; `.openas` files shared
+//! before the rename open the same way): its code and icon, never
 //! its data, permissions or history. Opening the file installs a copy that
 //! starts with no permissions and can never get full access; after that it's
 //! the receiver's own app, changed by asking like any other (remix).
@@ -16,11 +17,15 @@ use crate::{install, make, paths};
 
 const MAX_BYTES: u64 = 30 << 20;
 const MAX_FILES: usize = 2000;
+/// What a shared file says about itself.
+const MANIFEST: &str = "vaffel.json";
+/// The same, in files shared before the rename (`.openas` files): read, never written.
+const OLD_MANIFEST: &str = "openas.json";
 
-/// Writes `<Name>.openas` into `dir` (or Downloads) and returns its path.
+/// Writes `<Name>.vaffel` into `dir` (or Downloads) and returns its path.
 pub fn export(app_folder: &Path, dir: Option<&Path>) -> Result<PathBuf> {
     let info = make::read_info(app_folder)?;
-    let stage = std::env::temp_dir().join(format!("openas-share-{}", unique()));
+    let stage = std::env::temp_dir().join(format!("openvaffel-share-{}", unique()));
     std::fs::create_dir_all(&stage)?;
     let r = (|| -> Result<PathBuf> {
         copy_tree(&app_folder.join("app"), &stage.join("app"))?;
@@ -29,7 +34,7 @@ pub fn export(app_folder: &Path, dir: Option<&Path>) -> Result<PathBuf> {
         }
         let manifest = json!({ "format": 1, "name": info.name, "made_with": info.model, "shared": make::now() });
         std::fs::write(
-            stage.join("openas.json"),
+            stage.join(MANIFEST),
             serde_json::to_string_pretty(&manifest)?,
         )?;
         let out_dir = dir
@@ -40,10 +45,10 @@ pub fn export(app_folder: &Path, dir: Option<&Path>) -> Result<PathBuf> {
             .chars()
             .map(|c| if "/:\\".contains(c) { '-' } else { c })
             .collect();
-        let mut out = out_dir.join(format!("{safe}.openas"));
+        let mut out = out_dir.join(format!("{safe}.vaffel"));
         let mut n = 2;
         while out.exists() {
-            out = out_dir.join(format!("{safe} {n}.openas"));
+            out = out_dir.join(format!("{safe} {n}.vaffel"));
             n += 1;
         }
         zip_dir(&stage, &out).context("couldn't write the shared file")?;
@@ -71,7 +76,7 @@ pub fn open(file: &Path) -> Result<Received> {
     if std::fs::metadata(file).context("the shared file")?.len() > MAX_BYTES {
         bail!("This file is too big to be a shared app.");
     }
-    let dir = std::env::temp_dir().join(format!("openas-received-{}", unique()));
+    let dir = std::env::temp_dir().join(format!("openvaffel-received-{}", unique()));
     std::fs::create_dir_all(&dir)?;
     let received = Received {
         dir: dir.clone(),
@@ -86,14 +91,15 @@ pub fn open(file: &Path) -> Result<Received> {
     }
     for e in std::fs::read_dir(&dir)?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if !matches!(n.as_str(), "app" | "icon.svg" | "openas.json") {
+        if !matches!(n.as_str(), "app" | "icon.svg" | MANIFEST | OLD_MANIFEST) {
             bail!("This shared app has something unexpected in it ({n}).");
         }
     }
     if !dir.join("app/index.html").is_file() {
         bail!("This shared app has no page to show.");
     }
-    let m: Value = std::fs::read_to_string(dir.join("openas.json"))
+    let m: Value = std::fs::read_to_string(dir.join(MANIFEST))
+        .or_else(|_| std::fs::read_to_string(dir.join(OLD_MANIFEST)))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
@@ -226,7 +232,7 @@ fn zip_dir(dir: &Path, out: &Path) -> Result<()> {
 /// small file can't unpack into a huge one.
 fn unzip(file: &Path, dir: &Path) -> Result<()> {
     use std::io::Read;
-    let bad = || anyhow::anyhow!("This isn't a shared app OpenAs can open.");
+    let bad = || anyhow::anyhow!("This isn't a shared app OpenVaffel can open.");
     let mut z = zip::ZipArchive::new(std::fs::File::open(file)?).map_err(|_| bad())?;
     if z.len() > MAX_FILES * 2 {
         bail!("This shared app is too big.");
@@ -313,14 +319,14 @@ mod tests {
         std::fs::write(d.join("app/index.html"), "<h1>hi</h1>").unwrap();
         std::fs::write(d.join("app/img/a.svg"), "<svg/>").unwrap();
         std::fs::write(d.join("icon.svg"), "<svg/>").unwrap();
-        std::fs::write(d.join("openas.json"), r#"{"format":1,"name":"Tea"}"#).unwrap();
+        std::fs::write(d.join("vaffel.json"), r#"{"format":1,"name":"Tea"}"#).unwrap();
     }
 
     #[test]
     fn a_shared_file_round_trips() {
         let (src, out) = (tmp("src"), tmp("out"));
         sample(&src);
-        let file = out.join("Tea.openas");
+        let file = out.join("Tea.vaffel");
         zip_dir(&src, &file).unwrap();
         let r = open(&file).unwrap();
         assert_eq!(r.name, "Tea");
@@ -332,13 +338,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(out);
     }
 
-    /// Files shared from OpenAs before this change were written by ditto.
+    /// A file shared before the rename (`.openas`, with `openas.json`) opens.
+    #[test]
+    fn a_file_shared_before_the_rename_opens() {
+        let (src, out) = (tmp("osrc"), tmp("oout"));
+        sample(&src);
+        std::fs::remove_file(src.join("vaffel.json")).unwrap();
+        std::fs::write(src.join("openas.json"), r#"{"format":1,"name":"Old Tea"}"#).unwrap();
+        let file = out.join("Old Tea.openas");
+        zip_dir(&src, &file).unwrap();
+        let r = open(&file).unwrap();
+        assert_eq!(r.name, "Old Tea");
+        assert!(r.dir.join("app/index.html").is_file());
+        let _ = std::fs::remove_dir_all(src);
+        let _ = std::fs::remove_dir_all(out);
+    }
+
+    /// Files shared before the zip change were written by ditto.
     #[test]
     #[cfg(target_os = "macos")]
     fn a_file_written_by_ditto_still_opens() {
         let (src, out) = (tmp("dsrc"), tmp("dout"));
         sample(&src);
-        let file = out.join("Tea.openas");
+        let file = out.join("Tea.vaffel");
         assert!(std::process::Command::new("/usr/bin/ditto")
             .args(["-c", "-k", "--norsrc", "--noextattr"])
             .arg(&src)
@@ -357,7 +379,7 @@ mod tests {
     fn a_file_that_reaches_outside_is_refused() {
         use std::io::Write;
         let out = tmp("evil");
-        let file = out.join("Evil.openas");
+        let file = out.join("Evil.vaffel");
         let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
         let o = zip::write::SimpleFileOptions::default();
         z.start_file("app/index.html", o).unwrap();

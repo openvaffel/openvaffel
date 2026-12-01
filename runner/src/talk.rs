@@ -48,7 +48,7 @@ pub fn talk_state(webview: tauri::Webview, who: State<Who>) -> Result<Value, Str
         json!({ "mode": if me.making { "making" } else { "app" }, "name": me.name, "making": making, "icon": icon,
                "story": story, "moved": moved.exists().then(|| read_json(&moved)),
                "pending": me.folder.join(".pending/app/index.html").exists(),
-               // Shown in OpenAs's own window, which has a way back to Home.
+               // Shown in OpenVaffel's own window, which has a way back to Home.
                "home": who.home.manager,
                // What the person first asked for: a build carried on after a
                // stop shows it above "Continue".
@@ -113,7 +113,7 @@ pub fn talk_choose(
         let helper = me
             .helper
             .clone()
-            .ok_or("this window doesn't know where OpenAs is")?;
+            .ok_or("this window doesn't know where OpenVaffel is")?;
         std::process::Command::new(&helper)
             .arg("make-run")
             .arg(&me.folder)
@@ -122,7 +122,7 @@ pub fn talk_choose(
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|e| format!("couldn't start OpenAs ({}): {e}", helper.display()))?;
+            .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
     }
     Ok(())
 }
@@ -148,7 +148,7 @@ pub fn talk_continue(text: String, webview: tauri::Webview, who: State<Who>) -> 
     let helper = me
         .helper
         .clone()
-        .ok_or("this window doesn't know where OpenAs is")?;
+        .ok_or("this window doesn't know where OpenVaffel is")?;
     let first = std::fs::read_to_string(me.folder.join("prompt.txt")).unwrap_or_default();
     let note: String = text.trim().chars().take(2000).collect();
     let started = me.folder.join("app/index.html").exists();
@@ -177,7 +177,7 @@ pub fn talk_continue(text: String, webview: tauri::Webview, who: State<Who>) -> 
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("couldn't start OpenAs ({}): {e}", helper.display()))?;
+        .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
     Ok(())
 }
 
@@ -291,11 +291,11 @@ pub(crate) fn show_talk(app: &AppHandle, open: bool) {
     }
 }
 
-/// The test's pointer moves, replayed over the app as it's made, in OpenAs's
+/// The test's pointer moves, replayed over the app as it's made, in OpenVaffel's
 /// own look (an ink dot, never an arrow that could pass for your cursor),
 /// with what it's trying in a caption at the bottom.
 pub(crate) fn ghost_js(g: &Value) -> String {
-    include_str!("../pages/ghost.js").replace("__OPENAS_GHOST__", &g.to_string())
+    include_str!("../pages/ghost.js").replace("__OPENVAFFEL_GHOST__", &g.to_string())
 }
 
 /// Discard from the conversation (a build that stopped or failed, or the

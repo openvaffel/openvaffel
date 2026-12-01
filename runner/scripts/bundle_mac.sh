@@ -10,7 +10,7 @@ cat > "$R/Info.plist" <<P
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Runner</string>
-<key>CFBundleIdentifier</key><string>app.openas.runner</string>
+<key>CFBundleIdentifier</key><string>com.openvaffel.runner</string>
 <key>CFBundleName</key><string>Runner</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1</string>

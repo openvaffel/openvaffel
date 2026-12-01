@@ -16,7 +16,7 @@ body:not(.inhome) .nameBtn{padding:0;pointer-events:none}
 .menu{position:fixed;z-index:6;min-width:180px;background:var(--card);border:1px solid var(--line);border-radius:11px;box-shadow:0 8px 30px rgba(0,0,0,.18);padding:5px}
 .mi{padding:7px 10px;border-radius:7px;font-size:13px;line-height:18px;color:var(--fg)}.mi:hover{background:var(--you)}
 .msep{height:1px;background:var(--line);margin:4px 6px}
-/* OpenAs's window: one bar across, the conversation left, the app in a panel right. */
+/* OpenVaffel's window: one bar across, the conversation left, the app in a panel right. */
 .col{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
 .right{display:none}
 .hint{flex:none}
@@ -127,7 +127,7 @@ body.full{--tw:0px}body.full .col{display:none}body.full .rhead{padding-left:92p
 .code .tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line);overflow-x:auto;flex:none;align-items:center}
 .code .tab{padding:3px 9px;border-radius:6px;color:var(--mute);font-size:12px;white-space:nowrap}
 .code .tab.on{background:var(--you);color:var(--fg)}
-/* In OpenAs's window the code takes the app's place in the panel. */
+/* In OpenVaffel's window the code takes the app's place in the panel. */
 body.inhome .code{inset:var(--bar,52px) 8px 8px calc(var(--tw) + 8px);border:1px solid color-mix(in srgb,#808080 35%,transparent);border-radius:10px;overflow:hidden;background:var(--card)}
 .code pre{flex:1;margin:0;overflow:auto;padding:12px 14px;font:500 12px/18px "JetBrains Mono",ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;white-space:pre}
 </style></head><body>
@@ -152,7 +152,7 @@ const prose = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*\*/g
 const when = t => { if (!t) return ""; const d = new Date(t * 1000), today = new Date().toDateString() === d.toDateString();
   return (today ? "Today " : d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " ") + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); };
 const mins = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-const who = extra => `<div class="who"><span class="mark"></span><b>OpenAs</b>${extra ? " · " + esc(extra) : ""}</div>`;
+const who = extra => `<div class="who"><span class="mark"></span><b>OpenVaffel</b>${extra ? " · " + esc(extra) : ""}</div>`;
 const run = req => new Promise(async res => {
   try { const job = await oa.start(req); const tick = async () => { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 400); }; tick(); }
   catch (e) { res({ error: String(e) }); }
@@ -301,7 +301,7 @@ function render() {
     th.scrollTop = follow ? th.scrollHeight : top;
   }
   $("headline").textContent = S.mode === "making" ? (m && m.name ? m.name : "New app") : S.name;
-  // OpenAs's window: a bar with the way back, where the build is, and the
+  // OpenVaffel's window: a bar with the way back, where the build is, and the
   // two choices once it's done.
   $("head").className = S.home ? "head" : "head plain";
   document.body.classList.toggle("inhome", !!S.home);

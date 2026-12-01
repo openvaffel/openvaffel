@@ -4,7 +4,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 folder="$(cd "$1" && pwd)"; name="$2"; icon="$3"; dest="${4:-$HOME/Applications}"
-id="app.openas.$(echo "$name" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/-$//')"
+id="com.openvaffel.$(echo "$name" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/-$//')"
 app="$dest/$name.app"; P="$app/Contents/Info.plist"
 mkdir -p "$dest"; rm -rf "$app"
 cp -R "${RUNNER:-$here/out/Runner.app}" "$app"

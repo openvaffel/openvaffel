@@ -1,5 +1,5 @@
 [package]
-name = "openas"
+name = "openvaffel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ repository.workspace = true
 readme = "../README.md"
 keywords.workspace = true
 categories.workspace = true
-description = "OpenAs command line: new, change, undo, list"
+description = "OpenVaffel command line: new, change, undo, list"
 
 [dependencies]
 anyhow = "1"
-openas-core = { path = "../core" }
+openvaffel-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-openas-platform = { path = "../platform" }
+openvaffel-platform = { path = "../platform" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 plist = "1"

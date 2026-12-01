@@ -1,16 +1,16 @@
 # End to end on Windows without a model: install a hand-written app, check
 # it loads, take the builder's screenshot, share and import it. A scratch
-# setup (OPENAS_ROOT / OPENAS_INSTALL_DIR) keeps it apart from a real one.
+# setup (OPENVAFFEL_ROOT / OPENVAFFEL_INSTALL_DIR) keeps it apart from a real one.
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path "$PSScriptRoot\..\.."
 $T = Join-Path $env:RUNNER_TEMP "oa-smoke"
 if (Test-Path $T) { Remove-Item -Recurse -Force $T }
 New-Item -ItemType Directory $T | Out-Null
-$env:OPENAS_ROOT = "$T\root"
-$env:OPENAS_INSTALL_DIR = "$T\Apps"
-$env:OPENAS_ID_PREFIX = "app.openas.ci."
-$env:OPENAS_QUIET_WINDOW = "1"
-$oa = Join-Path $repo "target\release\openas.exe"
+$env:OPENVAFFEL_ROOT = "$T\root"
+$env:OPENVAFFEL_INSTALL_DIR = "$T\Apps"
+$env:OPENVAFFEL_ID_PREFIX = "com.openvaffel.ci."
+$env:OPENVAFFEL_QUIET_WINDOW = "1"
+$oa = Join-Path $repo "target\release\openvaffel.exe"
 $runner = Join-Path $repo "target\Runner\Runner.exe"
 $out = Join-Path $repo "target\smoke"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -41,14 +41,14 @@ Set-Content "$d\draft.json" '{"provider":"test","model":"none"}'
 Set-Content "$d\prompt.txt" 'hello'
 
 & $oa keep $d "Hello"
-Check ($LASTEXITCODE -eq 0) "openas keep"
+Check ($LASTEXITCODE -eq 0) "openvaffel keep"
 $app = "$T\Apps\Hello"
 Check (Test-Path "$app\Hello.exe") "installed Hello.exe"
-Check (Test-Path "$app\openas-app.json") "identity file"
+Check (Test-Path "$app\openvaffel-app.json") "identity file"
 Check (Test-Path "$app\app.ico") "icon"
 $info = Get-Content "$T\root\apps\hello\app.json" | ConvertFrom-Json
 Check ($info.cdhash.Length -eq 64) "seal recorded ($($info.cdhash))"
-Get-Content "$app\openas-app.json"
+Get-Content "$app\openvaffel-app.json"
 & $oa list
 
 # keep opened the installed app; it should be running as itself.

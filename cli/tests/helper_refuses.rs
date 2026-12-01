@@ -1,7 +1,7 @@
 //! The Helper answers only callers it can name. These start a real Helper on
 //! a temporary root and call it from programs it must refuse.
 
-use openas_platform::ipc;
+use openvaffel_platform::ipc;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -24,9 +24,9 @@ fn start(tag: &str) -> Helper {
     let root = std::env::temp_dir().join(format!("oa-helper-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("apps")).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_openas"))
+    let child = Command::new(env!("CARGO_BIN_EXE_openvaffel"))
         .arg("serve")
-        .env("OPENAS_ROOT", &root)
+        .env("OPENVAFFEL_ROOT", &root)
         .spawn()
         .unwrap();
     let t = Instant::now();
@@ -57,23 +57,23 @@ fn ask(root: &Path, req: &str) -> String {
 
 #[test]
 fn a_stranger_is_refused() {
-    // This test binary is not OpenAs, its window, or an app it installed.
+    // This test binary is not OpenVaffel, its window, or an app it installed.
     let h = start("stranger");
     let reply = ask(&h.root, r#"{"op":"settings"}"#);
     assert!(reply.contains("\"error\""), "{reply}");
-    assert!(reply.contains("not an OpenAs app"), "{reply}");
+    assert!(reply.contains("not an OpenVaffel app"), "{reply}");
 }
 
 #[test]
 fn a_modified_copy_of_an_app_is_refused() {
-    // An app OpenAs recorded, but the program at that path is not the copy
+    // An app OpenVaffel recorded, but the program at that path is not the copy
     // it installed (its code hash differs).
     let h = start("modified");
-    let bundle = openas_platform::install_path(&h.root, "Plants");
+    let bundle = openvaffel_platform::install_path(&h.root, "Plants");
     #[cfg(target_os = "macos")]
     let exe = bundle.join("Contents/MacOS/Plants");
     #[cfg(windows)]
-    let exe = openas_platform::exe_in(&bundle);
+    let exe = openvaffel_platform::exe_in(&bundle);
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
     let app = h.root.join("apps/plants");
@@ -101,10 +101,10 @@ fn a_modified_copy_of_an_app_is_refused() {
 
 #[test]
 fn an_intact_installed_copy_is_answered() {
-    // The copy OpenAs recorded, unchanged since: the Helper names it as that
+    // The copy OpenVaffel recorded, unchanged since: the Helper names it as that
     // app (it then refuses the undo only because there's nothing to undo).
     let h = start("intact");
-    let bundle = openas_platform::install_path(&h.root, "Plants");
+    let bundle = openvaffel_platform::install_path(&h.root, "Plants");
     #[cfg(target_os = "macos")]
     let exe = {
         let exe = bundle.join("Contents/MacOS/Plants");
@@ -113,7 +113,7 @@ fn an_intact_installed_copy_is_answered() {
         let mut d = plist::Dictionary::new();
         for (k, v) in [
             ("CFBundleExecutable", "Plants"),
-            ("CFBundleIdentifier", "app.openas.test.plants"),
+            ("CFBundleIdentifier", "com.openvaffel.test.plants"),
         ] {
             d.insert(k.into(), plist::Value::String(v.into()));
         }
@@ -130,17 +130,17 @@ fn an_intact_installed_copy_is_answered() {
     };
     #[cfg(windows)]
     let exe = {
-        let exe = openas_platform::exe_in(&bundle);
+        let exe = openvaffel_platform::exe_in(&bundle);
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         std::fs::write(
-            bundle.join("openas-app.json"),
-            r#"{"folder":"x","name":"Plants","id":"app.openas.test.plants"}"#,
+            bundle.join("openvaffel-app.json"),
+            r#"{"folder":"x","name":"Plants","id":"com.openvaffel.test.plants"}"#,
         )
         .unwrap();
         exe
     };
-    let seal = openas_platform::seal(&bundle).expect("a seal");
+    let seal = openvaffel_platform::seal(&bundle).expect("a seal");
     let app = h.root.join("apps/plants");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(
@@ -157,8 +157,8 @@ fn an_intact_installed_copy_is_answered() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("REPLY"), "{text}");
-    assert!(!text.contains("not an app OpenAs installed"), "{text}");
-    assert!(!text.contains("not an OpenAs app"), "{text}");
+    assert!(!text.contains("not an app OpenVaffel installed"), "{text}");
+    assert!(!text.contains("not an OpenVaffel app"), "{text}");
 }
 
 /// Run by the tests above from inside a fake app.

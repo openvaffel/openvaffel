@@ -69,8 +69,8 @@ pub fn run_shown(
 }
 
 /// Claude, or an open model through an OpenAI-compatible endpoint
-/// (OPENAS_AGENT_BASE, default the Hugging Face router; the key named by
-/// OPENAS_AGENT_KEY in the Keychain, default "huggingface").
+/// (OPENVAFFEL_AGENT_BASE, default the Hugging Face router; the key named by
+/// OPENVAFFEL_AGENT_KEY in the Keychain, default "huggingface").
 pub(super) enum Backend {
     Claude(Claude),
     Open(crate::oai::Oai),
@@ -84,13 +84,15 @@ impl Backend {
 
     fn for_model(m: &str) -> Result<Self> {
         if m.starts_with("claude-") {
-            let key = crate::model::key_for("anthropic", "ANTHROPIC_API_KEY")
-                .ok_or_else(|| anyhow!("No Anthropic key yet. Choose a model in OpenAs first."))?;
+            let key = crate::model::key_for("anthropic", "ANTHROPIC_API_KEY").ok_or_else(|| {
+                anyhow!("No Anthropic key yet. Choose a model in OpenVaffel first.")
+            })?;
             return Ok(Backend::Claude(Claude::new(key)));
         }
         // Scripts may point anywhere; otherwise the provider the person chose.
-        if let Ok(base) = std::env::var("OPENAS_AGENT_BASE") {
-            let name = std::env::var("OPENAS_AGENT_KEY").unwrap_or_else(|_| "huggingface".into());
+        if let Ok(base) = openvaffel_platform::names::var("AGENT_BASE") {
+            let name = openvaffel_platform::names::var("AGENT_KEY")
+                .unwrap_or_else(|_| "huggingface".into());
             let key = keys::get(&name).ok_or_else(|| anyhow!("no {name} key in the Keychain"))?;
             return Ok(Backend::Open(crate::oai::Oai::new(base, key, m)));
         }
@@ -100,8 +102,9 @@ impl Backend {
             .cloned()
             .ok_or_else(|| anyhow!("no provider called {id}"))?;
         let key = match &p.key_env {
-            Some(var) => crate::model::key_for(&id, var)
-                .ok_or_else(|| anyhow!("No {} key yet. Choose a model in OpenAs first.", p.name))?,
+            Some(var) => crate::model::key_for(&id, var).ok_or_else(|| {
+                anyhow!("No {} key yet. Choose a model in OpenVaffel first.", p.name)
+            })?,
             None => String::new(),
         };
         Ok(Backend::Open(crate::oai::Oai::new(
@@ -174,10 +177,10 @@ pub(super) fn run_live(
         live.set_now("step", json!(turn));
         let month = spent_this_month();
         if !free && month >= cap {
-            bail!("{LIMIT_MARK} You've reached this month's spending limit (${month:.2} of ${cap:.2}). Raise it in OpenAs: click the model name under the text box, then Spending.");
+            bail!("{LIMIT_MARK} You've reached this month's spending limit (${month:.2} of ${cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
         }
         if !free && job_spent >= app_cap {
-            bail!("{LIMIT_MARK} This app reached its spending limit (${job_spent:.2} of ${app_cap:.2}). Raise it in OpenAs: click the model name under the text box, then Spending.");
+            bail!("{LIMIT_MARK} This app reached its spending limit (${job_spent:.2} of ${app_cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
         }
         let mut tools = tool_schemas();
         // Big file contents stream as they're written, not in one burst at the end.

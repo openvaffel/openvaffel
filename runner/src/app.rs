@@ -9,7 +9,7 @@ pub(crate) struct App {
     pub(crate) id: Option<String>,
     /// Load-check mode: where to write the report.
     pub(crate) check: Option<PathBuf>,
-    /// The `openas` binary that runs the Helper.
+    /// The `openvaffel` binary that runs the Helper.
     pub(crate) helper: Option<PathBuf>,
     pub(crate) manager: bool,
     /// A draft being made: the column shows the making and can't be closed.
@@ -40,13 +40,13 @@ pub(crate) struct Store {
 }
 
 pub(crate) fn which_app() -> App {
-    // An installed copy: its own identity (Info.plist, or openas-app.json
+    // An installed copy: its own identity (Info.plist, or openvaffel-app.json
     // beside the program on Windows).
-    if let Some(who) = openas_platform::own_identity() {
+    if let Some(who) = openvaffel_platform::own_identity() {
         return App {
             folder: who.folder,
             name: who.name,
-            id: Some(who.id).filter(|i| !i.is_empty() && i != RUNNER_ID),
+            id: Some(who.id).filter(|i| !i.is_empty() && !RUNNER_IDS.contains(&i.as_str())),
             check: None,
             helper: who.helper,
             manager: who.manager,
@@ -86,20 +86,24 @@ pub(crate) fn which_app() -> App {
         name: if making { "New app".into() } else { name },
         id: arg("--id"),
         check: check_folder.and(arg("--report")).map(PathBuf::from),
-        helper: std::env::var("OPENAS_HELPER").ok().map(PathBuf::from),
+        helper: openvaffel_platform::names::var("HELPER")
+            .ok()
+            .map(PathBuf::from),
         manager: false,
         making,
         env: vec![],
     }
 }
 
+/// The setup's root: the one carried in the copy, else `OPENVAFFEL_ROOT`,
+/// else the default (where an OpenAs folder from before the rename moves,
+/// the first time).
 pub(crate) fn root(me: &App) -> PathBuf {
     me.env
         .iter()
-        .find(|(k, _)| k == "OPENAS_ROOT")
+        .find(|(k, _)| k == "OPENVAFFEL_ROOT")
         .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var("OPENAS_ROOT").ok().map(PathBuf::from))
-        .unwrap_or_else(|| dirs::data_dir().unwrap_or_default().join("OpenAs"))
+        .unwrap_or_else(openvaffel_platform::names::data_root)
 }
 
 pub(crate) fn load_store(folder: &Path, persist: bool) -> Store {
