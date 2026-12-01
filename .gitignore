@@ -13,3 +13,4 @@ site/
 runner/gen/
 # The workspace lock at the root is the one that counts.
 runner/Cargo.lock
+site-v*/
