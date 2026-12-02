@@ -170,11 +170,14 @@ pub fn prepare_draft(request: &str) -> Result<PathBuf> {
 pub(super) enum Choice {
     Save(String),
     Discard,
+    /// The person asked for a change before saving (`continue.json`).
+    Change,
 }
 
-/// Waits for Save as App (with the name the person chose) or Discard. Only
-/// the person's choice saves: a finished draft whose window is gone stays a
-/// draft, waiting on OpenVaffel's shelf as "Ready to save".
+/// Waits for Save as App (with the name the person chose), Discard, or a
+/// change asked for before saving. Only the person's choice saves: a
+/// finished draft whose window is gone stays a draft, waiting on
+/// OpenVaffel's shelf as "Ready to save".
 pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
     let (keep, discard) = (ws.with_extension("keep"), ws.with_extension("discard"));
     loop {
@@ -191,6 +194,10 @@ pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
             let _ = std::fs::remove_file(&discard);
             return Choice::Discard;
         }
+        // Left in place: the build that makes the change reads it.
+        if ws.join(CONTINUE).exists() {
+            return Choice::Change;
+        }
         // Gone from disk: nothing to save. Otherwise it waits, however long,
         // for the person to choose: closing a window or quitting OpenVaffel is
         // never a Save. Its tile on OpenVaffel's shelf opens it again.
@@ -200,6 +207,11 @@ pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
 }
+
+/// What to do next when a build carries on (after a stop, a failure, or a
+/// change asked for before saving), written by the window:
+/// `{"request": for the model, "shown": for the person}`.
+const CONTINUE: &str = "continue.json";
 
 /// Builds a prepared draft, waits for Save as App (or Discard) in the making
 /// window, then installs it and opens the finished app. Runs as its own
@@ -221,22 +233,35 @@ pub fn make_run(ws: &Path) -> Result<()> {
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())
         .unwrap_or_default();
-    // Finished already, but the process that waited for the choice is gone
-    // (a restart, a crash): wait for Save as App or Discard again, no rebuild.
+    // A change to the finished draft was cut off (a crash, a restart): the
+    // draft goes back to how it was before it.
+    if ws.join(BEFORE).is_dir() {
+        restore_before(ws, "failed")?;
+    }
     let made: Value = std::fs::read_to_string(ws.join("making.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    if made["phase"] == "done"
-        && !ws.join("continue.json").exists()
-        && ws.join("app/index.html").exists()
-    {
+    let name = if made["phase"] == "done" && ws.join("app/index.html").exists() {
+        // Finished already, but the process that waited for the choice is
+        // gone (a restart, a crash): wait for the choice again, no rebuild,
+        // unless a change was asked for meanwhile.
         let name = made["name"].as_str().unwrap_or("New App").to_string();
-        return keep_or_discard(ws, &name);
-    }
-    // Carrying on after a stop or a failure: what to do next, said once.
-    // `continue.json`: {"request": for the model, "shown": for the person}.
-    let cont = ws.join("continue.json");
+        if ws.join(CONTINUE).exists() {
+            change_draft(ws, name, |ws| Ok(build_once(ws, &id)?.name))?
+        } else {
+            name
+        }
+    } else {
+        build_once(ws, &id)?.name
+    };
+    keep_or_discard(ws, &id, name)
+}
+
+/// One run of the builder in the draft: the request in `continue.json` when
+/// carrying on, otherwise the first one.
+fn build_once(ws: &Path, id: &str) -> Result<Finished> {
+    let cont = ws.join(CONTINUE);
     let (request, shown) = match std::fs::read_to_string(&cont) {
         Ok(t) => {
             let _ = std::fs::remove_file(&cont);
@@ -251,25 +276,94 @@ pub fn make_run(ws: &Path) -> Result<()> {
         }
     };
     let say = |s: &str| eprintln!("{s}");
-    let f = super::turn::run_shown(ws, ws, &request, &shown, &id, &make::Events::lines(&say))?;
-    keep_or_discard(ws, &f.name)
+    super::turn::run_shown(ws, ws, &request, &shown, id, &make::Events::lines(&say))
+}
+
+/// A change to a finished draft, asked for before saving. The draft builds in
+/// place, so its files are kept first (in `.before`): if the change stops or
+/// fails, they go back and the draft is ready to save as it was. `run` makes
+/// the change and returns the draft's new name.
+fn change_draft(
+    ws: &Path,
+    name: String,
+    run: impl FnOnce(&Path) -> Result<String>,
+) -> Result<String> {
+    let before = ws.join(BEFORE);
+    if before.exists() {
+        std::fs::remove_dir_all(&before)?;
+    }
+    std::fs::create_dir_all(&before)?;
+    for k in KEPT {
+        let p = ws.join(k);
+        if p.is_dir() {
+            copy_dir(&p, &before.join(k))?;
+        } else if p.exists() {
+            std::fs::copy(&p, before.join(k))?;
+        }
+    }
+    match run(ws) {
+        Ok(new_name) => {
+            std::fs::remove_dir_all(&before)?;
+            Ok(new_name)
+        }
+        Err(e) => {
+            let stopped = e.to_string().starts_with("Stopped");
+            restore_before(ws, if stopped { "stopped" } else { "failed" })?;
+            Ok(name)
+        }
+    }
+}
+
+/// Where a finished draft's files wait while a change is made to it.
+const BEFORE: &str = ".before";
+/// What a change to a finished draft can touch.
+const KEPT: [&str; 3] = ["app", "icon.svg", "making.json"];
+
+/// Puts a finished draft's kept files back after a change that didn't finish
+/// (`why`: "stopped" or "failed"), so the window shows it ready to save as it
+/// was, and says why.
+fn restore_before(ws: &Path, why: &str) -> Result<()> {
+    let before = ws.join(BEFORE);
+    // The window reads making.json as it changes: swap it in whole.
+    let kept = before.join("making.json");
+    if let Ok(t) = std::fs::read_to_string(&kept) {
+        let mut m: Value = serde_json::from_str(&t)?;
+        m["reverted"] = json!(why);
+        std::fs::write(&kept, m.to_string())?;
+    }
+    for k in KEPT {
+        let (from, to) = (before.join(k), ws.join(k));
+        if !from.exists() {
+            continue;
+        }
+        if to.is_dir() {
+            std::fs::remove_dir_all(&to)?;
+        }
+        std::fs::rename(&from, &to)?;
+    }
+    std::fs::remove_dir_all(&before)?;
+    Ok(())
 }
 
 /// Waits for the person's choice on a finished draft, then installs it (and
-/// opens it) or throws it away.
-fn keep_or_discard(ws: &Path, made_name: &str) -> Result<()> {
+/// opens it) or throws it away. A change asked for meanwhile is made first,
+/// and then it waits again.
+fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
     let name = if openvaffel_platform::names::var("AUTO_KEEP").is_ok() {
-        made_name.to_string()
+        name
     } else {
-        match wait_for_choice(ws, made_name) {
-            Choice::Save(n) => n,
-            Choice::Discard => {
-                std::fs::write(
-                    ws.with_extension("moved"),
-                    json!({ "discarded": true }).to_string(),
-                )?;
-                let _ = std::fs::remove_dir_all(ws);
-                return Ok(());
+        loop {
+            match wait_for_choice(ws, &name) {
+                Choice::Save(n) => break n,
+                Choice::Change => name = change_draft(ws, name, |ws| Ok(build_once(ws, id)?.name))?,
+                Choice::Discard => {
+                    std::fs::write(
+                        ws.with_extension("moved"),
+                        json!({ "discarded": true }).to_string(),
+                    )?;
+                    let _ = std::fs::remove_dir_all(ws);
+                    return Ok(());
+                }
             }
         }
     };
@@ -350,4 +444,101 @@ pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<Path
         .stderr(std::process::Stdio::null())
         .spawn()?;
     Ok(ws)
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::{change_draft, wait_for_choice, Choice, BEFORE, CONTINUE};
+
+    /// A folder of its own for each test (the clock alone can repeat when
+    /// tests start together).
+    fn draft() -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("ov-choice-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_change_asked_for_before_saving_is_picked_up_and_left_for_the_build() {
+        let ws = draft();
+        std::fs::write(ws.join(CONTINUE), "{}").unwrap();
+        assert!(matches!(wait_for_choice(&ws, "Clock"), Choice::Change));
+        assert!(ws.join(CONTINUE).exists());
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn save_comes_before_a_change_and_keeps_the_chosen_name() {
+        let ws = draft();
+        std::fs::write(ws.join(CONTINUE), "{}").unwrap();
+        std::fs::write(ws.with_extension("keep"), " My Clock ").unwrap();
+        assert!(matches!(wait_for_choice(&ws, "Clock"), Choice::Save(n) if n == "My Clock"));
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn a_draft_gone_from_disk_is_discarded() {
+        let ws = draft();
+        std::fs::remove_dir_all(&ws).unwrap();
+        assert!(matches!(wait_for_choice(&ws, "Clock"), Choice::Discard));
+    }
+
+    #[test]
+    fn a_change_that_fails_leaves_the_draft_ready_to_save_as_it_was() {
+        let ws = draft();
+        std::fs::create_dir_all(ws.join("app")).unwrap();
+        std::fs::write(ws.join("app/index.html"), "the clock").unwrap();
+        std::fs::write(ws.join("icon.svg"), "<svg/>").unwrap();
+        std::fs::write(ws.join("making.json"), r#"{"phase":"done","name":"Clock"}"#).unwrap();
+        // The change gets halfway (files rewritten, a new file, the status
+        // says it failed) and then fails.
+        let name = change_draft(&ws, "Clock".into(), |ws| {
+            std::fs::write(ws.join("app/index.html"), "half a timer").unwrap();
+            std::fs::write(ws.join("app/timer.js"), "//").unwrap();
+            std::fs::write(ws.join("icon.svg"), "<svg id=new/>").unwrap();
+            std::fs::write(ws.join("making.json"), r#"{"phase":"failed"}"#).unwrap();
+            anyhow::bail!("the model declined this request")
+        })
+        .unwrap();
+        assert_eq!(name, "Clock");
+        let read = |p: &str| std::fs::read_to_string(ws.join(p)).unwrap();
+        assert_eq!(read("app/index.html"), "the clock");
+        assert!(!ws.join("app/timer.js").exists());
+        assert_eq!(read("icon.svg"), "<svg/>");
+        let m: serde_json::Value = serde_json::from_str(&read("making.json")).unwrap();
+        assert_eq!(
+            (m["phase"].as_str(), m["reverted"].as_str()),
+            (Some("done"), Some("failed"))
+        );
+        assert!(!ws.join(BEFORE).exists());
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_change_says_so_and_a_finished_one_keeps_its_work() {
+        let ws = draft();
+        std::fs::create_dir_all(ws.join("app")).unwrap();
+        std::fs::write(ws.join("app/index.html"), "the clock").unwrap();
+        std::fs::write(ws.join("making.json"), r#"{"phase":"done"}"#).unwrap();
+        change_draft(&ws, "Clock".into(), |_| anyhow::bail!("Stopped.")).unwrap();
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(ws.join("making.json")).unwrap())
+                .unwrap();
+        assert_eq!(m["reverted"], "stopped");
+        let name = change_draft(&ws, "Clock".into(), |ws| {
+            std::fs::write(ws.join("app/index.html"), "a clock with seconds").unwrap();
+            Ok("Seconds Clock".into())
+        })
+        .unwrap();
+        assert_eq!(name, "Seconds Clock");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("app/index.html")).unwrap(),
+            "a clock with seconds"
+        );
+        assert!(!ws.join(BEFORE).exists());
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
 }

@@ -159,6 +159,8 @@ const run = req => new Promise(async res => {
   catch (e) { res({ error: String(e) }); }
 });
 const WORKING = ["planning", "building", "checking"];
+// A finished draft, not being saved or thrown away: it can still be changed.
+const readyForChange = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
 
 let S = null, versions = [], job = null, pending = [], lastSig = "", follow = true;
 // A change in progress (the window that asked follows it; a fresh window trusts a recent state).
@@ -224,7 +226,7 @@ const carryOnHtml = m => {
 function makingHtml(m) {
   let h = "";
   // Carried on after a stop: the first request stays where it was asked.
-  if (S.first && m.request !== S.first) h += `<div class="you">${esc(S.first)}</div><p class="meta">It stopped before it was finished.</p>`;
+  if (S.first && m.request !== S.first) h += `<div class="you">${esc(S.first)}</div><p class="meta">${S.first_ended === "done" ? "The first version was ready." : "It stopped before it was finished."}</p>`;
   h += `<div class="you">${esc(m.request)}<span class="when">${when(m.started)}</span></div><div class="oa">`;
   const planning = !m.plan;
   h += who(m.phase === "done" ? "" : planning ? "planning" : m.kind === "change" ? "changing" : "making");
@@ -237,6 +239,8 @@ function makingHtml(m) {
     if (thoughtFor(m)) h += foldHtml(m);
     if (m.unfinished) h += `<p class="summary">${esc(m.unfinished)} What it made so far is open beside this. If it works, save it; you can finish it later by asking for changes.</p>`;
     else h += sumHtml("sum:" + m.started, m.summary);
+    // A change asked for before saving that didn't finish: its files went back.
+    if (m.reverted) h += `<p class="meta">${m.reverted === "stopped" ? "You stopped the change" : "That change didn't finish"}, so the draft is back as it was.</p>`;
     const nm = esc(chosenName || m.name || "The app");
     if (S.mode === "making" && S.moved) h += `<div class="ready"><div><b>${S.moved.discarded ? "Discarded" : nm + " is in your Applications"}</b><span>${S.moved.discarded ? "Nothing was added to your Applications." : "It's opening now, in its own window."}</span></div></div>`;
     else if (S.mode === "making" && chosenName != null) h += `<div class="ready"><div><b>Saving ${nm}…</b><span>Adding it to your Applications</span></div></div>`;
@@ -346,11 +350,13 @@ function render() {
   const t = $("t"), send = $("send"), empty = !t.value.trim();
   t.placeholder = busy ? "Add a note while it works…" : "Ask for a change…";
   const ended = !!m && S.mode === "making" && (m.phase === "stopped" || m.phase === "failed") && !discarding;
-  t.disabled = S.mode === "making" && !busy && !ended;
+  const ready = readyForChange(m);
+  t.disabled = S.mode === "making" && !busy && !ended && !ready;
   if (ended) t.placeholder = "Continue, or say what to do next…";
+  else if (ready && m.unfinished) t.placeholder = "Finish it, or say what to change…";
   send.className = "btn " + (busy && empty ? "stop" : "send");
   send.textContent = busy && empty ? "" : "↑";
-  send.disabled = !busy && (ended ? false : (empty || S.mode === "making"));
+  send.disabled = !busy && (ended || (ready && m.unfinished) ? false : (empty || (S.mode === "making" && !ready)));
   send.title = busy && empty ? "Stop" : "Send";
   // While it works, counted here (the builder writes its status only between
   // events, so a long reply would stop the clock); once it ends, its own end.
@@ -379,11 +385,15 @@ $("send").onclick = async () => {
   const t = $("t"), text = t.value.trim(), m = S && S.making;
   const busy = !!m && WORKING.includes(m.phase) && (S.mode === "making" || active(m));
   if (busy && !text) { await oa.stopMaking(); if (job && job.id != null) oa.stop(job.id); return; }
-  if (!text) return;
+  // Carrying on: after a stop or a failure, or a change to a finished draft.
+  // Words are needed, except to finish a draft that ended early (Continue
+  // does the same for a stopped one).
+  const carry = S.mode === "making" && m && (m.phase === "stopped" || m.phase === "failed" || readyForChange(m));
+  if (!text && !(carry && readyForChange(m) && m.unfinished)) return;
   t.value = ""; t.style.height = "auto";
   follow = true; // what you just sent, and the answer, come into view
   if (busy) { pending.push(text); await oa.note(text); render(); return; }
-  if (S.mode === "making" && m && (m.phase === "stopped" || m.phase === "failed")) { await carryOn(text); return; }
+  if (carry) { await carryOn(text); return; }
   if (S.mode === "making") return;
   pending = [];
   job = { id: null }; render();

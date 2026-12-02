@@ -48,7 +48,7 @@ pub fn run_shown(
             let parts = st["plan"]["parts"].as_array().map(|a| a.len()).unwrap_or(0);
             live.set_now("part", json!(parts + 1));
             // The app's story: each request and what came of it.
-            let entry = json!({ "kind": st["kind"], "request": request, "summary": f.summary, "name": f.name, "t": now(),
+            let entry = json!({ "kind": st["kind"], "request": shown, "summary": f.summary, "name": f.name, "t": now(),
                                 "minutes": live.get("minutes"), "steps": st["step"], "usd": live.get("usd") });
             use std::io::Write;
             if let Ok(mut o) = std::fs::OpenOptions::new()

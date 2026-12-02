@@ -52,7 +52,9 @@ pub fn talk_state(webview: tauri::Webview, who: State<Who>) -> Result<Value, Str
                "home": who.home.manager,
                // What the person first asked for: a build carried on after a
                // stop shows it above "Continue".
-               "first": if me.making { std::fs::read_to_string(me.folder.join("prompt.txt")).ok().map(|t| t.trim().to_string()) } else { None } }),
+               "first": if me.making { std::fs::read_to_string(me.folder.join("prompt.txt")).ok().map(|t| t.trim().to_string()) } else { None },
+               // How that first round ended: "done" or "stopped".
+               "first_ended": if me.making { std::fs::read_to_string(me.folder.join("first_ended.txt")).ok() } else { None } }),
     )
 }
 
@@ -106,6 +108,10 @@ pub fn talk_choose(
     if build_ended(&me.folder) {
         return Err("it didn't finish: continue it first".into());
     }
+    // A change was just asked for and hasn't started: Save would skip it.
+    if me.folder.join("continue.json").exists() {
+        return Err("a change is starting: save it once it's done".into());
+    }
     std::fs::write(me.folder.with_extension("keep"), name).map_err(|e| e.to_string())?;
     // Finished, but the process that waited for this choice is gone (a
     // restart, a crash): start one that picks the choice up and installs.
@@ -135,40 +141,94 @@ fn build_ended(folder: &Path) -> bool {
     )
 }
 
-/// Carries on with a draft whose build stopped or failed: the build starts
-/// again in the same folder, from the files it had written, with the
-/// person's note if they gave one.
+/// How a draft carries on from the making window.
+#[derive(Debug, PartialEq)]
+enum Carry {
+    /// Its build stopped or failed.
+    AfterStop,
+    /// It finished early, marked unfinished: finish it.
+    Unfinished,
+    /// It's done: a change, asked for before saving.
+    Change,
+}
+
+/// Whether a draft may carry on, and how. A done draft can't while it's being
+/// saved or thrown away (`choosing`).
+fn carry(making: &Value, choosing: bool) -> Option<Carry> {
+    match making["phase"].as_str() {
+        Some("stopped" | "failed") => Some(Carry::AfterStop),
+        Some("done") if choosing => None,
+        Some("done") if making["unfinished"].is_string() => Some(Carry::Unfinished),
+        Some("done") => Some(Carry::Change),
+        _ => None,
+    }
+}
+
+/// What the model is told, from the first request, what the person typed now
+/// and whether any of the app was written yet.
+fn carry_request(how: &Carry, first: &str, note: &str, started: bool) -> Result<String, String> {
+    let first = first.trim();
+    Ok(match (how, started, note.is_empty()) {
+        // The builder already says the app exists; the change is the request.
+        (Carry::Change, _, true) => return Err("say what to change".into()),
+        (Carry::Change, _, false) => note.to_string(),
+        (_, true, true) => format!("It stopped before it was finished. The person first asked for:\n\n{first}\n\nFinish building it."),
+        (_, true, false) => format!("It stopped before it was finished. The person first asked for:\n\n{first}\n\nFinish building it. They add: {note}"),
+        (_, false, true) => first.to_string(),
+        (_, false, false) => format!("{first}\n\n{note}"),
+    })
+}
+
+/// Carries on with a draft: after a stop or a failure the build starts again
+/// in the same folder, from the files it had written, with the person's note
+/// if they gave one; a done draft makes the change asked for before it's
+/// saved (the process waiting for Save as App picks it up).
 #[tauri::command]
 pub fn talk_continue(text: String, webview: tauri::Webview, who: State<Who>) -> Result<(), String> {
     only_talk(&webview)?;
     let me = who.me(&webview)?;
-    if !me.making || !build_ended(&me.folder) {
-        return Err("not allowed".into());
-    }
-    let helper = me
-        .helper
-        .clone()
-        .ok_or("this window doesn't know where OpenVaffel is")?;
+    let making = read_json(&me.folder.join("making.json"));
+    let choosing = ["keep", "discard", "moved"]
+        .iter()
+        .any(|e| me.folder.with_extension(e).exists());
+    let how = match carry(&making, choosing) {
+        Some(how) if me.making => how,
+        _ => return Err("not allowed".into()),
+    };
     let first = std::fs::read_to_string(me.folder.join("prompt.txt")).unwrap_or_default();
     let note: String = text.trim().chars().take(2000).collect();
     let started = me.folder.join("app/index.html").exists();
-    let request = match (started, note.is_empty()) {
-        (true, true) => format!("It stopped before it was finished. The person first asked for:\n\n{}\n\nFinish building it.", first.trim()),
-        (true, false) => format!("It stopped before it was finished. The person first asked for:\n\n{}\n\nFinish building it. They add: {note}", first.trim()),
-        (false, true) => first.trim().to_string(),
-        (false, false) => format!("{}\n\n{note}", first.trim()),
-    };
+    let request = carry_request(&how, &first, &note, started)?;
     let shown = if note.is_empty() {
         "Continue".to_string()
     } else {
         note.clone()
     };
+    // How the first round ended, for the line under the first request; said
+    // once, so later rounds don't change it.
+    let first_ended = me.folder.join("first_ended.txt");
+    if !first_ended.exists() {
+        let ended = if how == Carry::Change {
+            "done"
+        } else {
+            "stopped"
+        };
+        std::fs::write(&first_ended, ended).map_err(|e| e.to_string())?;
+    }
     std::fs::write(
         me.folder.join("continue.json"),
         json!({ "request": request, "shown": shown }).to_string(),
     )
     .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(me.folder.join("stop"));
+    // A done draft's process is still waiting for the choice and reads it.
+    if crate::who::build_alive(&me.folder, &making) {
+        return Ok(());
+    }
+    let helper = me
+        .helper
+        .clone()
+        .ok_or("this window doesn't know where OpenVaffel is")?;
     std::process::Command::new(&helper)
         .arg("make-run")
         .arg(&me.folder)
@@ -305,4 +365,58 @@ pub fn talk_ask(save: bool, webview: tauri::Webview, app: tauri::AppHandle) -> R
     only_talk(&webview)?;
     crate::sheet::ask(&app, save);
     Ok(())
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::{carry, carry_request, Carry};
+    use serde_json::json;
+
+    #[test]
+    fn a_done_draft_takes_a_change_unless_its_being_saved() {
+        let done = json!({ "phase": "done", "unfinished": null });
+        assert_eq!(carry(&done, false), Some(Carry::Change));
+        assert_eq!(carry(&done, true), None);
+    }
+
+    #[test]
+    fn an_unfinished_draft_is_finished_and_a_stopped_one_carries_on() {
+        let early = json!({ "phase": "done", "unfinished": "It went a long time without changing anything." });
+        assert_eq!(carry(&early, false), Some(Carry::Unfinished));
+        assert_eq!(
+            carry(&json!({ "phase": "stopped" }), false),
+            Some(Carry::AfterStop)
+        );
+        assert_eq!(
+            carry(&json!({ "phase": "failed" }), true),
+            Some(Carry::AfterStop)
+        );
+    }
+
+    #[test]
+    fn a_build_still_working_cant_be_carried_on() {
+        for phase in ["planning", "building", "checking"] {
+            assert_eq!(carry(&json!({ "phase": phase }), false), None);
+        }
+        assert_eq!(carry(&json!({}), false), None);
+    }
+
+    #[test]
+    fn a_change_is_what_the_person_typed_and_needs_words() {
+        assert_eq!(
+            carry_request(&Carry::Change, "make a clock", "add seconds", true).unwrap(),
+            "add seconds"
+        );
+        assert!(carry_request(&Carry::Change, "make a clock", "", true).is_err());
+    }
+
+    #[test]
+    fn finishing_repeats_the_first_request() {
+        let r = carry_request(&Carry::Unfinished, " make a clock ", "", true).unwrap();
+        assert!(r.contains("make a clock") && r.ends_with("Finish building it."));
+        assert_eq!(
+            carry_request(&Carry::AfterStop, "make a clock", "", false).unwrap(),
+            "make a clock"
+        );
+    }
 }
