@@ -42,6 +42,8 @@ textarea::placeholder{color:var(--faint)}
 .app{display:flex;flex-direction:column;align-items:center;gap:7px;padding:16px 8px;border-radius:20px;text-align:center}
 .app:hover{background:var(--line2)}
 .app img,.app .ph{width:64px;height:64px;border-radius:15px}
+/* OpenVaffel's own tile above the question, at the app tiles' corner ratio. */
+.mark{width:56px;height:56px;display:block;margin:0 0 22px}
 .app .ph{border:1.5px dashed var(--line);display:grid;place-items:center}
 .app .ph i{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -139,6 +141,7 @@ textarea::placeholder{color:var(--faint)}
 </div></div>
 <main id="home" hidden>
 <div class="hero">
+<svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>
 <h1>What would you like to make?</h1>
 <div class="composer">
   <textarea id="t" autofocus placeholder="An app that…"></textarea>
