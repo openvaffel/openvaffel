@@ -375,6 +375,7 @@ mod tests {
         let icon = |px: u32| -> anyhow::Result<Vec<u8>> { Ok(solid_png(px)) };
         make_copy(&runner, &dest, &who, &icon).unwrap();
         assert!(is_install(&dest));
+        assert!(exe_in(&dest).is_file());
         assert_eq!(read_identity(&dest), Some(who.clone()));
         assert_eq!(bundle_of(&exe_in(&dest)), Some(dest.clone()));
         let s = seal(&dest).unwrap();
@@ -387,6 +388,7 @@ mod tests {
         };
         make_copy(&runner, &dest, &renamed, &icon).unwrap();
         assert_eq!(read_identity(&dest), Some(renamed.clone()));
+        assert!(exe_in(&dest).is_file());
         let leftovers = |dir: &Path| {
             std::fs::read_dir(dir)
                 .unwrap()

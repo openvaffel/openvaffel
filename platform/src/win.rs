@@ -98,8 +98,8 @@ pub fn make_copy(
     // the app as it was.
     let new = crate::staging_path(dest, "new");
     let _ = std::fs::remove_dir_all(&new);
-    if let Err(e) =
-        build_copy(&runner_exe, runner, &new, who, icon).and_then(|()| swap_in(&new, dest))
+    if let Err(e) = build_copy(&runner_exe, runner, &new, &exe_in(dest), who, icon)
+        .and_then(|()| swap_in(&new, dest))
     {
         let _ = std::fs::remove_dir_all(&new);
         return Err(e);
@@ -116,11 +116,14 @@ pub fn make_copy(
     Ok(())
 }
 
-/// The copy itself, at `dest`, which doesn't exist yet.
+/// The copy itself, at `dest`, which doesn't exist yet. Its program takes
+/// the name it will have once in place (`program`, named after the app's
+/// folder), not the staging folder's.
 fn build_copy(
     runner_exe: &Path,
     runner: &Path,
     dest: &Path,
+    program: &Path,
     who: &Identity,
     icon: &dyn Fn(u32) -> Result<Vec<u8>>,
 ) -> Result<()> {
@@ -132,7 +135,7 @@ fn build_copy(
             continue;
         }
         let to = if e.path() == runner_exe {
-            exe_in(dest)
+            dest.join(program.file_name().unwrap_or_default())
         } else {
             dest.join(e.file_name())
         };
