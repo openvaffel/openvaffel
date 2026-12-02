@@ -24,7 +24,7 @@ hasn't been used by people there yet.
 You need Rust ([rustup.rs](https://rustup.rs)) and Apple's command line tools
 (`xcode-select --install`). Then:
 
-    git clone https://github.com/openas-app/openas && cd openas && ./install.sh
+    git clone https://github.com/openvaffel/openvaffel && cd openvaffel && ./install.sh
 
 The first build takes a few minutes. OpenAs then opens from `~/Applications`.
 It keeps using the folder you cloned, so leave that folder where it is (and
@@ -36,7 +36,7 @@ You need Rust ([rustup.rs](https://rustup.rs), with the Visual Studio C++ build
 tools it offers to install) and the WebView2 runtime (part of Windows 11). In
 PowerShell:
 
-    git clone https://github.com/openas-app/openas; cd openas; ./install.ps1
+    git clone https://github.com/openvaffel/openvaffel; cd openvaffel; ./install.ps1
 
 OpenAs and the apps it makes go to `%LOCALAPPDATA%\Programs\OpenAs`, each with a
 Start menu entry of its own; no admin rights are needed. The programs aren't
