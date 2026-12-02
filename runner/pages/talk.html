@@ -56,6 +56,7 @@ body:not(.inhome) .hint:empty{display:none}
 .fold{margin:6px 0 0 19px;color:var(--faint);font-size:12px}
 .fold summary{cursor:default;list-style:none}.fold summary::-webkit-details-marker{display:none}
 .fold summary::before{content:"›";display:inline-block;width:12px;transition:transform .15s}.fold[open] summary::before{transform:rotate(90deg)}
+.fold.plain{padding-left:12px}
 .fold .all{margin-top:6px;max-height:16em;overflow:auto;white-space:pre-wrap;color:var(--mute);line-height:1.5}
 .thinking{color:var(--mute);font-size:12.5px;line-height:1.55;max-height:12.4em;overflow:hidden;white-space:pre-wrap;display:flex;flex-direction:column;justify-content:flex-end;padding-left:19px}
 .thinking.fade{-webkit-mask-image:linear-gradient(transparent,#000 35%);mask-image:linear-gradient(transparent,#000 35%)}
@@ -195,19 +196,24 @@ const sumHtml = (key, text) => {
 const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5" })[id] || String(id).split(":")[0].split("/").pop();
 let chosenName = null;
 // What the model has thought so far in this build, folded under one line.
-const thought = { key: null, ms: 0, at: 0, text: "", last: "", open: false };
+// The words are gathered here as they stream; how long it thought is the
+// builder's own count (`think_ms`), so it survives reopening the window.
+const thought = { key: null, text: "", last: "", open: false };
 function track(m, words) {
-  if (thought.key !== m.started) Object.assign(thought, { key: m.started, ms: 0, at: 0, text: "", last: "" });
-  const now = Date.now();
-  if (words !== thought.last) {
-    if (thought.at) thought.ms += Math.min(now - thought.at, 2000);
-    // A new step's words replace the last step's: keep the finished ones.
-    if (thought.last && !words.startsWith(thought.last.slice(0, 40))) thought.text += (thought.text ? "\n\n" : "") + thought.last;
-    thought.last = words; thought.at = now;
-  } else thought.at = 0;
+  if (thought.key !== m.started) Object.assign(thought, { key: m.started, text: "", last: "" });
+  if (words === thought.last) return;
+  // A new step's words replace the last step's: keep the finished ones.
+  if (thought.last && !words.startsWith(thought.last.slice(0, 40))) thought.text += (thought.text ? "\n\n" : "") + thought.last;
+  thought.last = words;
 }
+const thoughtFor = m => (m.think_ms || 0) >= 1000;
 const dur = ms => ms < 60000 ? Math.round(ms / 1000) + "s" : Math.floor(ms / 60000) + "m " + Math.round(ms % 60000 / 1000) + "s";
-const foldHtml = () => `<details class="fold"${thought.open ? " open" : ""}><summary>Thought for ${dur(thought.ms)}</summary><div class="all">${esc([thought.text, thought.last].filter(Boolean).join("\n\n"))}</div></details>`;
+// With nothing gathered (a window opened after the thinking), only the time.
+const foldHtml = m => {
+  const all = thought.key === m.started ? [thought.text, thought.last].filter(Boolean).join("\n\n") : "";
+  const label = "Thought for " + dur(m.think_ms);
+  return all ? `<details class="fold"${thought.open ? " open" : ""}><summary>${label}</summary><div class="all">${esc(all)}</div></details>` : `<p class="fold plain">${label}</p>`;
+};
 document.addEventListener("toggle", e => { if (e.target.classList && e.target.classList.contains("fold")) thought.open = e.target.open; }, true);
 // A draft whose build ended early: carry on, or throw it away.
 const carryOnHtml = m => {
@@ -228,7 +234,7 @@ function makingHtml(m) {
   for (const n of m.notes || []) h += `<div class="steer">${esc(n.text)}<small>Noted. Used from the next step.</small></div>`;
   for (const n of pending.filter(p => !(m.notes || []).some(x => x.text === p))) h += `<div class="steer">${esc(n)}<small>Sent. Read after the current step.</small></div>`;
   if (m.phase === "done") {
-    if (thought.key === m.started && thought.ms >= 1000) h += foldHtml();
+    if (thoughtFor(m)) h += foldHtml(m);
     if (m.unfinished) h += `<p class="summary">${esc(m.unfinished)} What it made so far is open beside this. If it works, save it; you can finish it later by asking for changes.</p>`;
     else h += sumHtml("sum:" + m.started, m.summary);
     const nm = esc(chosenName || m.name || "The app");
@@ -244,16 +250,23 @@ function makingHtml(m) {
     h += `<p class="meta">Stopped. ${m.kind === "change" ? "Nothing changed in your app." : "Nothing was installed."}</p>`;
     h += carryOnHtml(m);
   } else {
-    const what = planning ? "Thinking about how it should work" : m.phase === "checking" ? (m.doing || "Trying it out") : (m.doing || (m.tool === "view" || m.tool === "list" ? "Reading the app" : "Writing the app"));
+    // The plan only counts once the model's whole reply is in, and that reply
+    // may already write files: what a tool is doing wins over "thinking".
+    const what = m.phase === "checking" ? (m.doing || "Trying it out")
+      : m.doing || (m.tool === "view" || m.tool === "list" ? "Reading the app"
+      : planning && (!m.tool || m.tool === "plan") ? "Thinking about how it should work" : "Writing the app");
     // What it's doing now, then its live words under it: the part that moves
     // sits together, just above where you type a note.
     h += `<div class="work"><div class="status"><span class="spin"></span>${esc(what)}${m.kb && m.phase !== "checking" ? " · " + m.kb + " KB" : ""}</div>`;
     const words = String(m.thinking || "").trim();
     track(m, words);
-    // Only the newest sentence, live; everything before it folds into one line.
-    const parts = words.split(/(?<=[.!?])\s+/).filter(Boolean), latest = parts[parts.length - 1] || "";
+    // Only the newest finished sentence, live (a line break ends one too); the
+    // one still being written waits, and everything before folds into one line.
+    const parts = words.split(/(?<=[.!?]["'\u201d\u2019)]?)\s+|\n+/).map(x => x.trim()).filter(Boolean);
+    if (parts.length && !/([.!?]["'\u201d\u2019)]?|\n)\s*$/.test(String(m.thinking || ""))) parts.pop();
+    const latest = (parts[parts.length - 1] || "").replace(/\*\*/g, "");
     if (latest) h += `<div class="latest" data-zoom="thought" role="button" tabindex="0" title="Show everything it thought">${esc(latest)}</div>`;
-    if (thought.ms >= 1000) h += foldHtml();
+    if (thoughtFor(m)) h += foldHtml(m);
     h += `</div>`;
   }
   return h + `</div>`;
@@ -294,7 +307,12 @@ function render() {
     // Follows the newest only while you're at the bottom; once you scroll up
     // it stays exactly where you put it.
     const th = $("thread"), top = th.scrollTop;
+    // The opened thoughts keep their place too (or stay on the newest).
+    const was = th.querySelector(".fold .all"), wasTop = was ? was.scrollTop : 0;
+    const wasEnd = was && was.scrollHeight - was.scrollTop - was.clientHeight < 8;
     th.innerHTML = h; lastSig = h;
+    const all = th.querySelector(".fold .all");
+    if (all && was) all.scrollTop = wasEnd ? all.scrollHeight : wasTop;
     // Rebuilt spinners carry on from the same clock instead of restarting.
     const phase = -(performance.now() % 1000) + "ms";
     th.querySelectorAll(".parts li.now .st, .status .spin").forEach(e => e.style.animationDelay = phase);
@@ -334,7 +352,9 @@ function render() {
   send.textContent = busy && empty ? "" : "↑";
   send.disabled = !busy && (ended ? false : (empty || S.mode === "making"));
   send.title = busy && empty ? "Stop" : "Send";
-  const el = m && m.started ? Math.max(0, (m.now || 0) - m.started) : 0;
+  // While it works, counted here (the builder writes its status only between
+  // events, so a long reply would stop the clock); once it ends, its own end.
+  const el = m && m.started ? Math.max(0, Math.floor((busy ? Date.now() / 1000 : m.now || 0) - m.started)) : 0;
   $("hint").textContent = busy ? (m.plan ? "Step " + (m.step || 1) + " · " : "Planning · ") + mins(el) : S.mode === "making" ? (m && m.phase === "done" && !S.moved && chosenName == null && !S.home ? "Save as App is in the menu bar" : "") : S.pending ? "Edited, not saved yet · Save as App is in the menu bar" : "Your app keeps working while it changes";
 }
 

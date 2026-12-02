@@ -132,3 +132,71 @@ impl Live {
         fresh
     }
 }
+
+/// How long the model has thought in this build, for "Thought for …". A run
+/// of thinking starts at its first piece and ends when the model does
+/// anything else (writes text, starts a tool, streams a file) or the reply
+/// ends; the time between runs isn't thinking, so it doesn't count.
+#[derive(Default)]
+pub(super) struct ThinkClock {
+    done: std::time::Duration,
+    since: Option<std::time::Instant>,
+}
+
+impl ThinkClock {
+    /// A piece of thinking arrived.
+    pub(super) fn thinking(&mut self, at: std::time::Instant) {
+        self.since.get_or_insert(at);
+    }
+    /// Something other than thinking happened, or the reply ended.
+    pub(super) fn other(&mut self, at: std::time::Instant) {
+        if let Some(s) = self.since.take() {
+            self.done += at.saturating_duration_since(s);
+        }
+    }
+    /// Thinking so far, the open run counted up to `at`.
+    pub(super) fn ms(&self, at: std::time::Instant) -> u64 {
+        let open = self
+            .since
+            .map(|s| at.saturating_duration_since(s))
+            .unwrap_or_default();
+        (self.done + open).as_millis() as u64
+    }
+}
+
+#[cfg(test)]
+mod think_clock_tests {
+    use super::ThinkClock;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn runs_add_up_and_the_gaps_between_them_dont() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut c = ThinkClock::default();
+        c.thinking(t0);
+        c.thinking(t0 + s(1));
+        c.other(t0 + s(3));
+        // Ten seconds of writing a file: not thinking.
+        c.thinking(t0 + s(13));
+        c.other(t0 + s(15));
+        assert_eq!(c.ms(t0 + s(60)), 5000);
+    }
+
+    #[test]
+    fn an_open_run_counts_up_to_now() {
+        let t0 = Instant::now();
+        let mut c = ThinkClock::default();
+        c.thinking(t0);
+        assert_eq!(c.ms(t0 + Duration::from_millis(2500)), 2500);
+        assert_eq!(c.ms(t0 + Duration::from_millis(4000)), 4000);
+    }
+
+    #[test]
+    fn nothing_thought_is_zero() {
+        let t0 = Instant::now();
+        let mut c = ThinkClock::default();
+        c.other(t0 + Duration::from_secs(5));
+        assert_eq!(c.ms(t0 + Duration::from_secs(9)), 0);
+    }
+}

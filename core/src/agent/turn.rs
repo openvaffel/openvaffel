@@ -170,6 +170,7 @@ pub(super) fn run_live(
     // since a file last changed.
     let (mut last_fail, mut same_fail, mut idle) = (String::new(), 0usize, 0usize);
     let new_app = !ws.join("app/index.html").exists();
+    let mut think = super::live::ThinkClock::default();
     for turn in 1..=MAX_TURNS {
         if stopped() {
             bail!("Stopped.");
@@ -202,6 +203,11 @@ pub(super) fn run_live(
         let doing_re = &*DOING_RE;
         let mut said = String::new();
         let t = client.turn(body, &mut |e| {
+            let at = std::time::Instant::now();
+            match e {
+                Ev::Thinking(_) => think.thinking(at),
+                _ => think.other(at),
+            }
             match e {
                 Ev::Thinking(t) => {
                     thought.push_str(t);
@@ -223,6 +229,7 @@ pub(super) fn run_live(
                             .rev()
                             .collect::<String>(),
                     );
+                    live.set("think_ms", json!(think.ms(at)));
                     live.set("thinking", json!(tail));
                 }
                 Ev::Text(t) => {
@@ -250,6 +257,9 @@ pub(super) fn run_live(
             }
             Ok(())
         })?;
+        let at = std::time::Instant::now();
+        think.other(at);
+        live.set("think_ms", json!(think.ms(at)));
         let dollars = client.cost(&model(), &t.usage);
         job_spent = add_spend(job, dollars, &t.usage)?;
         usd += dollars;
