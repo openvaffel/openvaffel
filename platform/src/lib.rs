@@ -124,8 +124,8 @@ fn staging_path(install: &Path, tag: &str) -> PathBuf {
     install.with_file_name(format!(".{name}.{tag}"))
 }
 
-/// Whether the copy at `install` is open now (macOS; on Windows the system
-/// refuses to replace an open copy instead, so this says false).
+/// Whether the copy at `install` is open now: a running process's program
+/// is its program.
 pub fn app_running(install: &Path) -> bool {
     os::app_running(install)
 }
@@ -323,6 +323,13 @@ mod tests {
         assert_eq!(bundle_of(Path::new("/usr/bin/python3")), None);
     }
 
+    /// Started by `an_install_round_trips_its_identity` as an open app.
+    #[test]
+    #[ignore]
+    fn an_open_app_waits() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
     #[test]
     fn an_install_round_trips_its_identity() {
         let tmp = std::env::temp_dir().join(format!("oa-plat-{}", std::process::id()));
@@ -395,16 +402,21 @@ mod tests {
         assert_eq!(leftovers(dest.parent().unwrap()), 0);
         let s = seal(&dest).unwrap();
         assert!(sealed(&dest, &s));
-        // Windows won't move an open app's folder, so its copy isn't
-        // replaced, and nothing of it is lost.
+        // An open app's copy isn't replaced, and nothing of it is lost. The
+        // "app" is this test program, running the test that only waits.
         #[cfg(windows)]
         {
-            std::fs::copy(r"C:\Windows\System32\ping.exe", exe_in(&dest)).unwrap();
+            std::fs::copy(std::env::current_exe().unwrap(), exe_in(&dest)).unwrap();
             let mut open = std::process::Command::new(exe_in(&dest))
-                .args(["-n", "30", "127.0.0.1"])
+                .args(["--exact", "tests::an_open_app_waits", "--ignored"])
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            let t = std::time::Instant::now();
+            while !app_running(&dest) && t.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(app_running(&dest));
             let refused = make_copy(&runner, &dest, &who, &icon);
             let _ = open.kill();
             let _ = open.wait();

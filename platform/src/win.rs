@@ -86,6 +86,14 @@ pub fn make_copy(
     if !runner_exe.is_file() {
         bail!("no Runner.exe in {}", runner.display());
     }
+    // Windows lets an open app's folder be moved, but its files can't be
+    // removed, so an open app is never replaced.
+    if dest.exists() && app_running(dest) {
+        bail!(
+            "couldn't replace {} (is the app still open?)",
+            dest.display()
+        );
+    }
     // Built whole beside the old copy, then swapped in, so a failure leaves
     // the app as it was.
     let new = crate::staging_path(dest, "new");
@@ -135,10 +143,8 @@ fn build_copy(
     Ok(())
 }
 
-/// Puts the copy built at `new` in place at `dest`. The old copy is moved
-/// aside first: Windows won't rename a folder whose program is running, so
-/// an open app is refused before anything changes. If the new copy then
-/// can't move in, the old one goes back.
+/// Puts the copy built at `new` in place at `dest`: the old copy is moved
+/// aside, the new one moved in (and the old one back if that fails).
 fn swap_in(new: &Path, dest: &Path) -> Result<()> {
     if !dest.exists() {
         std::fs::rename(new, dest)?;
@@ -494,10 +500,38 @@ pub fn end_process(pid: u32) -> bool {
 /// Windows has no "quit the normal way" to ask of another program's window,
 /// and nothing needs one: installing over a copy that is open already
 /// refuses, because Windows won't replace a running program's file.
-/// Not looked up on Windows: replacing an open app's copy is refused by the
-/// system itself (see `swap_in`), and the caller hears about it then.
-pub fn app_running(_install: &Path) -> bool {
-    false
+pub fn app_running(install: &Path) -> bool {
+    let program = crate::canonical(&exe_in(install));
+    all_pids()
+        .into_iter()
+        .filter_map(process_exe)
+        .any(|exe| crate::canonical(&exe) == program)
+}
+
+/// Every process id on the system now.
+fn all_pids() -> Vec<u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: takes no pointers; the handle is owned (and closed) by `snap`.
+    let Ok(handle) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let snap = Process(handle);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut pids = Vec::new();
+    // SAFETY: `entry` is a live, sized PROCESSENTRY32W the calls fill in.
+    let mut more = unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok();
+    while more {
+        pids.push(entry.th32ProcessID);
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
+    }
+    pids
 }
 
 pub fn quit_app(_install: &Path, _wait: std::time::Duration) -> crate::Quit {
