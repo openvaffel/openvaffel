@@ -73,9 +73,47 @@ pub fn make_copy(
     who: &Identity,
     icon: &dyn Fn(u32) -> Result<Vec<u8>>,
 ) -> Result<()> {
-    if app.exists() {
-        std::fs::remove_dir_all(app)?;
+    // Built whole beside the old copy, then swapped in, so a failure (a full
+    // disk, a signing error) leaves the app as it was.
+    let new = crate::staging_path(app, "new");
+    let _ = std::fs::remove_dir_all(&new);
+    if let Err(e) = build_copy(runner, &new, who, icon).and_then(|()| swap_in(&new, app)) {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(e);
     }
+    let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+        .arg("-f")
+        .arg(app)
+        .output();
+    Ok(())
+}
+
+/// Puts the copy built at `new` in place at `app` in one step: the two are
+/// exchanged (renamex_np's RENAME_SWAP), so there's no moment without an
+/// app, and the old copy, now at `new`, is removed.
+fn swap_in(new: &Path, app: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    if !app.exists() {
+        std::fs::rename(new, app)?;
+        return Ok(());
+    }
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (c(new)?, c(app)?);
+    // SAFETY: both are NUL-terminated paths that live across the call.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let _ = std::fs::remove_dir_all(new);
+    Ok(())
+}
+
+/// The copy itself, at `app`, which doesn't exist yet.
+fn build_copy(
+    runner: &Path,
+    app: &Path,
+    who: &Identity,
+    icon: &dyn Fn(u32) -> Result<Vec<u8>>,
+) -> Result<()> {
     run(Command::new("cp").arg("-R").arg(runner).arg(app))?;
     let name = &who.name;
     let info = app.join("Contents/Info.plist");
@@ -164,10 +202,6 @@ pub fn make_copy(
         .arg("--sign")
         .arg("-")
         .arg(app))?;
-    let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
-        .arg("-f")
-        .arg(app)
-        .output();
     Ok(())
 }
 
@@ -368,12 +402,11 @@ fn is_copy_at(bundle: &Path, install: &Path) -> bool {
     crate::canonical(bundle) == crate::canonical(install)
 }
 
-pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
+/// The running apps whose bundle is the copy at `install`.
+fn running_copies(install: &Path) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningApplication>> {
     use objc2_app_kit::NSWorkspace;
 
-    // Asked the way the Dock's Quit asks (terminate), so the app can save
-    // and close its windows; no AppleScript, no signal.
-    let asked: Vec<(u32, bool)> = objc2::rc::autoreleasepool(|_| {
+    objc2::rc::autoreleasepool(|_| {
         NSWorkspace::sharedWorkspace()
             .runningApplications()
             .to_vec()
@@ -383,13 +416,51 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
                     .and_then(|url| url.path())
                     .is_some_and(|p| is_copy_at(Path::new(&p.to_string()), install))
             })
-            .filter_map(|app| {
-                // Read before asking: a quit app has no pid.
-                let pid = u32::try_from(app.processIdentifier()).ok()?;
-                Some((pid, app.terminate()))
-            })
             .collect()
-    });
+    })
+}
+
+/// Asks the process list, not NSWorkspace: its list of running apps only
+/// changes while a run loop runs, and the Helper, which asks again and
+/// again, has none.
+pub fn app_running(install: &Path) -> bool {
+    let program = crate::canonical(&exe_in(install));
+    all_pids()
+        .into_iter()
+        .filter_map(process_exe)
+        .any(|exe| crate::canonical(&exe) == program)
+}
+
+/// Every process id on the system now.
+fn all_pids() -> Vec<u32> {
+    // SAFETY: a null buffer asks only for the count.
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let Ok(n) = usize::try_from(n) else {
+        return Vec::new();
+    };
+    // Room for processes started since the count.
+    let mut pids = vec![0 as libc::pid_t; n + 64];
+    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+    // SAFETY: `pids` is a live buffer of `bytes` bytes; the call writes at
+    // most that many and returns how many pids it wrote.
+    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(got).unwrap_or(0));
+    pids.into_iter()
+        .filter_map(|p| u32::try_from(p).ok())
+        .collect()
+}
+
+pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
+    // Asked the way the Dock's Quit asks (terminate), so the app can save
+    // and close its windows; no AppleScript, no signal.
+    let asked: Vec<(u32, bool)> = running_copies(install)
+        .into_iter()
+        .filter_map(|app| {
+            // Read before asking: a quit app has no pid.
+            let pid = u32::try_from(app.processIdentifier()).ok()?;
+            Some((pid, app.terminate()))
+        })
+        .collect();
     if asked.is_empty() {
         return crate::Quit::NotRunning;
     }
@@ -413,6 +484,30 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_running_while_its_program_is() {
+        let dir = std::env::temp_dir().join(format!("oa-running-{}", std::process::id()));
+        let app = dir.join("Sleep.app");
+        let exe = app.join("Contents/MacOS/Sleep");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut d = plist::Dictionary::new();
+        d.insert(
+            "CFBundleExecutable".into(),
+            plist::Value::String("Sleep".into()),
+        );
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        assert!(!super::app_running(&app));
+        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        assert!(super::app_running(&app));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!super::app_running(&app));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_the_copy_at_the_install_path_matches() {

@@ -20,24 +20,6 @@ pub fn new_draft(request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)
     Ok((ws, f))
 }
 
-/// Held by the process changing an app, for as long as it changes it.
-const CHANGE_LOCK: &str = ".change.lock";
-
-/// One change at a time per app, across processes too: after an update an
-/// older Helper may still be finishing a change beside the new one. Held
-/// until the returned file is dropped.
-fn lock_change(folder: &Path) -> Result<std::fs::File> {
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(folder.join(CHANGE_LOCK))?;
-    if lock.try_lock().is_err() {
-        bail!("this app is already being changed");
-    }
-    Ok(lock)
-}
-
 /// A change, made on a copy. The live app only changes when the builder
 /// finishes; the old version is kept whole in history/<n>/.
 /// Where a change waits to be saved: the app's files as changed, beside the
@@ -51,7 +33,9 @@ pub fn pending_dir(folder: &Path) -> PathBuf {
 /// never touched (the builder works on a copy).
 pub fn change(app: &str, request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)> {
     let folder = make::find(app)?;
-    let _changing = lock_change(&folder)?;
+    let Some(_changing) = make::lock_app(&folder)? else {
+        bail!("this app is already being changed");
+    };
     let pending = pending_dir(&folder);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -498,8 +482,7 @@ pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<Path
 #[cfg(test)]
 mod choice_tests {
     use super::{
-        change_draft, lock_change, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE,
-        TAKES_CHANGES,
+        change_draft, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE, TAKES_CHANGES,
     };
 
     /// A folder of its own for each test (the clock alone can repeat when
@@ -528,16 +511,6 @@ mod choice_tests {
         std::fs::write(ws.join(CONTINUE), "{}").unwrap();
         std::fs::write(ws.with_extension("keep"), " My Clock ").unwrap();
         assert!(matches!(wait_for_choice(&ws, "Clock"), Choice::Save(n) if n == "My Clock"));
-        std::fs::remove_dir_all(&ws).unwrap();
-    }
-
-    #[test]
-    fn one_change_at_a_time_per_app() {
-        let ws = draft();
-        let held = lock_change(&ws).unwrap();
-        assert!(lock_change(&ws).is_err());
-        drop(held);
-        assert!(lock_change(&ws).is_ok());
         std::fs::remove_dir_all(&ws).unwrap();
     }
 

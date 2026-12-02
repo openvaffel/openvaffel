@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,6 +30,10 @@ use openvaffel_core::{make, model, paths};
 use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
+
+/// How often a running Helper brings saved apps closed since an update up
+/// to date.
+const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
 
 const IDLE_EXIT: Duration = Duration::from_secs(600);
 /// How often a Helper that stepped aside looks whether it's done.
@@ -492,6 +496,32 @@ impl Drop for InFlight {
     }
 }
 
+/// The Helper's own work (bringing apps up to date). It doesn't step aside
+/// or exit in the middle of it, but it isn't a use either: an idle Helper
+/// still exits on time.
+struct OwnWork(Arc<Shared>);
+
+impl OwnWork {
+    fn new(helper: &Arc<Shared>) -> OwnWork {
+        helper.busy.fetch_add(1, Ordering::SeqCst);
+        OwnWork(helper.clone())
+    }
+}
+
+impl Drop for OwnWork {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether `exe` is the Helper the installed OpenVaffel window names.
+fn is_installed_helper(exe: &Path) -> bool {
+    manager_record()
+        .and_then(|m| m.get("installed")?.as_str().map(PathBuf::from))
+        .and_then(|app| openvaffel_platform::read_identity(&app)?.helper)
+        .is_some_and(|h| openvaffel_platform::canonical(&h) == openvaffel_platform::canonical(exe))
+}
+
 /// The request line, read with a cap (a caller can't make the Helper hold
 /// an endless line); None if the caller hung up before sending one, as
 /// `Listener::bind` does when it checks whether a Helper runs.
@@ -519,10 +549,6 @@ pub fn serve() -> Result<()> {
         exe,
         pid: std::process::id(),
     };
-    // Aside, so `hello` is answered at once: a Helper that answers late is
-    // taken for one from before `hello`.
-    std::thread::spawn(make::sweep_drafts);
-
     let helper = Arc::new(Shared {
         listener,
         me,
@@ -531,6 +557,26 @@ pub fn serve() -> Result<()> {
         retiring: AtomicBool::new(false),
         locks: Mutex::default(),
     });
+    // Aside, so `hello` is answered at once. Then, while it runs, saved apps
+    // closed since an update get the new Runner (setup leaves open ones),
+    // but only from the Helper the installed OpenVaffel names: one an older
+    // app started, or a test build, would point every app at itself.
+    {
+        let helper = helper.clone();
+        std::thread::spawn(move || {
+            make::sweep_drafts();
+            if !is_installed_helper(&helper.me.exe) {
+                return;
+            }
+            while !helper.retiring.load(Ordering::SeqCst) {
+                {
+                    let _working = OwnWork::new(&helper);
+                    make::refresh_all();
+                }
+                std::thread::sleep(REFRESH_EVERY);
+            }
+        });
+    }
     {
         let helper = helper.clone();
         std::thread::spawn(move || loop {

@@ -86,15 +86,36 @@ pub fn make_copy(
     if !runner_exe.is_file() {
         bail!("no Runner.exe in {}", runner.display());
     }
-    if dest.exists() {
-        remove_install(dest);
-        if dest.exists() {
-            bail!(
-                "couldn't replace {} (is the app still open?)",
-                dest.display()
-            );
+    // Built whole beside the old copy, then swapped in, so a failure leaves
+    // the app as it was.
+    let new = crate::staging_path(dest, "new");
+    let _ = std::fs::remove_dir_all(&new);
+    if let Err(e) =
+        build_copy(&runner_exe, runner, &new, who, icon).and_then(|()| swap_in(&new, dest))
+    {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(e);
+    }
+    let ico = dest.join(ICON_FILE);
+    // Only the real setup gets Start menu entries and the file type; a test
+    // setup (its own install folder) leaves the person's menu alone.
+    if crate::names::env("INSTALL_DIR").is_none() {
+        shortcut(&exe_in(dest), &ico, &who.name, &who.id)?;
+        if who.manager {
+            let _ = register_shared_files(&exe_in(dest), &ico);
         }
     }
+    Ok(())
+}
+
+/// The copy itself, at `dest`, which doesn't exist yet.
+fn build_copy(
+    runner_exe: &Path,
+    runner: &Path,
+    dest: &Path,
+    who: &Identity,
+    icon: &dyn Fn(u32) -> Result<Vec<u8>>,
+) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     // Everything the Runner ships with, its program taking the app's name.
     for e in std::fs::read_dir(runner)? {
@@ -110,16 +131,32 @@ pub fn make_copy(
         std::fs::copy(e.path(), &to).with_context(|| format!("copying {}", e.path().display()))?;
     }
     std::fs::write(dest.join(IDENTITY_FILE), serde_json::to_vec_pretty(who)?)?;
-    let ico = dest.join(ICON_FILE);
-    std::fs::write(&ico, make_ico(icon)?)?;
-    // Only the real setup gets Start menu entries and the file type; a test
-    // setup (its own install folder) leaves the person's menu alone.
-    if crate::names::env("INSTALL_DIR").is_none() {
-        shortcut(&exe_in(dest), &ico, &who.name, &who.id)?;
-        if who.manager {
-            let _ = register_shared_files(&exe_in(dest), &ico);
-        }
+    std::fs::write(dest.join(ICON_FILE), make_ico(icon)?)?;
+    Ok(())
+}
+
+/// Puts the copy built at `new` in place at `dest`. The old copy is moved
+/// aside first: Windows won't rename a folder whose program is running, so
+/// an open app is refused before anything changes. If the new copy then
+/// can't move in, the old one goes back.
+fn swap_in(new: &Path, dest: &Path) -> Result<()> {
+    if !dest.exists() {
+        std::fs::rename(new, dest)?;
+        return Ok(());
     }
+    let old = crate::staging_path(dest, "old");
+    let _ = std::fs::remove_dir_all(&old);
+    if std::fs::rename(dest, &old).is_err() {
+        bail!(
+            "couldn't replace {} (is the app still open?)",
+            dest.display()
+        );
+    }
+    if let Err(e) = std::fs::rename(new, dest) {
+        let _ = std::fs::rename(&old, dest);
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_dir_all(&old);
     Ok(())
 }
 
@@ -457,6 +494,12 @@ pub fn end_process(pid: u32) -> bool {
 /// Windows has no "quit the normal way" to ask of another program's window,
 /// and nothing needs one: installing over a copy that is open already
 /// refuses, because Windows won't replace a running program's file.
+/// Not looked up on Windows: replacing an open app's copy is refused by the
+/// system itself (see `swap_in`), and the caller hears about it then.
+pub fn app_running(_install: &Path) -> bool {
+    false
+}
+
 pub fn quit_app(_install: &Path, _wait: std::time::Duration) -> crate::Quit {
     crate::Quit::Unsupported
 }

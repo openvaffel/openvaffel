@@ -24,9 +24,23 @@ pub struct AppInfo {
     /// The installed copy's code hash; the Helper trusts only this exact copy.
     #[serde(default)]
     pub cdhash: Option<String>,
+    /// What the installed copy was made from (`install::copy_key`); an
+    /// update brings copies whose key differs up to date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
     /// Came from someone else as a shared file: it can never get full access.
     #[serde(default)]
     pub shared: bool,
+}
+
+impl AppInfo {
+    /// Records the copy just installed at `app`: where it is, its code hash
+    /// and what it was made from.
+    pub fn set_installed(&mut self, app: PathBuf) {
+        self.cdhash = install::cdhash(&app);
+        self.runner = install::copy_key();
+        self.installed = Some(app);
+    }
 }
 
 pub struct Spend {
@@ -225,11 +239,11 @@ pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
         created: now(),
         installed: None,
         cdhash: None,
+        runner: None,
         shared: false,
     };
     let app = install::install(&folder, &id, name, &svg)?;
-    info.cdhash = install::cdhash(&app);
-    info.installed = Some(app);
+    info.set_installed(app);
     write_info(&folder, &info)?;
     Ok(info)
 }
@@ -267,6 +281,9 @@ pub fn rename(app: &str, name: &str) -> Result<AppInfo> {
         bail!("Choose a name without / or :");
     }
     let folder = find(app)?;
+    let Some(_held) = lock_app(&folder)? else {
+        bail!("this app is being changed; try again when it's done");
+    };
     let mut info = read_info(&folder)?;
     if info.name == name {
         return Ok(info);
@@ -283,8 +300,7 @@ pub fn rename(app: &str, name: &str) -> Result<AppInfo> {
         openvaffel_platform::remove_install(&old);
     }
     info.name = name.into();
-    info.cdhash = install::cdhash(&path);
-    info.installed = Some(path);
+    info.set_installed(path);
     write_info(&folder, &info)?;
     Ok(info)
 }
@@ -623,6 +639,7 @@ pub fn create_from(html: &str, svg: Option<&str>, source: &str) -> Result<Outcom
         created: now(),
         installed: None,
         cdhash: None,
+        runner: None,
         shared: false,
     };
     if !problems.is_empty() {
@@ -647,8 +664,7 @@ pub fn create_from(html: &str, svg: Option<&str>, source: &str) -> Result<Outcom
     std::fs::write(folder.join("icon.svg"), &svg)?;
     let app = install::install(&folder, &id, &name, &svg)?;
     info.id = id;
-    info.cdhash = install::cdhash(&app);
-    info.installed = Some(app);
+    info.set_installed(app);
     write_info(&folder, &info)?;
     Ok(Outcome {
         info,
@@ -775,6 +791,15 @@ pub fn migrate_internet() -> Result<()> {
 /// keeping its name, icon and folder; records the new code hash.
 pub fn reinstall(app: &str) -> Result<AppInfo> {
     let folder = find(app)?;
+    let Some(_held) = lock_app(&folder)? else {
+        bail!("this app is being changed; try again when it's done");
+    };
+    reinstall_held(&folder)
+}
+
+/// `reinstall`, for a caller holding the app's lock.
+fn reinstall_held(folder: &Path) -> Result<AppInfo> {
+    let folder = folder.to_path_buf();
     let mut info = read_info(&folder)?;
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
@@ -788,14 +813,136 @@ pub fn reinstall(app: &str) -> Result<AppInfo> {
     {
         openvaffel_platform::remove_install(&old);
     }
-    info.cdhash = install::cdhash(&path);
-    info.installed = Some(path);
+    info.set_installed(path);
     write_info(&folder, &info)?;
     Ok(info)
 }
 
+/// Held by whoever changes or reinstalls an app, across processes too
+/// (after an update an older Helper may still be finishing a change).
+const APP_LOCK: &str = ".change.lock";
+
+/// The app's lock, or None while someone else holds it. Held until the
+/// returned file is dropped.
+pub(crate) fn lock_app(folder: &Path) -> Result<Option<std::fs::File>> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(APP_LOCK))?;
+    Ok(lock.try_lock().is_ok().then_some(lock))
+}
+
+/// What bringing one app's copy up to date came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refreshed {
+    /// Made from the current Runner already (or not installed: nothing to do).
+    Current,
+    Updated,
+    /// Open now: it's brought up to date once it's closed.
+    Open,
+    /// Being changed now: next time.
+    Busy,
+    Failed(String),
+}
+
+/// Whether an app's copy needs making again: it's installed, still there
+/// (one the person deleted stays deleted), and made from something else.
+fn stale(info: &AppInfo, key: Option<&str>) -> bool {
+    info.installed.as_deref().is_some_and(Path::exists)
+        && key.is_some()
+        && info.runner.as_deref() != key
+}
+
+/// Brings every saved app's copy up to date with this OpenVaffel's Runner,
+/// one by one; an open app, or one that fails, doesn't stop the others.
+pub fn refresh_all() -> Vec<(String, Refreshed)> {
+    let key = install::copy_key();
+    let Ok(apps) = list() else {
+        return Vec::new();
+    };
+    apps.into_iter()
+        .filter(|info| stale(info, key.as_deref()))
+        .map(|info| {
+            let outcome = match find(&info.id) {
+                Ok(folder) => refresh(&folder, &info),
+                Err(e) => Refreshed::Failed(e.to_string()),
+            };
+            (info.name, outcome)
+        })
+        .collect()
+}
+
+fn refresh(folder: &Path, info: &AppInfo) -> Refreshed {
+    if info
+        .installed
+        .as_deref()
+        .is_some_and(openvaffel_platform::app_running)
+    {
+        return Refreshed::Open;
+    }
+    match lock_app(folder) {
+        Ok(Some(_held)) => match reinstall_held(folder) {
+            Ok(_) => Refreshed::Updated,
+            Err(e) => Refreshed::Failed(e.to_string()),
+        },
+        Ok(None) => Refreshed::Busy,
+        Err(e) => Refreshed::Failed(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{lock_app, stale, AppInfo};
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("oa-make-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn one_change_or_reinstall_at_a_time_per_app() {
+        let folder = scratch("lock");
+        let held = lock_app(&folder).unwrap();
+        assert!(held.is_some());
+        assert!(lock_app(&folder).unwrap().is_none());
+        drop(held);
+        assert!(lock_app(&folder).unwrap().is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_an_installed_copy_made_from_something_else_is_stale() {
+        let dir = scratch("stale");
+        let copy = dir.join("Tea.app");
+        std::fs::create_dir_all(&copy).unwrap();
+        let app = |installed: Option<&std::path::Path>, runner: Option<&str>| AppInfo {
+            id: "tea".into(),
+            name: "Tea".into(),
+            provider: String::new(),
+            model: String::new(),
+            created: 0,
+            installed: installed.map(std::path::Path::to_path_buf),
+            cdhash: None,
+            runner: runner.map(str::to_string),
+            shared: false,
+        };
+        assert!(stale(&app(Some(&copy), Some("old")), Some("new")));
+        // Made before copies recorded their key: brought up to date once.
+        assert!(stale(&app(Some(&copy), None), Some("new")));
+        assert!(!stale(&app(Some(&copy), Some("new")), Some("new")));
+        // Not installed, or deleted by the person: left as it is.
+        assert!(!stale(&app(None, Some("old")), Some("new")));
+        assert!(!stale(
+            &app(Some(&dir.join("Gone.app")), Some("old")),
+            Some("new")
+        ));
+        // No Runner to make copies from: nothing is touched.
+        assert!(!stale(&app(Some(&copy), Some("old")), None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn versions_are_named_capped_and_reversible() {
@@ -817,6 +964,7 @@ mod tests {
             created: 1,
             installed: None,
             cdhash: None,
+            runner: None,
             shared: false,
         };
         write_info(&folder, &info).unwrap();

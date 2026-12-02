@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use anyhow::{bail, Result};
+use openvaffel_core::make::Refreshed;
 use openvaffel_core::{install, make, paths};
 use openvaffel_platform::handover::{self, Outcome};
 use openvaffel_platform::Quit;
@@ -46,6 +47,44 @@ fn finish(quit: Option<Quit>, helper: &Outcome) -> Finish {
         last: (quit == Some(Quit::Refused))
             .then_some("Quit OpenVaffel and open it again to finish the update."),
     }
+}
+
+/// What setup says about bringing the saved apps up to date: nothing when
+/// they all were already.
+fn apps_summary(results: &[(String, Refreshed)]) -> Vec<String> {
+    let named = |want: fn(&Refreshed) -> bool| -> Vec<&str> {
+        results
+            .iter()
+            .filter(|(_, r)| want(r))
+            .map(|(n, _)| n.as_str())
+            .collect()
+    };
+    let mut lines = Vec::new();
+    match named(|r| *r == Refreshed::Updated).len() {
+        0 => {}
+        1 => lines.push("Brought 1 app up to date.".to_string()),
+        n => lines.push(format!("Brought {n} apps up to date.")),
+    }
+    let open = named(|r| *r == Refreshed::Open);
+    if !open.is_empty() {
+        lines.push(format!(
+            "Open now, brought up to date once closed: {}.",
+            open.join(", ")
+        ));
+    }
+    let busy = named(|r| *r == Refreshed::Busy);
+    if !busy.is_empty() {
+        lines.push(format!(
+            "Being changed now, brought up to date later: {}.",
+            busy.join(", ")
+        ));
+    }
+    for (name, r) in results {
+        if let Refreshed::Failed(why) = r {
+            lines.push(format!("Couldn't bring {name} up to date: {why}"));
+        }
+    }
+    lines
 }
 
 /// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
@@ -92,6 +131,11 @@ fn setup() -> Result<()> {
         serde_json::to_string_pretty(&record)?,
     )?;
     eprintln!("Installed {}", app.display());
+    // Saved apps are copies of the Runner too: the closed ones get the new
+    // one now, the open ones from the Helper once they're closed.
+    for line in apps_summary(&make::refresh_all()) {
+        say(&line);
+    }
     // In the background unless it was open, so it never takes over the screen.
     openvaffel_platform::launch(&app, finish.quiet)?;
     if let Some(line) = finish.last {
@@ -172,9 +216,12 @@ summary: {}", f.summary);
             }
         }
         ["reinstall"] => {
+            // One app that can't be reinstalled (open, say) doesn't stop the rest.
             for i in make::list()? {
-                let i = make::reinstall(&i.id)?;
-                eprintln!("Reinstalled {}", i.name);
+                match make::reinstall(&i.id) {
+                    Ok(i) => eprintln!("Reinstalled {}", i.name),
+                    Err(e) => eprintln!("Couldn't reinstall {}: {e}", i.name),
+                }
             }
             if paths::root().join("manager.json").exists() {
                 setup()?;
@@ -208,6 +255,32 @@ summary: {}", f.summary);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_says_what_happened_to_the_saved_apps() {
+        let r = |n: &str, r: Refreshed| (n.to_string(), r);
+        assert!(apps_summary(&[]).is_empty());
+        assert_eq!(
+            apps_summary(&[r("Tea", Refreshed::Updated)]),
+            ["Brought 1 app up to date."]
+        );
+        assert_eq!(
+            apps_summary(&[
+                r("Tea", Refreshed::Updated),
+                r("Clock", Refreshed::Open),
+                r("Notes", Refreshed::Updated),
+                r("Sakura", Refreshed::Open),
+                r("Tally", Refreshed::Busy),
+                r("Plants", Refreshed::Failed("the disk is full".into())),
+            ]),
+            [
+                "Brought 2 apps up to date.",
+                "Open now, brought up to date once closed: Clock, Sakura.",
+                "Being changed now, brought up to date later: Tally.",
+                "Couldn't bring Plants up to date: the disk is full",
+            ]
+        );
+    }
 
     #[test]
     fn setup_reopens_in_front_only_a_window_that_was_open() {

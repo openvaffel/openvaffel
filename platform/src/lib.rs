@@ -102,7 +102,8 @@ pub fn is_install(path: &Path) -> bool {
 
 /// Makes `dest` a copy of `runner` that is this app. `icon(px)` draws the
 /// app's icon as PNG bytes at a size. Replaces `dest` if it exists (the
-/// caller has checked it belongs to this app).
+/// caller has checked it belongs to this app): the new copy is built whole
+/// beside it and swapped in, so a failure leaves the old copy as it was.
 pub fn make_copy(
     runner: &Path,
     dest: &Path,
@@ -110,6 +111,42 @@ pub fn make_copy(
     icon: &dyn Fn(u32) -> anyhow::Result<Vec<u8>>,
 ) -> anyhow::Result<()> {
     os::make_copy(runner, dest, who, icon)
+}
+
+/// A hidden sibling of `install` (`.<name>.<tag>`), where a new copy is
+/// built before it's swapped in (or the old one waits on Windows), so the
+/// swap is a rename on the same disk.
+fn staging_path(install: &Path, tag: &str) -> PathBuf {
+    let name = install
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    install.with_file_name(format!(".{name}.{tag}"))
+}
+
+/// Whether the copy at `install` is open now (macOS; on Windows the system
+/// refuses to replace an open copy instead, so this says false).
+pub fn app_running(install: &Path) -> bool {
+    os::app_running(install)
+}
+
+/// A SHA-256 of a file's bytes, as hex.
+pub fn file_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).ok()?;
+    Some(hex(&h.finalize()))
+}
+
+/// A SHA-256 of some bytes, as hex.
+pub fn sha256(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A plain copy of the Runner called "New app" inside `dir`, so the Dock or
@@ -335,6 +372,47 @@ mod tests {
         assert_eq!(bundle_of(&exe_in(&dest)), Some(dest.clone()));
         let s = seal(&dest).unwrap();
         assert!(sealed(&dest, &s));
+        // Replaced: built beside it and swapped in, nothing left over.
+        let renamed = Identity {
+            name: "Tea Timer".into(),
+            id: "com.openvaffel.test.tea2".into(),
+            ..who.clone()
+        };
+        make_copy(&runner, &dest, &renamed, &icon).unwrap();
+        assert_eq!(read_identity(&dest), Some(renamed.clone()));
+        let leftovers = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+                .count()
+        };
+        assert_eq!(leftovers(dest.parent().unwrap()), 0);
+        // A copy that fails to build leaves the old one as it was.
+        let broken = |_: u32| -> anyhow::Result<Vec<u8>> { anyhow::bail!("no icon") };
+        assert!(make_copy(&runner, &dest, &who, &broken).is_err());
+        assert_eq!(read_identity(&dest), Some(renamed));
+        assert_eq!(leftovers(dest.parent().unwrap()), 0);
+        let s = seal(&dest).unwrap();
+        assert!(sealed(&dest, &s));
+        // Windows won't move an open app's folder, so its copy isn't
+        // replaced, and nothing of it is lost.
+        #[cfg(windows)]
+        {
+            std::fs::copy(r"C:\Windows\System32\ping.exe", exe_in(&dest)).unwrap();
+            let mut open = std::process::Command::new(exe_in(&dest))
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let refused = make_copy(&runner, &dest, &who, &icon);
+            let _ = open.kill();
+            let _ = open.wait();
+            assert!(refused.is_err());
+            assert!(exe_in(&dest).is_file());
+            assert!(read_identity(&dest).is_some());
+            assert_eq!(leftovers(dest.parent().unwrap()), 0);
+        }
         // Anything added beside the program breaks the seal (on a Mac,
         // codesign --verify refuses extra files in the bundle too).
         #[cfg(windows)]

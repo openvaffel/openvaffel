@@ -216,6 +216,43 @@ pub fn owned_by(app: &Path, folder: &Path) -> bool {
         .is_some_and(|who| who.folder == folder || canon(&who.folder) == canon(folder))
 }
 
+/// Where a copy finds the Helper when its menu needs it: this program's.
+fn helper() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| paths::helper_exe(&exe))
+}
+
+/// Apps opened from the Finder or Start menu get no environment, so a
+/// non-default setup (a test root) travels in the copy and on to the Helper
+/// it starts.
+fn carried_env() -> Vec<(String, String)> {
+    openvaffel_platform::CARRIED_ENV
+        .iter()
+        .filter_map(|var| {
+            let name = var.strip_prefix("OPENVAFFEL_")?;
+            Some((var.to_string(), openvaffel_platform::names::env(name)?))
+        })
+        .collect()
+}
+
+/// What a copy installed now is made from: the Runner's program (its bytes),
+/// the Helper it points at and the settings it carries. A copy whose
+/// recorded key differs is out of date (an update brought a new Runner, or
+/// OpenVaffel now runs from another folder). None when the Runner is missing.
+pub fn copy_key() -> Option<String> {
+    let runner = openvaffel_platform::file_sha256(&paths::runner_exe())?;
+    let helper = helper().map(|h| h.to_string_lossy().into_owned());
+    let made_from = serde_json::json!({
+        "runner": runner,
+        "helper": helper,
+        "env": carried_env(),
+    });
+    Some(openvaffel_platform::sha256(
+        made_from.to_string().as_bytes(),
+    ))
+}
+
 pub fn install(folder: &Path, app_id: &str, name: &str, svg: &str) -> Result<PathBuf> {
     install_as(folder, app_id, name, svg, false)
 }
@@ -254,21 +291,9 @@ pub fn install_as(
         folder: folder.to_path_buf(),
         name: safe_name.clone(),
         id: id_for(&app, folder, app_id),
-        // Where to find the Helper when the app's menu needs it.
-        helper: std::env::current_exe()
-            .ok()
-            .map(|exe| paths::helper_exe(&exe)),
+        helper: helper(),
         manager,
-        // Apps opened from the Finder or Start menu get no environment, so a
-        // non-default setup (a test root) travels in the copy and on to the
-        // Helper it starts.
-        env: openvaffel_platform::CARRIED_ENV
-            .iter()
-            .filter_map(|var| {
-                let name = var.strip_prefix("OPENVAFFEL_")?;
-                Some((var.to_string(), openvaffel_platform::names::env(name)?))
-            })
-            .collect(),
+        env: carried_env(),
     };
     let icon = |px: u32| -> Result<Vec<u8>> { Ok(shaped(&svg, px)?.encode_png()?) };
     openvaffel_platform::make_copy(&runner, &app, &who, &icon)?;
