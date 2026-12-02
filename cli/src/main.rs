@@ -17,7 +17,7 @@ fn say(s: &str) {
     eprintln!("{s}");
 }
 
-const MANAGER_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#0B0B0C"/><circle cx="422.5" cy="512" r="179" fill="none" stroke="#FFFFFF" stroke-width="128"/><rect x="716.5" y="627" width="128" height="128" fill="#FF4A1C"/></svg>"##;
+const MANAGER_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="OpenVaffel icon"><rect width="1024" height="1024" rx="0" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599.0" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>"##;
 
 /// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
 /// so the Helper trusts exactly this copy to make apps.

@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 homepage = "https://openvaffel.com"
-repository = "https://github.com/openas-app/openas"
+repository = "https://github.com/openvaffel/openvaffel"
 keywords = ["macos", "tauri", "llm", "app-builder", "desktop"]
 categories = ["command-line-utilities", "gui"]
 
