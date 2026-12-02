@@ -1,6 +1,6 @@
 # OpenAs
 
-[![CI](https://github.com/openas-app/openas/actions/workflows/ci.yml/badge.svg)](https://github.com/openas-app/openas/actions/workflows/ci.yml)
+[![CI](https://github.com/openvaffel/openvaffel/actions/workflows/ci.yml/badge.svg)](https://github.com/openvaffel/openvaffel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 
 **Describe an app. A model builds it, and it installs as a real app (for mac as of now).**
@@ -8,7 +8,7 @@
 It gets its own window, name, icon and Dock entry. Change it later by asking,
 from inside the app, and go back to any earlier version.
 
-https://github.com/user-attachments/assets/7f2648a0-6804-4af4-a15f-95274510b13d
+https://github.com/user-attachments/assets/5ff544c2-524e-4947-a73e-48eabcb872ff
 
 Bring your own model: Claude, an open model through a provider (OpenRouter,
 Hugging Face, Together, Groq, Fireworks), or one running on your Mac (Ollama,
