@@ -363,3 +363,100 @@ pub fn allowed_name(name: &str) -> bool {
         && !RESERVED.contains(&stem.as_str())
         && !name.eq_ignore_ascii_case("Runner")
 }
+
+/// An open process handle, closed when dropped.
+struct Process(windows::Win32::Foundation::HANDLE);
+
+impl Process {
+    /// Pid 0 is the idle process, never one of ours.
+    fn open(
+        pid: u32,
+        access: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
+    ) -> Option<Process> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: takes no pointers; the handle is owned by the result.
+        unsafe { windows::Win32::System::Threading::OpenProcess(access, false, pid) }
+            .ok()
+            .map(Process)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: a handle OpenProcess gave us, closed once.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+pub fn file_fingerprint(path: &Path) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    // std's volume serial and file index are not stable yet, so ask the
+    // handle directly.
+    let f = std::fs::File::open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is the open file; `info` is a local the call fills.
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let written = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+    Some(format!(
+        "{:x}-{index:x}-{size:x}-{written:x}",
+        info.dwVolumeSerialNumber
+    ))
+}
+
+pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{
+        QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let p = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` and `len` are locals of the sizes passed; the call writes
+    // at most `len` characters and sets `len` to how many it wrote.
+    unsafe {
+        QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .ok()?;
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &buf[..len as usize],
+    )))
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::STILL_ACTIVE;
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let Some(p) = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+        return false;
+    };
+    let mut code = 0u32;
+    // SAFETY: `code` is a local the call writes into.
+    unsafe { GetExitCodeProcess(p.0, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32
+}
+
+pub fn end_process(pid: u32) -> bool {
+    use windows::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+    Process::open(pid, PROCESS_TERMINATE).is_some_and(|p| {
+        // SAFETY: takes no pointers; `p` is a handle with terminate rights.
+        unsafe { TerminateProcess(p.0, 1) }.is_ok()
+    })
+}
+
+/// Windows has no "quit the normal way" to ask of another program's window,
+/// and nothing needs one: installing over a copy that is open already
+/// refuses, because Windows won't replace a running program's file.
+pub fn quit_app(_install: &Path, _wait: std::time::Duration) -> crate::Quit {
+    crate::Quit::Unsupported
+}

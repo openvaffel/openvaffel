@@ -45,9 +45,15 @@ impl Conn {
         self.0.try_clone().map(Conn)
     }
 
-    /// The program on the other end (server side).
+    /// The program of the process on the other end (see `peer_pid`).
     pub fn peer_exe(&self) -> Option<PathBuf> {
-        os::peer_exe(&self.0)
+        self.peer_pid().and_then(crate::process_exe)
+    }
+
+    /// The process on the other end: the caller on the server side, the
+    /// server on the caller's side.
+    pub fn peer_pid(&self) -> Option<u32> {
+        os::peer_pid(&self.0)
     }
 
     /// Something another thread can use to cut this connection, so a reader
@@ -101,6 +107,26 @@ pub fn connect(root: &Path) -> io::Result<Conn> {
     os::connect(&address(root)).map(Conn)
 }
 
+/// A lock beside the socket (`<root>/helper.lock`), held while a caller
+/// replaces the Helper, so two windows can't replace it at once. Released
+/// when dropped.
+pub struct LifecycleLock(#[allow(dead_code)] std::fs::File);
+
+/// Takes the lifecycle lock, waiting for it if another caller holds it.
+pub fn lifecycle_lock(root: &Path) -> io::Result<LifecycleLock> {
+    std::fs::create_dir_all(root)?;
+    // The file is never written; it only carries the lock, and the system
+    // drops the lock with the handle, so a caller that dies frees it too.
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("helper.lock"))?;
+    f.lock()?;
+    Ok(LifecycleLock(f))
+}
+
 pub struct Listener(os::Listener);
 
 impl Listener {
@@ -113,7 +139,9 @@ impl Listener {
         self.0.accept().map(Conn)
     }
 
-    /// Before the server exits (removes the socket file on a Mac).
+    /// Stops taking connections. On a Mac the socket file is removed, but
+    /// only while it is still the one this listener made: a newer Helper may
+    /// already listen at the same path, and its socket must stay.
     pub fn close(&self) {
         self.0.close()
     }
@@ -141,13 +169,14 @@ mod os {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn peer_exe(s: &UnixStream) -> Option<PathBuf> {
+    pub fn peer_pid(s: &UnixStream) -> Option<u32> {
         use std::os::fd::AsRawFd;
         let mut pid: libc::pid_t = 0;
         let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
         // SAFETY: `pid` and `len` are live locals of the size we pass; the
         // kernel writes at most `len` bytes into `pid`. LOCAL_PEERPID asks a
-        // Unix socket for the process on its other end (sys/un.h).
+        // Unix socket for the process on its other end (sys/un.h), from
+        // either end: the caller sees the server, the server the caller.
         let r = unsafe {
             libc::getsockopt(
                 s.as_raw_fd(),
@@ -157,26 +186,29 @@ mod os {
                 &mut len,
             )
         };
-        if r != 0 || pid <= 0 {
+        if r != 0 {
             return None;
         }
-        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: `buf` is a live buffer of the length we pass; proc_pidpath
-        // writes at most that many bytes and returns how many it wrote.
-        let n = unsafe {
-            libc::proc_pidpath(pid, buf.as_mut_ptr() as *mut libc::c_void, buf.len() as u32)
-        };
-        (n > 0).then(|| PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned()))
+        u32::try_from(pid).ok().filter(|&p| p > 0)
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn peer_exe(_s: &UnixStream) -> Option<PathBuf> {
+    pub fn peer_pid(_s: &UnixStream) -> Option<u32> {
         None
+    }
+
+    /// Which file a path is: (device, inode).
+    fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path)?;
+        Ok((m.dev(), m.ino()))
     }
 
     pub struct Listener {
         inner: UnixListener,
         path: PathBuf,
+        /// The socket file bind made, so close removes that one and no other.
+        made: (u64, u64),
     }
 
     impl Listener {
@@ -200,6 +232,7 @@ mod os {
             Ok(Listener {
                 inner,
                 path: path.to_path_buf(),
+                made: file_id(path)?,
             })
         }
 
@@ -208,7 +241,12 @@ mod os {
         }
 
         pub fn close(&self) {
-            let _ = std::fs::remove_file(&self.path);
+            // No newer Helper binds between the check and the removal: while
+            // this listener is open its socket still answers, and bind
+            // refuses a path that answers.
+            if file_id(&self.path).is_ok_and(|id| id == self.made) {
+                let _ = std::fs::remove_file(&self.path);
+            }
         }
     }
 }
@@ -218,7 +256,7 @@ mod os {
     use std::fs::File;
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Mutex;
 
     use windows::core::{HSTRING, PWSTR};
@@ -237,13 +275,12 @@ mod os {
         FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeInfo,
+        GetNamedPipeServerProcessId, NAMED_PIPE_MODE, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_SERVER_END, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+        PIPE_WAIT,
     };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::Win32::System::IO::CancelIoEx;
 
     pub type Stream = File;
@@ -285,27 +322,24 @@ mod os {
         }
     }
 
-    pub fn peer_exe(s: &File) -> Option<PathBuf> {
+    pub fn peer_pid(s: &File) -> Option<u32> {
+        let h = HANDLE(s.as_raw_handle() as *mut _);
+        let mut mode = NAMED_PIPE_MODE(0);
         let mut pid = 0u32;
-        // SAFETY: the handle is this live pipe connection; `pid`, `buf` and
-        // `len` are locals of the sizes passed; the process handle is closed.
+        // Both ends hold the pipe as a File, and each GetNamedPipe…ProcessId
+        // call answers on either end (the caller asking for the client gets
+        // itself), so the pipe's own flags say which end this is.
+        // SAFETY: the handle is this live pipe connection; `mode` and `pid`
+        // are locals the calls write into.
         unsafe {
-            GetNamedPipeClientProcessId(HANDLE(s.as_raw_handle() as *mut _), &mut pid).ok()?;
-            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-            let mut buf = vec![0u16; 32768];
-            let mut len = buf.len() as u32;
-            let r = QueryFullProcessImageNameW(
-                p,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            );
-            let _ = CloseHandle(p);
-            r.ok()?;
-            Some(PathBuf::from(String::from_utf16_lossy(
-                &buf[..len as usize],
-            )))
+            GetNamedPipeInfo(h, Some(&mut mode), None, None, None).ok()?;
+            if mode.0 & PIPE_SERVER_END.0 != 0 {
+                GetNamedPipeClientProcessId(h, &mut pid).ok()?;
+            } else {
+                GetNamedPipeServerProcessId(h, &mut pid).ok()?;
+            }
         }
+        (pid != 0).then_some(pid)
     }
 
     /// A security descriptor that lets only the current user open the pipe.

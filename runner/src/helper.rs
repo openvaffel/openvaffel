@@ -44,43 +44,104 @@ pub(crate) struct Jobs {
 
 // ---- The Helper, for the change sheet and the manager -----------------------
 
+/// The Helper this process last checked (None: none yet): the pid that
+/// answered after the check, whether it turned out right, was replaced, or
+/// couldn't be, or `Some(None)` when the system didn't say which process it
+/// was. Process wide, so jobs don't check again and again; held while one
+/// checks, so two jobs don't hand over at once.
+static CHECKED: Mutex<Option<Option<u32>>> = Mutex::new(None);
+
+/// Whether to make sure the Helper that answers (`answering`) is this
+/// OpenVaffel's own before asking it anything. Only OpenVaffel's own window
+/// does: a saved app or a making window may carry an older Helper file and
+/// must never retire a newer Helper. One that was checked already isn't
+/// checked again until a different process answers (it exited, say), so a
+/// Helper that can't be replaced isn't asked on every poll. When the system
+/// can't say which process answers, that is checked once too.
+fn should_check(manager: bool, answering: Option<u32>, checked: Option<Option<u32>>) -> bool {
+    manager && checked != Some(answering)
+}
+
+/// Starts the Helper (`<helper> serve`) in the background, with this
+/// window's settings.
+fn start_helper(helper: &Path, env: &[(String, String)]) -> std::io::Result<()> {
+    openvaffel_platform::proc::background(&mut std::process::Command::new(helper))
+        .arg("serve")
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+}
+
+/// A connection to the Helper, starting it if nothing answers.
+fn connect_or_start(me: &App, root: &Path) -> Result<openvaffel_platform::ipc::Conn, String> {
+    use openvaffel_platform::ipc;
+    if let Ok(s) = ipc::connect(root) {
+        return Ok(s);
+    }
+    let helper = me
+        .helper
+        .as_deref()
+        .ok_or("this app doesn't know where OpenVaffel is")?;
+    start_helper(helper, &me.env)
+        .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Ok(s) = ipc::connect(root) {
+            return Ok(s);
+        }
+    }
+    Err("OpenVaffel didn't start".into())
+}
+
+/// For OpenVaffel's own window: the Helper that answers is the one its files
+/// are now (an update replaced them while an older Helper kept running), else
+/// it hands over to a new one first. Returns the connection to ask on.
+fn handed_over(
+    me: &App,
+    root: &Path,
+    stream: openvaffel_platform::ipc::Conn,
+) -> Result<openvaffel_platform::ipc::Conn, String> {
+    let mut checked = CHECKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !should_check(me.manager, stream.peer_pid(), *checked) {
+        return Ok(stream);
+    }
+    // Let go first, so a Helper stepping aside isn't left waiting on a
+    // connection that never asks anything.
+    drop(stream);
+    if let Some(helper) = me.helper.as_deref() {
+        let start = || start_helper(helper, &me.env);
+        let outcome =
+            openvaffel_platform::handover::ensure(root, helper, &start, Duration::from_secs(5));
+        if let openvaffel_platform::handover::Outcome::StillRunning(why) = outcome {
+            // The request still goes to it; it's checked again once a
+            // different Helper answers.
+            eprintln!("the running Helper wasn't replaced: {why}");
+        }
+    }
+    let fresh = connect_or_start(me, root)?;
+    *checked = Some(fresh.peer_pid());
+    Ok(fresh)
+}
+
+/// Runs a request on the Helper, following its progress in `job`. Called on
+/// a job's own thread (`start_job`), never the main one: starting or handing
+/// over the Helper can take seconds.
 pub(crate) fn helper_request(
     me: &App,
     req: &Value,
     job: &Arc<Mutex<Job>>,
 ) -> Result<Value, String> {
-    use openvaffel_platform::ipc;
     use std::io::{BufRead, BufReader, Write};
     let root = root(me);
-    let connect = || ipc::connect(&root);
-    let stream = match connect() {
-        Ok(s) => s,
-        Err(_) => {
-            let helper = me
-                .helper
-                .clone()
-                .ok_or("this app doesn't know where OpenVaffel is")?;
-            openvaffel_platform::proc::background(&mut std::process::Command::new(&helper))
-                .arg("serve")
-                .envs(me.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
-            let mut tries = 0;
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                if let Ok(s) = connect() {
-                    break s;
-                }
-                tries += 1;
-                if tries > 50 {
-                    return Err("OpenVaffel didn't start".into());
-                }
-            }
-        }
-    };
+    let mut stream = connect_or_start(me, &root)?;
+    if me.manager {
+        stream = handed_over(me, &root, stream)?;
+    }
     writeln!(&stream, "{req}").map_err(|e| e.to_string())?;
     job.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -248,4 +309,33 @@ pub fn helper_stop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::should_check;
+
+    #[test]
+    fn the_helper_checked_last_isnt_checked_again() {
+        assert!(!should_check(true, Some(42), Some(Some(42))));
+    }
+
+    #[test]
+    fn a_different_helper_or_the_first_one_is_checked() {
+        assert!(should_check(true, Some(43), Some(Some(42))));
+        assert!(should_check(true, Some(42), None));
+        assert!(should_check(true, None, None));
+        assert!(should_check(true, Some(42), Some(None)));
+    }
+
+    #[test]
+    fn a_helper_the_system_cant_name_is_checked_once() {
+        assert!(!should_check(true, None, Some(None)));
+    }
+
+    #[test]
+    fn only_openvaffels_own_window_checks() {
+        assert!(!should_check(false, Some(43), Some(Some(42))));
+        assert!(!should_check(false, None, None));
+    }
 }

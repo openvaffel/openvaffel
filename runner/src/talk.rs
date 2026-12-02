@@ -179,6 +179,34 @@ fn carry_request(how: &Carry, first: &str, note: &str, started: bool) -> Result<
     })
 }
 
+/// The mark a build of this release keeps in its draft while it runs: it
+/// picks up a change asked for before saving (core/src/agent/draft.rs writes
+/// it under the same name).
+const TAKES_CHANGES: &str = ".takes-changes";
+
+/// Who picks up a draft carried on.
+#[derive(Debug, PartialEq)]
+enum Taker {
+    /// The build still running, waiting in the draft.
+    Waiting,
+    /// A new build, started here.
+    New,
+}
+
+/// Who picks up a draft carried on, from whether its build is `alive` and
+/// whether that build waits for a change (`marked`: `TAKES_CHANGES`).
+/// A done draft's build from an older OpenVaffel waits for Save as App but
+/// never reads a change, so the change would sit there unseen.
+fn taker(how: &Carry, alive: bool, marked: bool) -> Result<Taker, &'static str> {
+    match (how, alive, marked) {
+        (Carry::Change | Carry::Unfinished, true, false) => Err(
+            "This draft was made by an older OpenVaffel: save it, then ask for the change in the app.",
+        ),
+        (_, true, _) => Ok(Taker::Waiting),
+        (_, false, _) => Ok(Taker::New),
+    }
+}
+
 /// Carries on with a draft: after a stop or a failure the build starts again
 /// in the same folder, from the files it had written, with the person's note
 /// if they gave one; a done draft makes the change asked for before it's
@@ -199,6 +227,9 @@ pub fn talk_continue(text: String, webview: tauri::Webview, who: State<Who>) -> 
     let note: String = text.trim().chars().take(2000).collect();
     let started = me.folder.join("app/index.html").exists();
     let request = carry_request(&how, &first, &note, started)?;
+    // Settled before anything is written: a refused change leaves no trace.
+    let alive = crate::who::build_alive(&me.folder, &making);
+    let takes = taker(&how, alive, me.folder.join(TAKES_CHANGES).exists())?;
     let shown = if note.is_empty() {
         "Continue".to_string()
     } else {
@@ -222,7 +253,7 @@ pub fn talk_continue(text: String, webview: tauri::Webview, who: State<Who>) -> 
     .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(me.folder.join("stop"));
     // A done draft's process is still waiting for the choice and reads it.
-    if crate::who::build_alive(&me.folder, &making) {
+    if takes == Taker::Waiting {
         return Ok(());
     }
     let helper = me
@@ -369,7 +400,7 @@ pub fn talk_ask(save: bool, webview: tauri::Webview, app: tauri::AppHandle) -> R
 
 #[cfg(test)]
 mod carry_tests {
-    use super::{carry, carry_request, Carry};
+    use super::{carry, carry_request, taker, Carry, Taker};
     use serde_json::json;
 
     #[test]
@@ -399,6 +430,31 @@ mod carry_tests {
             assert_eq!(carry(&json!({ "phase": phase }), false), None);
         }
         assert_eq!(carry(&json!({}), false), None);
+    }
+
+    #[test]
+    fn a_waiting_build_that_takes_changes_gets_the_change() {
+        for how in [Carry::Change, Carry::Unfinished, Carry::AfterStop] {
+            assert_eq!(taker(&how, true, true), Ok(Taker::Waiting));
+        }
+    }
+
+    #[test]
+    fn a_waiting_build_from_an_older_openvaffel_is_saved_first() {
+        for how in [Carry::Change, Carry::Unfinished] {
+            assert!(taker(&how, true, false)
+                .unwrap_err()
+                .starts_with("This draft was made by an older OpenVaffel"));
+        }
+    }
+
+    #[test]
+    fn a_draft_with_no_build_running_starts_a_new_one() {
+        for how in [Carry::Change, Carry::Unfinished, Carry::AfterStop] {
+            for marked in [false, true] {
+                assert_eq!(taker(&how, false, marked), Ok(Taker::New));
+            }
+        }
     }
 
     #[test]

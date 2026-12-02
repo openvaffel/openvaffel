@@ -20,6 +20,24 @@ pub fn new_draft(request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)
     Ok((ws, f))
 }
 
+/// Held by the process changing an app, for as long as it changes it.
+const CHANGE_LOCK: &str = ".change.lock";
+
+/// One change at a time per app, across processes too: after an update an
+/// older Helper may still be finishing a change beside the new one. Held
+/// until the returned file is dropped.
+fn lock_change(folder: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(CHANGE_LOCK))?;
+    if lock.try_lock().is_err() {
+        bail!("this app is already being changed");
+    }
+    Ok(lock)
+}
+
 /// A change, made on a copy. The live app only changes when the builder
 /// finishes; the old version is kept whole in history/<n>/.
 /// Where a change waits to be saved: the app's files as changed, beside the
@@ -33,6 +51,7 @@ pub fn pending_dir(folder: &Path) -> PathBuf {
 /// never touched (the builder works on a copy).
 pub fn change(app: &str, request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)> {
     let folder = make::find(app)?;
+    let _changing = lock_change(&folder)?;
     let pending = pending_dir(&folder);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -208,6 +227,33 @@ pub(super) fn wait_for_choice(ws: &Path, name: &str) -> Choice {
     }
 }
 
+/// Says, while it's there, that the build process in the draft picks up a
+/// change asked for before saving (`continue.json`). One from an older
+/// OpenVaffel waits for the choice without reading it, so the window
+/// (runner/src/talk.rs, under the same name) asks for a save first there.
+/// Held for the whole life of the process, so there's no moment (between
+/// finishing and waiting, say) when a build of this release looks older.
+const TAKES_CHANGES: &str = ".takes-changes";
+
+/// The mark for as long as the build process runs, removed however it ends
+/// (a crash leaves it, but then no build is alive and the window starts one).
+struct TakesChanges(PathBuf);
+
+impl TakesChanges {
+    fn new(ws: &Path) -> Self {
+        let mark = ws.join(TAKES_CHANGES);
+        // A draft gone from disk takes no mark; the build sees it gone.
+        let _ = std::fs::write(&mark, "");
+        Self(mark)
+    }
+}
+
+impl Drop for TakesChanges {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// What to do next when a build carries on (after a stop, a failure, or a
 /// change asked for before saving), written by the window:
 /// `{"request": for the model, "shown": for the person}`.
@@ -229,6 +275,7 @@ pub fn make_run(ws: &Path) -> Result<()> {
         .write(true)
         .open(ws.join(BUILD_LOCK))?;
     _alive.lock()?;
+    let _takes_changes = TakesChanges::new(ws);
     let id = ws
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())
@@ -367,6 +414,8 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
             }
         }
     };
+    // The draft becomes the app's folder: the mark doesn't go with it.
+    let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
     let info = make::install_draft(ws, &name)?;
     let app = info.installed.clone().unwrap_or_default();
     std::fs::write(
@@ -448,7 +497,10 @@ pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<Path
 
 #[cfg(test)]
 mod choice_tests {
-    use super::{change_draft, wait_for_choice, Choice, BEFORE, CONTINUE};
+    use super::{
+        change_draft, lock_change, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE,
+        TAKES_CHANGES,
+    };
 
     /// A folder of its own for each test (the clock alone can repeat when
     /// tests start together).
@@ -476,6 +528,28 @@ mod choice_tests {
         std::fs::write(ws.join(CONTINUE), "{}").unwrap();
         std::fs::write(ws.with_extension("keep"), " My Clock ").unwrap();
         assert!(matches!(wait_for_choice(&ws, "Clock"), Choice::Save(n) if n == "My Clock"));
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn one_change_at_a_time_per_app() {
+        let ws = draft();
+        let held = lock_change(&ws).unwrap();
+        assert!(lock_change(&ws).is_err());
+        drop(held);
+        assert!(lock_change(&ws).is_ok());
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn the_mark_lasts_as_long_as_its_holder() {
+        let ws = draft();
+        let mark = ws.join(TAKES_CHANGES);
+        {
+            let _held = TakesChanges::new(&ws);
+            assert!(mark.exists());
+        }
+        assert!(!mark.exists());
         std::fs::remove_dir_all(&ws).unwrap();
     }
 

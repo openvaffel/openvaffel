@@ -26,6 +26,7 @@ use win as os;
 
 #[cfg(windows)]
 pub mod capture;
+pub mod handover;
 pub mod ipc;
 pub mod names;
 pub mod proc;
@@ -345,5 +346,160 @@ mod tests {
         assert!(!dest.exists());
         std::env::remove_var("OPENVAFFEL_INSTALL_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+// ---- Processes and files, for handing the Helper over --------------------------
+
+/// A file's identity as it is now (device or volume, inode or file index,
+/// size, modification time), as a short string; None if it can't be read.
+/// A rebuild in place changes the size or the time, a new file the index.
+pub fn file_fingerprint(path: &Path) -> Option<String> {
+    os::file_fingerprint(path)
+}
+
+/// The program file of a running process.
+pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    os::process_exe(pid)
+}
+
+/// Whether a process is still running.
+pub fn process_alive(pid: u32) -> bool {
+    os::process_alive(pid)
+}
+
+/// Ends a process: SIGTERM on a Mac, TerminateProcess on Windows.
+pub fn end_process(pid: u32) -> bool {
+    os::end_process(pid)
+}
+
+/// What asking a running copy to quit came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quit {
+    NotRunning,
+    Quit,
+    /// It said no, or was still running when the wait ran out.
+    Refused,
+    Unsupported,
+}
+
+/// Asks the running copy installed at `install` to quit the normal way and
+/// waits up to `wait` for it to be gone. Never touches another copy.
+pub fn quit_app(install: &Path, wait: std::time::Duration) -> Quit {
+    os::quit_app(install, wait)
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A fresh folder for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("oa-plat-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_fingerprint_holds_until_the_file_changes() {
+        let dir = scratch("fingerprint");
+        let f = dir.join("OAHelper");
+        std::fs::write(&f, b"one").unwrap();
+        let first = file_fingerprint(&f).unwrap();
+        assert_eq!(file_fingerprint(&f).as_deref(), Some(first.as_str()));
+        // A different length, so the test doesn't rest on the clock's grain.
+        std::fs::write(&f, b"two, longer").unwrap();
+        assert_ne!(file_fingerprint(&f).unwrap(), first);
+        assert_eq!(file_fingerprint(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn this_process_is_alive_and_has_its_program() {
+        let me = std::process::id();
+        assert!(process_alive(me));
+        let exe = process_exe(me).unwrap();
+        assert_eq!(
+            canonical(&exe),
+            canonical(&std::env::current_exe().unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ended_child_is_gone() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(process_alive(pid));
+        assert!(end_process(pid));
+        // Reaped first: a finished child nobody waited for still answers.
+        child.wait().unwrap();
+        assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn no_process_is_pid_zero() {
+        assert!(!process_alive(0));
+        assert!(!end_process(0));
+        assert_eq!(process_exe(0), None);
+    }
+
+    #[test]
+    fn the_lifecycle_lock_waits_for_its_holder() {
+        let root = scratch("lock");
+        let held = ipc::lifecycle_lock(&root).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = root.clone();
+        let t = std::thread::spawn(move || {
+            let second = ipc::lifecycle_lock(&r).unwrap();
+            tx.send(()).unwrap();
+            drop(second);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn both_ends_see_this_process() {
+        let root = scratch("peer");
+        let listener = ipc::Listener::bind(&root).unwrap();
+        let client = ipc::connect(&root).unwrap();
+        let server = listener.accept().unwrap();
+        let me = Some(std::process::id());
+        assert_eq!(client.peer_pid(), me);
+        assert_eq!(server.peer_pid(), me);
+        assert_eq!(
+            client.peer_exe().map(|p| canonical(&p)),
+            Some(canonical(&std::env::current_exe().unwrap()))
+        );
+        listener.close();
+        assert!(!ipc::address(&root).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_leaves_a_newer_socket_alone() {
+        let root = scratch("close");
+        let listener = ipc::Listener::bind(&root).unwrap();
+        let addr = ipc::address(&root);
+        // A newer Helper's socket, moved over the path, so it is surely
+        // another file and not a reused inode.
+        let newer = root.join("newer.sock");
+        let _other = std::os::unix::net::UnixListener::bind(&newer).unwrap();
+        std::fs::rename(&newer, &addr).unwrap();
+        listener.close();
+        assert!(addr.exists());
+        let _ = std::fs::remove_file(&addr);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -315,3 +315,119 @@ pub fn closed_folders(home: &Path) -> Vec<PathBuf> {
 pub fn allowed_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', ':', '\\']) && !name.starts_with('.')
 }
+
+/// `pid` as the system's pid_t, refusing 0 and anything that wraps negative:
+/// kill(2) reads those as "my process group" and "every process I own".
+fn pid_t(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)
+}
+
+pub fn file_fingerprint(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    let mtime = m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128;
+    Some(format!(
+        "{:x}-{:x}-{:x}-{:x}",
+        m.dev(),
+        m.ino(),
+        m.len(),
+        mtime
+    ))
+}
+
+pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let pid = pid_t(pid)?;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` is a live buffer of the length we pass; proc_pidpath
+    // writes at most that many bytes and returns how many it wrote.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let n = usize::try_from(n).ok().filter(|&n| n > 0)?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
+}
+
+pub fn process_alive(pid: u32) -> bool {
+    let Some(pid) = pid_t(pid) else {
+        return false;
+    };
+    // SAFETY: kill(2) takes no pointers; signal 0 only asks whether the
+    // process exists. EPERM: it does, but belongs to someone else.
+    let r = unsafe { libc::kill(pid, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+pub fn end_process(pid: u32) -> bool {
+    // SAFETY: kill(2) takes no pointers; `pid_t` has refused the values that
+    // reach more than one process.
+    pid_t(pid).is_some_and(|pid| unsafe { libc::kill(pid, libc::SIGTERM) } == 0)
+}
+
+/// Whether a running app's bundle is the copy at `install`, compared as
+/// resolved paths, so another copy of the same app never matches.
+fn is_copy_at(bundle: &Path, install: &Path) -> bool {
+    crate::canonical(bundle) == crate::canonical(install)
+}
+
+pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
+    use objc2_app_kit::NSWorkspace;
+
+    // Asked the way the Dock's Quit asks (terminate), so the app can save
+    // and close its windows; no AppleScript, no signal.
+    let asked: Vec<(u32, bool)> = objc2::rc::autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .to_vec()
+            .into_iter()
+            .filter(|app| {
+                app.bundleURL()
+                    .and_then(|url| url.path())
+                    .is_some_and(|p| is_copy_at(Path::new(&p.to_string()), install))
+            })
+            .filter_map(|app| {
+                // Read before asking: a quit app has no pid.
+                let pid = u32::try_from(app.processIdentifier()).ok()?;
+                Some((pid, app.terminate()))
+            })
+            .collect()
+    });
+    if asked.is_empty() {
+        return crate::Quit::NotRunning;
+    }
+    if asked.iter().any(|&(_, agreed)| !agreed) {
+        return crate::Quit::Refused;
+    }
+    // NSRunningApplication's own `terminated` only changes on a run loop,
+    // which the command line doesn't have, so ask the system about the pid.
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if !asked.iter().any(|&(pid, _)| process_alive(pid)) {
+            return crate::Quit::Quit;
+        }
+        if std::time::Instant::now() >= deadline {
+            return crate::Quit::Refused;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_copy_at_the_install_path_matches() {
+        let dir = std::env::temp_dir().join(format!("oa-plat-{}-copy", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = dir.join("Tea.app");
+        let other = dir.join("elsewhere/Tea.app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let link = dir.join("Link.app");
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        assert!(is_copy_at(&app, &app));
+        assert!(is_copy_at(&link, &app));
+        assert!(is_copy_at(&dir.join("elsewhere/../Tea.app"), &app));
+        assert!(!is_copy_at(&other, &app));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

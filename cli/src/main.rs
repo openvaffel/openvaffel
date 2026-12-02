@@ -6,8 +6,12 @@
 //! openvaffel setup                     install the OpenVaffel window (list + New App)
 //! openvaffel serve                     the Helper (apps start it when needed)
 //! openvaffel mcp                       an MCP server on stdio, for any MCP client
+use std::time::Duration;
+
 use anyhow::{bail, Result};
 use openvaffel_core::{install, make, paths};
+use openvaffel_platform::handover::{self, Outcome};
+use openvaffel_platform::Quit;
 use serde_json::json;
 
 mod helper;
@@ -19,9 +23,47 @@ fn say(s: &str) {
 
 const MANAGER_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="OpenVaffel icon"><rect width="1024" height="1024" rx="0" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599.0" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>"##;
 
+/// What setup says and how it reopens the window, from how quitting the
+/// window and retiring the Helper went.
+struct Finish {
+    /// Open the new window in the background (as before), not in front.
+    quiet: bool,
+    /// One line about the Helper, when there's something to tell.
+    helper: Option<String>,
+    /// The last line, when the update isn't done yet.
+    last: Option<&'static str>,
+}
+
+fn finish(quit: Option<Quit>, helper: &Outcome) -> Finish {
+    Finish {
+        // Only a window that was open comes back in front.
+        quiet: !matches!(quit, Some(Quit::Quit | Quit::Refused)),
+        helper: match helper {
+            Outcome::Stopped => Some("Stopped the old Helper.".into()),
+            Outcome::StillRunning(why) => Some(format!("The old Helper is still running ({why}).")),
+            _ => None,
+        },
+        last: (quit == Some(Quit::Refused))
+            .then_some("Quit OpenVaffel and open it again to finish the update."),
+    }
+}
+
 /// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
-/// so the Helper trusts exactly this copy to make apps.
+/// so the Helper trusts exactly this copy to make apps. The running window
+/// and Helper are the old code, so the window is quit and the Helper steps
+/// aside first; the new window then starts the new Helper.
 fn setup() -> Result<()> {
+    let recorded = helper::manager_record()
+        .and_then(|m| m.get("installed")?.as_str().map(std::path::PathBuf::from));
+    let quit = recorded
+        .as_deref()
+        .map(|p| openvaffel_platform::quit_app(p, Duration::from_secs(10)));
+    let helper = handover::retire_running(&paths::root(), Duration::from_secs(10));
+    let finish = finish(quit, &helper);
+    if let Some(line) = &finish.helper {
+        say(line);
+    }
+
     let folder = paths::root().join("manager");
     std::fs::create_dir_all(folder.join("app"))?;
     // A second copy (the proof of concept) takes its own name, so it never replaces the first.
@@ -33,17 +75,14 @@ fn setup() -> Result<()> {
     // only if it has the old manager id and belongs to this setup, and never
     // for a second copy with its own name (OPENVAFFEL_MANAGER_NAME).
     let old_manager = format!("{}manager", openvaffel_platform::names::OLD_ID_PREFIX);
-    if let Some(old) = helper::manager_record()
-        .and_then(|m| m.get("installed")?.as_str().map(std::path::PathBuf::from))
-        .filter(|old| {
-            openvaffel_platform::names::env("MANAGER_NAME").is_none()
-                && *old != app
-                && openvaffel_platform::is_install(old)
-                && paths::in_install_dir(old)
-                && install::owned_by(old, &folder)
-                && openvaffel_platform::read_identity(old).is_some_and(|w| w.id == old_manager)
-        })
-    {
+    if let Some(old) = recorded.filter(|old| {
+        openvaffel_platform::names::env("MANAGER_NAME").is_none()
+            && *old != app
+            && openvaffel_platform::is_install(old)
+            && paths::in_install_dir(old)
+            && install::owned_by(old, &folder)
+            && openvaffel_platform::read_identity(old).is_some_and(|w| w.id == old_manager)
+    }) {
         openvaffel_platform::remove_install(&old);
         eprintln!("Removed {}", old.display());
     }
@@ -53,8 +92,11 @@ fn setup() -> Result<()> {
         serde_json::to_string_pretty(&record)?,
     )?;
     eprintln!("Installed {}", app.display());
-    // In the background, so it never takes over the screen.
-    openvaffel_platform::launch(&app, true)?;
+    // In the background unless it was open, so it never takes over the screen.
+    openvaffel_platform::launch(&app, finish.quiet)?;
+    if let Some(line) = finish.last {
+        say(line);
+    }
     Ok(())
 }
 
@@ -161,4 +203,42 @@ summary: {}", f.summary);
         ),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_reopens_in_front_only_a_window_that_was_open() {
+        let none = Outcome::NoneRunning;
+        assert!(!finish(Some(Quit::Quit), &none).quiet);
+        assert!(!finish(Some(Quit::Refused), &none).quiet);
+        for quit in [None, Some(Quit::NotRunning), Some(Quit::Unsupported)] {
+            assert!(finish(quit, &none).quiet, "{quit:?}");
+        }
+    }
+
+    #[test]
+    fn setup_tells_only_what_needs_telling() {
+        let quiet = finish(Some(Quit::Quit), &Outcome::Retired);
+        assert_eq!((quiet.helper, quiet.last), (None, None));
+        assert_eq!(
+            finish(None, &Outcome::Stopped).helper.as_deref(),
+            Some("Stopped the old Helper.")
+        );
+        assert_eq!(
+            finish(
+                None,
+                &Outcome::StillRunning("pid 7 is finishing its work".into())
+            )
+            .helper
+            .as_deref(),
+            Some("The old Helper is still running (pid 7 is finishing its work).")
+        );
+        assert_eq!(
+            finish(Some(Quit::Refused), &Outcome::NoneRunning).last,
+            Some("Quit OpenVaffel and open it again to finish the update.")
+        );
+    }
 }

@@ -3,7 +3,9 @@
 //!
 //! Transport: a Unix socket at `<root>/helper.sock`, one JSON request per
 //! connection, answered with `{"progress": "..."}` lines and then one final
-//! `{"ok": ...}` or `{"error": "..."}` line.
+//! `{"ok": ...}` or `{"error": "..."}` line. Two requests are about the
+//! Helper itself and are answered for anyone (see `platform::handover`):
+//! `hello` (which program, as it was at startup) and `retire` (step aside).
 //!
 //! Who's calling (S4): the peer's process id, its executable, and that
 //! executable's bundle. A caller is trusted only as
@@ -16,18 +18,22 @@
 //! This gives per-app attribution (a usage log; no caps yet); it is not protection from
 //! malware running as the same user, which could read the key file directly.
 
-use std::io::{BufRead, BufReader, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use openvaffel_core::{make, model, paths};
+use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
 
 const IDLE_EXIT: Duration = Duration::from_secs(600);
+/// How often a Helper that stepped aside looks whether it's done.
+const DRAIN_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Caller {
@@ -429,101 +435,205 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
     }
 }
 
-pub fn serve() -> Result<()> {
-    let listener = Arc::new(match Listener::bind(&paths::root()) {
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => bail!("a Helper is already running"),
-        r => r.context("opening the Helper's socket")?,
-    });
-    make::sweep_drafts();
+/// What every connection of one running Helper shares.
+struct Shared {
+    listener: Listener,
+    /// What `hello` answers: this program as it was when the Helper started.
+    me: HelperId,
+    /// When a connection last came or went (seconds), for the idle exit.
+    last: AtomicU64,
+    /// Connections in flight, counted from the moment one is accepted, so
+    /// the Helper can't exit between accepting a caller and counting it.
+    busy: AtomicUsize,
+    retiring: AtomicBool,
+    /// One change at a time per app.
+    locks: Mutex<HashSet<String>>,
+}
 
-    let last = Arc::new(AtomicU64::new(now()));
-    let busy = Arc::new(AtomicUsize::new(0));
-    // One change at a time per app.
-    let locks: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
-    {
-        let (last, busy, listener) = (last.clone(), busy.clone(), listener.clone());
+impl Shared {
+    /// Steps aside, once: on a Mac the socket file goes (only if it's still
+    /// ours, so a newer Helper's is never removed) and no new caller finds
+    /// this Helper; then it exits as soon as nothing is in flight. A Windows
+    /// pipe's name can't be handed on while this one holds it, so there it
+    /// keeps serving and exits the first time it's idle.
+    fn step_aside(self: &Arc<Self>) {
+        if self.retiring.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.listener.close();
+        let me = self.clone();
+        // Polled rather than checked here, so callers who connected just
+        // before the socket went are still accepted and served.
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(15));
-            if busy.load(Ordering::SeqCst) == 0
-                && now() - last.load(Ordering::SeqCst) > IDLE_EXIT.as_secs()
-            {
-                listener.close();
+            std::thread::sleep(DRAIN_POLL);
+            if me.busy.load(Ordering::SeqCst) == 0 {
                 std::process::exit(0);
             }
         });
     }
-    loop {
-        let Ok(stream) = listener.accept() else {
-            continue;
-        };
-        last.store(now(), Ordering::SeqCst);
-        let (last, busy, locks) = (last.clone(), busy.clone(), locks.clone());
-        std::thread::spawn(move || {
-            let Ok(mut out) = stream.try_clone() else {
+}
+
+/// One connection in flight; it stops counting when dropped, even if its
+/// thread panics.
+struct InFlight(Arc<Shared>);
+
+impl InFlight {
+    fn new(helper: &Arc<Shared>) -> InFlight {
+        helper.busy.fetch_add(1, Ordering::SeqCst);
+        helper.last.store(now(), Ordering::SeqCst);
+        InFlight(helper.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.last.store(now(), Ordering::SeqCst);
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The request line, read with a cap (a caller can't make the Helper hold
+/// an endless line); None if the caller hung up before sending one, as
+/// `Listener::bind` does when it checks whether a Helper runs.
+fn read_request(conn: &Conn) -> Result<Option<String>> {
+    let mut line = String::new();
+    BufReader::new(conn)
+        .take(MAX_LINE as u64 + 1)
+        .read_line(&mut line)?;
+    if line.len() > MAX_LINE {
+        bail!("the request is too long");
+    }
+    Ok((!line.is_empty()).then_some(line))
+}
+
+pub fn serve() -> Result<()> {
+    let listener = match Listener::bind(&paths::root()) {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => bail!("a Helper is already running"),
+        r => r.context("opening the Helper's socket")?,
+    };
+    // Taken once: a rebuild or a reinstall changes the file on disk, not
+    // the program this process is running.
+    let exe = std::env::current_exe().context("finding the Helper's own program")?;
+    let me = HelperId {
+        fingerprint: openvaffel_platform::file_fingerprint(&exe).unwrap_or_default(),
+        exe,
+        pid: std::process::id(),
+    };
+    // Aside, so `hello` is answered at once: a Helper that answers late is
+    // taken for one from before `hello`.
+    std::thread::spawn(make::sweep_drafts);
+
+    let helper = Arc::new(Shared {
+        listener,
+        me,
+        last: AtomicU64::new(now()),
+        busy: AtomicUsize::new(0),
+        retiring: AtomicBool::new(false),
+        locks: Mutex::default(),
+    });
+    {
+        let helper = helper.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(15));
+            if helper.busy.load(Ordering::SeqCst) == 0
+                && now() - helper.last.load(Ordering::SeqCst) > IDLE_EXIT.as_secs()
+            {
+                helper.step_aside();
                 return;
-            };
-            busy.fetch_add(1, Ordering::SeqCst);
-            // The window going away (closed, or Stop) is noticed on the next
-            // line sent, at most a second later, and stops the model call.
-            let gone = std::sync::atomic::AtomicBool::new(false);
-            let send = |v: Value| {
-                if writeln!(&stream, "{v}").is_err() {
-                    gone.store(true, Ordering::SeqCst);
-                }
-            };
-            let result = (|| -> Result<Value> {
-                let caller = identify(&stream)?;
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line)?;
-                let req: Value = serde_json::from_str(&line).context("bad request")?;
-                let key = req
-                    .get("app")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let writes = matches!(
-                    req.get("op").and_then(Value::as_str),
-                    Some("change" | "undo" | "restore")
-                );
-                if writes
-                    && !locks
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(key.clone())
-                {
-                    bail!("this app is already being changed");
-                }
-                let say = |p: &str| send(json!({ "progress": p }));
-                let preview = |h: &str| send(json!({ "preview": h }));
-                let stopped = || gone.load(Ordering::SeqCst);
-                let thought = |t: &str| send(json!({ "thought": t }));
-                let r = handle(
-                    &caller,
-                    &req,
-                    &make::Events {
-                        say: &say,
-                        preview: &preview,
-                        stopped: &stopped,
-                        thought: &thought,
-                    },
-                );
-                if writes {
-                    locks
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&key);
-                }
-                r
-            })();
-            let final_line = match result {
-                Ok(v) => json!({ "ok": v }),
-                Err(e) => json!({ "error": e.to_string() }),
-            };
-            let _ = writeln!(out, "{final_line}");
-            last.store(now(), Ordering::SeqCst);
-            busy.fetch_sub(1, Ordering::SeqCst);
+            }
         });
     }
+    loop {
+        let Ok(stream) = helper.listener.accept() else {
+            continue;
+        };
+        let in_flight = InFlight::new(&helper);
+        let helper = helper.clone();
+        std::thread::spawn(move || connection(&helper, stream, in_flight));
+    }
+}
+
+/// Serves one connection: one request, its progress lines, one final line.
+fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let req = match read_request(&stream) {
+        Ok(None) => return,
+        Ok(Some(line)) => serde_json::from_str::<Value>(&line).context("bad request"),
+        Err(e) => Err(e),
+    };
+    // Who are you, and step aside: answered before asking who's calling, on
+    // purpose. Anyone who can reach the socket is this user and could end
+    // this process anyway; neither gives them anything else.
+    match req.as_ref().ok().and_then(|r| r.get("op")?.as_str()) {
+        Some("hello") => {
+            let _ = writeln!(out, "{}", json!({ "ok": true, "helper": helper.me }));
+            return;
+        }
+        Some("retire") => {
+            let _ = writeln!(out, "{}", json!({ "ok": true }));
+            // Asking to step aside isn't work the Helper waits for.
+            drop(in_flight);
+            helper.step_aside();
+            return;
+        }
+        _ => {}
+    }
+    // The window going away (closed, or Stop) is noticed on the next
+    // line sent, at most a second later, and stops the model call.
+    let gone = AtomicBool::new(false);
+    let send = |v: Value| {
+        if writeln!(&stream, "{v}").is_err() {
+            gone.store(true, Ordering::SeqCst);
+        }
+    };
+    let result = (|| -> Result<Value> {
+        let caller = identify(&stream)?;
+        let req = req?;
+        let key = req
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let writes = matches!(
+            req.get("op").and_then(Value::as_str),
+            Some("change" | "undo" | "restore")
+        );
+        let locks = || {
+            helper
+                .locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if writes && !locks().insert(key.clone()) {
+            bail!("this app is already being changed");
+        }
+        let say = |p: &str| send(json!({ "progress": p }));
+        let preview = |h: &str| send(json!({ "preview": h }));
+        let stopped = || gone.load(Ordering::SeqCst);
+        let thought = |t: &str| send(json!({ "thought": t }));
+        let r = handle(
+            &caller,
+            &req,
+            &make::Events {
+                say: &say,
+                preview: &preview,
+                stopped: &stopped,
+                thought: &thought,
+            },
+        );
+        if writes {
+            locks().remove(&key);
+        }
+        r
+    })();
+    let final_line = match result {
+        Ok(v) => json!({ "ok": v }),
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    let _ = writeln!(out, "{final_line}");
+    drop(in_flight);
 }
 
 #[cfg(test)]
