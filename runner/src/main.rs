@@ -567,6 +567,23 @@ fn main() {
                 let files: Vec<String> = urls.iter().filter_map(|u| u.to_file_path().ok()).filter(|p| is_shared_file(p)).map(|p| p.to_string_lossy().into_owned()).collect();
                 take_shared(app, files);
             }
+            // The app's own icon in the Dock. The Runner is built without
+            // Tauri's custom-protocol feature, and in that mode Tauri sets the
+            // Dock icon to the one compiled into the program (OpenVaffel's),
+            // after this app's Info.plist has given it its own; nil puts the
+            // bundle's icon back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Ready = e {
+                use objc2::runtime::AnyObject;
+                use objc2::{class, msg_send};
+                // SAFETY: Ready is delivered on the main thread, where AppKit
+                // calls belong; sharedApplication always returns the app.
+                unsafe {
+                    let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    let none: *mut AnyObject = std::ptr::null_mut();
+                    let _: () = msg_send![ns_app, setApplicationIconImage: none];
+                }
+            }
             #[cfg(windows)]
             if let tauri::RunEvent::Ready = e {
                 // The app's own icon on its window and taskbar button.
