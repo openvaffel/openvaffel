@@ -3,7 +3,7 @@
 [![CI](https://github.com/openvaffel/openvaffel/actions/workflows/ci.yml/badge.svg)](https://github.com/openvaffel/openvaffel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 
-**Describe an app. A model builds it, and it installs as a real app on your Mac or Windows PC.**
+**Describe an app. Your model builds it, and it installs as a real app on your Mac or Windows PC.**
 
 It gets its own window, name and icon, in the Dock or the Start menu. Change it later by asking,
 from inside the app, and go back to any earlier version.
