@@ -44,19 +44,26 @@ pub(crate) const CHANGE_PAGE: &str = include_str!("../pages/change.html");
 pub(crate) const MANAGER_PAGE: &str = include_str!("../pages/manager.html");
 pub(crate) const VERSIONS_PAGE: &str = include_str!("../pages/versions.html");
 pub(crate) const TALK_PAGE: &str = include_str!("../pages/talk.html");
+/// OpenVaffel's install moment, drawn over its screen (install_fx.rs).
+pub(crate) const STAGE_PAGE: &str = include_str!("../pages/stage.html");
+pub(crate) const CARD_PAGE: &str = include_str!("../pages/card.html");
 /// Shown where the app will be, until its first file exists.
-pub(crate) const WAITING_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><style>
-:root{color-scheme:light dark;--bg:#F4F4F5;--fg:#52525B;--line:#D4D4D8}@media (prefers-color-scheme:dark){:root{--bg:#0B0B0C;--fg:#A1A1AA;--line:#2E2E33}}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/18px "Inter",-apple-system,system-ui,sans-serif;display:grid;place-items:center}
-.g{width:220px;height:150px;border-radius:20px;border:1.5px dashed var(--line);display:grid;place-items:center;margin:0 auto 12px}
-.g i{width:40px;height:40px;border-radius:11px;background:var(--line);opacity:.8;animation:p 2.4s ease-in-out infinite}@keyframes p{50%{opacity:.25}}
-</style><div><div class="g"><i></i></div>Your app opens here as soon as it runs.</div>"#;
+pub(crate) const WAITING_PAGE: &str = r##"<!doctype html><meta charset="utf-8"><style>
+:root{color-scheme:light dark;--bg:#F4F4F5;--fg:#52525B}@media (prefers-color-scheme:dark){:root{--bg:#0B0B0C;--fg:#A1A1AA}}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/18px "Inter",-apple-system,system-ui,sans-serif;display:grid;place-items:center;text-align:center}
+svg{display:block;width:64px;height:64px;margin:0 auto 18px;filter:drop-shadow(0 6px 14px rgba(246,185,59,.22));animation:breathe 2.8s ease-in-out infinite}
+.eye{transform-box:fill-box;transform-origin:center;animation:blink 4.2s infinite}
+@keyframes breathe{50%{transform:scale(1.04)}}
+@keyframes blink{0%,86%,90%,94%,100%{transform:scaleY(1)}88%,92%{transform:scaleY(.12)}}
+@media (prefers-reduced-motion:reduce){svg,.eye{animation:none}}
+</style><div><svg viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect class="eye" x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect class="eye" x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>Your app opens here as soon as it runs.</div>"##;
 /// The conversation column's width (logical points).
 pub(crate) const TALK_W: f64 = 380.0;
 
 mod api;
 mod app;
 mod helper;
+mod install_fx;
 mod serve;
 mod sheet;
 mod snap;
@@ -180,6 +187,8 @@ fn main() {
                 "__oa/manager.html" => return ok(MANAGER_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/versions.html" => return ok(VERSIONS_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/talk.html" => return ok(TALK_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
+                "__oa/stage.html" => return ok(STAGE_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
+                "__oa/card.html" => return ok(CARD_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 _ => {}
             }
             // The app's files (or its edits waiting to be saved).
@@ -191,7 +200,7 @@ fn main() {
         .manage(Jobs::default())
         .manage(Inbox::default())
         .manage(powers::Tray(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, close_sheet, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, powers::ask::perm_has, powers::perm_request, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
+        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, close_sheet, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "change" | "versions" => show_talk(app, true),
             "share" => {
@@ -310,6 +319,7 @@ fn main() {
                     } else {
                         powers::sync_tick(w.app_handle(), online(&net_load));
                         powers::ask_if_changed(w.app_handle());
+                        install_fx::page_loaded(w.app_handle());
                     }
                 })
                 // Downloads (an app's Export button) land in Downloads.
@@ -358,7 +368,10 @@ fn main() {
             let open_talk = making;
             let main: tauri::Window = if split {
                 let quiet_win = openvaffel_platform::names::var("QUIET_WINDOW").is_ok();
-                let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).build()?;
+                // Just saved in OpenVaffel: the window waits, hidden at the
+                // frame OpenVaffel chose, until its arrival is drawn there.
+                let arriving = !making && install_fx::arriving(app.handle(), &folder);
+                let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).visible(!arriving).build()?;
                 let ab = wire!(tauri::webview::WebviewBuilder::new("app", url("/index.html"))).initialization_script(bridge());
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
                 let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));

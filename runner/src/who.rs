@@ -24,6 +24,15 @@ pub(crate) struct Who {
     code_open: std::sync::atomic::AtomicBool,
     /// The app fills the window, with the conversation put away.
     full: std::sync::atomic::AtomicBool,
+    /// The draft install_fx is animating into an app, if any.
+    saving: Mutex<Option<Saving>>,
+}
+
+/// A draft on its way out of OpenVaffel's window as an app.
+struct Saving {
+    folder: PathBuf,
+    /// Its page has left the panel (it flies out as a tile).
+    preview_hidden: bool,
 }
 
 impl Who {
@@ -34,6 +43,7 @@ impl Who {
             shown: Mutex::new(None),
             code_open: Default::default(),
             full: Default::default(),
+            saving: Mutex::new(None),
         }
     }
 
@@ -48,10 +58,59 @@ impl Who {
         self.code_open
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.full.store(false, std::sync::atomic::Ordering::Relaxed);
+        *self.saving() = None;
         *self
             .shown
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = d;
+    }
+
+    fn saving(&self) -> std::sync::MutexGuard<'_, Option<Saving>> {
+        self.saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The draft's page is in the panel (not its code, not flying out).
+    pub(crate) fn preview_shown(&self) -> bool {
+        self.shown().is_some()
+            && !self.code_open.load(std::sync::atomic::Ordering::Relaxed)
+            && !self.saving().as_ref().is_some_and(|s| s.preview_hidden)
+    }
+
+    /// install_fx takes over the shown draft while it animates its save.
+    pub(crate) fn start_saving(&self, folder: &Path) {
+        *self.saving() = Some(Saving {
+            folder: folder.to_path_buf(),
+            preview_hidden: false,
+        });
+    }
+
+    /// Whether install_fx still holds this draft (Home, another draft or a
+    /// failed choice let it go).
+    pub(crate) fn is_saving(&self, folder: &Path) -> bool {
+        self.saving().as_ref().is_some_and(|s| s.folder == folder)
+    }
+
+    /// Takes the draft's page out of the panel; whether it was held.
+    pub(crate) fn hide_preview(&self, folder: &Path) -> bool {
+        match self.saving().as_mut() {
+            Some(s) if s.folder == folder => {
+                s.preview_hidden = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Lets the draft go again; whether it was held.
+    pub(crate) fn stop_saving(&self, folder: &Path) -> bool {
+        let mut s = self.saving();
+        let held = s.as_ref().is_some_and(|s| s.folder == folder);
+        if held {
+            *s = None;
+        }
+        held
     }
 
     /// The app a webview with this label acts for.
@@ -357,7 +416,7 @@ fn make_room(win: &tauri::Window) {
 /// made sits in: the conversation page draws both to these numbers.
 pub(crate) const BAR_H: f64 = 52.0;
 const PANEL_INSET: f64 = 8.0;
-const PANEL_R: f64 = 10.0;
+pub(crate) const PANEL_R: f64 = 10.0;
 
 /// Rounds a webview's corners and draws a thin outline round it, so the app
 /// reads as a panel in the window whatever colour the app itself is.
@@ -410,6 +469,8 @@ pub(crate) fn layout(app: &AppHandle) {
     let who = app.state::<Who>();
     let making = who.shown().is_some();
     let code = who.code_open.load(std::sync::atomic::Ordering::Relaxed);
+    // Saved, the page flies out of the panel and doesn't come back.
+    let flown = who.saving().as_ref().is_some_and(|s| s.preview_hidden);
     let tw = if who.full.load(std::sync::atomic::Ordering::Relaxed) {
         0.0
     } else {
@@ -427,11 +488,27 @@ pub(crate) fn layout(app: &AppHandle) {
             w - px - PANEL_INSET,
             h - BAR_H - PANEL_INSET,
         ));
-        let _ = if making && !code { a.show() } else { a.hide() };
+        let _ = if making && !code && !flown {
+            a.show()
+        } else {
+            a.hide()
+        };
     }
     if let Some(t) = app.get_webview("talk") {
         let _ = t.set_bounds(rect(0.0, 0.0, w, h));
         let _ = if making { t.show() } else { t.hide() };
+        // The conversation takes the window once the page has flown out.
+        let _ = t.eval(format!(
+            "document.body && document.body.classList.toggle('flown', {flown})"
+        ));
+    }
+    // The Save as App card lies over all of it, and goes with the draft.
+    if let Some(c) = app.get_webview(crate::sheet::CARD) {
+        let _ = if making {
+            c.set_bounds(rect(0.0, 0.0, w, h))
+        } else {
+            c.close()
+        };
     }
 }
 
@@ -471,6 +548,14 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
                         .map(|s| s.to_string_lossy().into_owned())
                 });
                 let discarded = info["discarded"] == true;
+                let saving = app
+                    .state::<Who>()
+                    .saving()
+                    .as_ref()
+                    .map(|s| s.folder.clone());
+                if left_to_install_fx(saving.as_deref(), &folder, discarded) {
+                    continue;
+                }
                 std::thread::sleep(Duration::from_millis(if discarded { 1800 } else { 900 }));
                 if app
                     .state::<Who>()
@@ -531,6 +616,12 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
             }
         }
     });
+}
+
+/// A saved draft install_fx is animating is its to take Home, when the
+/// animation ends; anything else the watcher takes Home itself.
+fn left_to_install_fx(saving: Option<&Path>, folder: &Path, discarded: bool) -> bool {
+    !discarded && saving == Some(folder)
 }
 
 // ---- Commands for OpenVaffel's window --------------------------------------------
@@ -644,6 +735,39 @@ mod tests {
         }
         assert!(who.me_by_label("change").is_err());
         assert!(who.me_by_label("main").unwrap().manager);
+    }
+
+    #[test]
+    fn a_save_being_animated_is_left_to_install_fx() {
+        let (d, other) = (Path::new("/apps/.draft-1"), Path::new("/apps/.draft-2"));
+        assert!(left_to_install_fx(Some(d), d, false));
+        // Discarded, someone else's save, or no animation: the watcher's.
+        assert!(!left_to_install_fx(Some(d), d, true));
+        assert!(!left_to_install_fx(Some(other), d, false));
+        assert!(!left_to_install_fx(None, d, false));
+    }
+
+    #[test]
+    fn showing_another_draft_or_home_lets_a_save_go() {
+        let who = Who::new(app(true, false, "/home"), store());
+        let d = Path::new("/d");
+        let show = || {
+            who.set_shown(Some(Draft {
+                app: Arc::new(app(false, true, "/d")),
+                store: Arc::new(store()),
+            }))
+        };
+        show();
+        who.start_saving(d);
+        assert!(who.hide_preview(d) && !who.preview_shown());
+        assert!(!who.hide_preview(Path::new("/e")));
+        show();
+        assert!(!who.is_saving(d) && who.preview_shown());
+        who.start_saving(d);
+        assert!(who.stop_saving(d) && !who.stop_saving(d));
+        who.start_saving(d);
+        who.set_shown(None);
+        assert!(!who.is_saving(d));
     }
 
     #[test]

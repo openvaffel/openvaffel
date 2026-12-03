@@ -1,6 +1,8 @@
-//! The sheets Save as App and Discard open on the build window: macOS's own
-//! dialog, sliding down from the title bar, so choosing happens in the menu
-//! and its sheet and never inside the conversation.
+//! The sheets Save as App and Discard open on the build window, so choosing
+//! happens in the menu and its sheet and never inside the conversation. In
+//! OpenVaffel's own window on a Mac, Save as App is a card of its own laid
+//! over the window (pages/card.html), which leads into the install moment;
+//! everywhere else, and for Discard, it's the system's own dialog.
 
 use crate::talk::read_json;
 use crate::Who;
@@ -23,6 +25,16 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
         .as_str()
         .unwrap_or("")
         .to_string();
+    // OpenVaffel's own window asks to save with its own card, which hands
+    // over to the install moment; Discard and other windows keep the system's.
+    if save && cfg!(target_os = "macos") && app.state::<Who>().home.manager {
+        let icon = std::fs::read(me.folder.join("icon.svg"))
+            .ok()
+            .map(|b| format!("data:image/svg+xml;base64,{}", crate::powers::b64(&b)));
+        if open_card(app, &name, icon) {
+            return;
+        }
+    }
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         let answer = move |name: Option<String>| {
@@ -79,6 +91,63 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
                 });
         }
     });
+}
+
+/// The card's webview label.
+pub(crate) const CARD: &str = "card";
+
+/// Lays the Save as App card (pages/card.html) over the whole window, on top
+/// of the conversation and the preview, and gives it the keyboard. Whether it
+/// opened; one already open stays.
+fn open_card(app: &AppHandle, name: &str, icon: Option<String>) -> bool {
+    if app.get_webview(CARD).is_some() {
+        return true;
+    }
+    let Some(win) = app.get_window("main") else {
+        return false;
+    };
+    let data = serde_json::json!({ "name": name, "icon": icon });
+    let b = tauri::webview::WebviewBuilder::new(CARD, crate::serve::url("/__oa/card.html"))
+        .transparent(true)
+        .initialization_script(format!("window.__card = {data};"))
+        .on_navigation(|u| u.scheme() == "app" || u.host_str() == Some("app.localhost"))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    let Ok(card) = win.add_child(
+        b,
+        tauri::LogicalPosition::new(0.0, 0.0),
+        tauri::LogicalSize::new(1.0, 1.0),
+    ) else {
+        return false;
+    };
+    crate::who::layout(app);
+    let _ = card.set_focus();
+    true
+}
+
+/// The card's answer, after its exit: the name to save under, or nothing
+/// for Cancel. The card goes, and the answer goes to the conversation page
+/// as the system sheet's does.
+#[tauri::command]
+pub fn card_done(
+    name: Option<String>,
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<(), String> {
+    if webview.label() != CARD {
+        return Err("not allowed".into());
+    }
+    let _ = webview.close();
+    let talk = app.get_webview("talk");
+    if let Some(t) = &talk {
+        let _ = t.set_focus();
+    }
+    if let (Some(t), Some(n)) = (talk, name) {
+        let _ = t.eval(format!(
+            "window.__oaChose && window.__oaChose(true, {})",
+            serde_json::Value::from(n)
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

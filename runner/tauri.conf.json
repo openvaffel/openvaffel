@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "identifier": "com.openvaffel.runner",
   "build": { "frontendDist": "dist" },
-  "app": { "windows": [], "security": { "csp": null } },
+  "app": { "windows": [], "security": { "csp": null }, "macOSPrivateApi": true },
   "bundle": { "active": false }
 }
