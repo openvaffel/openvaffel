@@ -1,0 +1,368 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Stage</title>
+<!--
+  The install stage. A transparent, click-through page laid over one monitor while a draft is saved
+  as an app. Rust drives it with window.__stage(step, data) and owns the timeline: each step starts
+  the moment it is called and never calls back. Rects are CSS px from the stage's top-left.
+
+  reset   clears everything at once.
+  spot    dims the screen and keeps the preview bright in a cutout, with its snapshot drawn there.
+  shrink  turns the cutout into a glass ghost that flies into a small tile; the app icon appears in it.
+  wait    lets the tile breathe until the next step.
+  comet   draws a line of light round the new window's rect, then smoke, then a warm flash that
+          holds at its peak (FLASH_PEAK_MS after the call).
+  reveal  opens the dim over the window and lets the flash and the tile fade.
+  end     lifts the dim, then clears.
+  fail    flies the tile back to the preview, lifts the dim, then clears.
+
+  The timings and colours follow research_notes/install-moment-plan.md, measured from the reference.
+  Nothing is blurred: soft edges come from shadows and stacked strokes, never from a blur filter.
+-->
+<style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;pointer-events:none;-webkit-user-select:none;user-select:none}
+*{pointer-events:none}
+[hidden]{display:none!important}
+#dim{position:fixed;left:0;top:0;width:100%;height:100%;opacity:0;overflow:visible}
+#dim path{fill:rgba(0,0,0,.42);fill-rule:evenodd}
+.box{position:fixed;left:0;top:0;will-change:transform,opacity}
+#cover{background:rgba(0,0,0,.42)}
+#ghost{transform-origin:0 0}
+#ghost>*{position:absolute;inset:0;border-radius:inherit}
+#ghost .shot{overflow:hidden}
+#ghost .shot img{display:block;width:100%;height:100%}
+#ghost .patch{background:rgba(0,0,0,.42);opacity:0}
+#ghost .fill{background:#fff;opacity:0}
+#ghost .edge{opacity:0;box-shadow:inset -3px 0 0 rgba(255,247,230,.9),inset 7px 0 9px -5px rgba(246,185,59,.6)}
+#ghost .glass{opacity:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.3),inset -3px 0 0 rgba(255,250,240,.95),inset 12px 0 12px -7px rgba(246,185,59,.75),8px 0 18px -6px rgba(246,185,59,.8)}
+#tile{opacity:0;border-radius:22%;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.34),0 8px 22px rgba(0,0,0,.32),0 1px 3px rgba(0,0,0,.25)}
+#tile.solid{background:#2C2925}
+#tile .glint{position:absolute;right:1px;top:18%;bottom:18%;width:3px;border-radius:2px;opacity:0;background:linear-gradient(rgba(255,255,255,0),rgba(255,255,255,.95),rgba(255,255,255,0));box-shadow:0 0 6px rgba(255,241,207,.8)}
+#tile .icon{position:absolute;display:block;opacity:0}
+#fx{position:fixed;left:0;top:0}
+</style></head><body>
+<svg id="dim" preserveAspectRatio="none"><path/></svg>
+<div id="cover" class="box" hidden></div>
+<div id="ghost" class="box" hidden><div class="patch"></div><div class="shot"><img alt=""></div><div class="fill"></div><div class="edge"></div><div class="glass"></div></div>
+<canvas id="fx" hidden></canvas>
+<div id="tile" class="box" hidden><div class="glint"></div><img class="icon" alt=""></div>
+<script>
+(() => {
+"use strict";
+const FLASH_PEAK_MS = 560;
+window.__stageTimings = { FLASH_PEAK_MS };
+
+const $ = id => document.getElementById(id);
+const dim = $("dim"), hole = dim.firstElementChild, cover = $("cover"), ghost = $("ghost"), tile = $("tile"), fx = $("fx");
+const [patch, shot, fill, edge, glass] = ghost.children, snap = shot.firstElementChild;
+const glint = tile.querySelector(".glint"), icon = tile.querySelector(".icon");
+const ctx = fx.getContext("2d");
+
+// Read the system settings on every step, so a change mid-session applies to the next save.
+const motionOff = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const glassOff = () => matchMedia("(prefers-reduced-transparency: reduce)").matches;
+
+// CSS-style cubic-bezier easing for the canvas, solved by bisection (plenty for 60 fps).
+const bezier = (x1, y1, x2, y2) => {
+  const f = (a, b, t) => ((1 - 3 * b + 3 * a) * t + (3 * b - 6 * a)) * t * t + 3 * a * t;
+  return x => {
+    if (x <= 0) return 0; if (x >= 1) return 1;
+    let lo = 0, hi = 1, t = x;
+    for (let i = 0; i < 20; i++) { t = (lo + hi) / 2; if (f(x1, x2, t) < x) lo = t; else hi = t; }
+    return f(y1, y2, t);
+  };
+};
+const easeIn = bezier(.42, 0, 1, 1), easeOut = bezier(0, 0, .58, 1), easeInOut = bezier(.42, 0, .58, 1);
+const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+// Everything one run starts lives here, so reset can cancel all of it in one place.
+const fresh = () => ({ anims: [], timers: [], frame: 0, preview: null, tileRect: null, settled: 0, breath: null, target: null, tRadius: 0, geo: null, fx: null });
+let S = fresh();
+
+const play = (el, frames, opts) => { const a = el.animate(frames, { fill: "forwards", ...opts }); S.anims.push(a); return a; };
+const later = (ms, fn) => { S.timers.push(setTimeout(fn, ms)); };
+const fadeOut = (el, opts) => { if (!el.hidden) play(el, [{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], opts); };
+const place = (el, r, radius) => {
+  const st = el.style;
+  st.left = r.x + "px"; st.top = r.y + "px"; st.width = r.w + "px"; st.height = r.h + "px";
+  if (radius != null) st.borderRadius = radius + "px";
+  el.hidden = false;
+};
+
+// The dim is one screen-sized path; a second, rounded subpath cut out with evenodd is the hole.
+const rrect = (x, y, w, h, r) => {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  return `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}` +
+    `H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
+};
+const setHole = (r, radius) => {
+  const W = innerWidth, H = innerHeight;
+  dim.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  // The outer shape reaches well past the window, so a stage whose size
+  // hasn't caught up yet still dims everything.
+  hole.setAttribute("d", `M-${W} -${H}H${2 * W}V${2 * H}H-${W}Z` + (r ? rrect(r.x, r.y, r.w, r.h, radius) : ""));
+};
+
+function reset() {
+  S.anims.forEach(a => a.cancel()); S.timers.forEach(clearTimeout); cancelAnimationFrame(S.frame);
+  S = fresh();
+  for (const el of [cover, ghost, tile, fx]) el.hidden = true;
+  setHole(null);
+  snap.removeAttribute("src"); icon.removeAttribute("src");
+  fx.width = fx.height = 0; // lets the canvas give its memory back between saves
+}
+
+function spot({ preview = null, radius = 0, img = null } = {}) {
+  reset();
+  S.preview = preview;
+  setHole(preview, radius);
+  play(dim, [{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: "ease-in-out" });
+  if (!preview) return;
+  // The snapshot sits exactly over the live pane, so it can appear at once: the swap is invisible.
+  place(ghost, preview, radius);
+  shot.hidden = !img; if (img) snap.src = img;
+  if (!motionOff()) play(edge, [{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: "ease-in-out" });
+}
+
+function shrink({ tile: t = null, icon: src = null } = {}) {
+  const p = S.preview;
+  if (motionOff()) {
+    // No flight: the snapshot fades into the dim where it stands, then the hole closes under it.
+    if (!p) return setHole(null);
+    const soft = { duration: 300, easing: "ease-in-out" };
+    play(shot, [{ opacity: 1 }, { opacity: 0 }], soft);
+    play(patch, [{ opacity: 0 }, { opacity: 1 }], soft);
+    later(300, () => { setHole(null); ghost.hidden = true; });
+    return;
+  }
+  // The pane is gone in this same frame, so the dim closes over it and only the ghost remains.
+  setHole(null);
+  if (!t) { if (p) fadeOut(ghost, { duration: 200 }); return; }
+  S.tileRect = t;
+  const sz = t.size ?? Math.min(t.w, t.h), bezel = Math.max(4, Math.round(sz * .125));
+  place(tile, { x: t.x, y: t.y, w: sz, h: sz }, null);
+  tile.classList.toggle("solid", glassOff());
+  Object.assign(icon.style, { left: bezel + "px", top: bezel + "px", width: sz - 2 * bezel + "px", height: sz - 2 * bezel + "px", borderRadius: Math.max(2, sz * .22 - bezel) + "px" });
+  if (src) icon.src = src;
+
+  const now = performance.now();
+  let land = 0; // ms after this call when the tile is on its own
+  if (p) {
+    // Uniform scale, so the ghost keeps the pane's shape; it lands centred inside the square tile.
+    const s = sz / Math.max(p.w, p.h);
+    const tx = t.x + sz / 2 - p.x - p.w * s / 2, ty = t.y + sz / 2 - p.y - p.h * s / 2;
+    play(ghost, [{ transform: "translate(0px,0px) scale(1)" }, { transform: `translate(${tx}px,${ty}px) scale(${s})` }], { duration: 570, easing: "cubic-bezier(0.3,0,0.8,1)" });
+    play(edge, [{ opacity: 1 }, { opacity: 0 }], { duration: 80 });
+    play(glass, [{ opacity: 0 }, { opacity: 1 }], { duration: 80 });
+    play(shot, [{ opacity: 1 }, { opacity: 0 }], { duration: 400, easing: "ease-in" });
+    play(fill, [{ opacity: 0 }, { opacity: 0, offset: .55 }, { opacity: .12 }], { duration: 570 });
+    // The last frames hand over from the shrinking glass to the tile in the same spot.
+    play(ghost, [{ opacity: 1 }, { opacity: 0 }], { duration: 90, delay: 480 });
+    play(tile, [{ opacity: 0 }, { opacity: 1 }], { duration: 90, delay: 480 });
+    land = 570;
+  } else {
+    play(tile, [{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+    land = 200;
+  }
+  // The tile holds, a glint runs down its right edge at about 400 ms, then the icon crossfades in.
+  play(glint, [{ opacity: 0 }, { opacity: 1 }, { opacity: 0 }], { duration: 260, delay: land + 270, easing: "ease-in-out" });
+  play(icon, [{ opacity: 0 }, { opacity: 1 }], { duration: 70, delay: land + 470 });
+  S.settled = now + land + 540;
+}
+
+function wait() {
+  if (motionOff() || tile.hidden || S.breath) return;
+  // Breathing starts only once the icon is in, so it never fights the landing.
+  const delay = Math.max(0, S.settled - performance.now());
+  S.breath = play(tile, [
+    { transform: "scale(1)", easing: "ease-in-out" },
+    { transform: "scale(1.03)", easing: "ease-in-out" },
+    { transform: "scale(1)" },
+  ], { duration: 1600, delay, iterations: Infinity, fill: "none" });
+}
+
+// The rounded outline as a path the comet can travel: clockwise from the top edge's left end.
+function outline(x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  const segs = [], quarter = Math.PI / 2;
+  const line = (x0, y0, x1, y1) => segs.push({ len: Math.hypot(x1 - x0, y1 - y0), at: u => [x0 + (x1 - x0) * u, y0 + (y1 - y0) * u] });
+  const arc = (cx, cy, a0) => segs.push({ len: quarter * r, at: u => [cx + r * Math.cos(a0 + u * quarter), cy + r * Math.sin(a0 + u * quarter)] });
+  line(x + r, y, x + w - r, y); arc(x + w - r, y + r, -quarter);
+  line(x + w, y + r, x + w, y + h - r); arc(x + w - r, y + h - r, 0);
+  line(x + w - r, y + h, x + r, y + h); arc(x + r, y + h - r, quarter);
+  line(x, y + h - r, x, y + r); arc(x + r, y + r, Math.PI);
+  const P = segs.reduce((n, s) => n + s.len, 0);
+  const at = s => {
+    s = Math.min(Math.max(s, 0), P);
+    for (const sg of segs) { if (s <= sg.len) return sg.at(sg.len ? s / sg.len : 0); s -= sg.len; }
+    return [x + r, y];
+  };
+  // The same shape for canvas fills and strokes; starting where `at` starts keeps dashes in step.
+  const trace = () => {
+    ctx.beginPath(); ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y); ctx.arc(x + w - r, y + r, r, -quarter, 0);
+    ctx.lineTo(x + w, y + h - r); ctx.arc(x + w - r, y + h - r, r, 0, quarter);
+    ctx.lineTo(x + r, y + h); ctx.arc(x + r, y + h - r, r, quarter, Math.PI);
+    ctx.lineTo(x, y + r); ctx.arc(x + r, y + r, r, Math.PI, Math.PI + quarter);
+    ctx.closePath();
+  };
+  return { P, at, trace };
+}
+
+// The canvas only covers the target plus room for the glow, so each frame stays cheap.
+const MARGIN = 80;
+function sizeCanvas(t, radius) {
+  const dpr = devicePixelRatio || 1, cw = t.w + 2 * MARGIN, ch = t.h + 2 * MARGIN;
+  Object.assign(fx.style, { left: t.x - MARGIN + "px", top: t.y - MARGIN + "px", width: cw + "px", height: ch + "px" });
+  fx.width = Math.round(cw * dpr); fx.height = Math.round(ch * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineJoin = "round";
+  fx.hidden = false;
+  S.geo = { cw, ch, ...outline(MARGIN, MARGIN, t.w, t.h, radius) };
+}
+
+function comet({ target = null, radius = 0 } = {}) {
+  if (!target) return;
+  if (S.breath) {
+    // Settle the breathing tile back to its size instead of snapping.
+    const now = getComputedStyle(tile).transform;
+    S.breath.cancel(); S.breath = null;
+    if (now && now !== "none") play(tile, [{ transform: now }, { transform: "none" }], { duration: 200, easing: "ease-out" });
+  }
+  S.target = target; S.tRadius = radius;
+  sizeCanvas(target, radius);
+  S.fx = { t0: performance.now(), reduced: motionOff(), veil: !glassOff(), revealAt: 0, frozen: 0 };
+  run();
+}
+
+function run() {
+  cancelAnimationFrame(S.frame);
+  const tick = now => { S.frame = drawFx(now) ? requestAnimationFrame(tick) : 0; };
+  S.frame = requestAnimationFrame(tick);
+}
+
+const TAIL = 300, BAND = 15, STEP = 4;
+const rgba = (c, a) => `rgba(${c},${a})`;
+const CREAM = "255,241,207", GOLD = "246,185,59", DEEP = "233,167,31";
+// Core, halo and bloom of the surging outline: [width, colour, alpha]. The widest reaches ~30 px out.
+const SURGE = [[64, DEEP, .05], [40, DEEP, .08], [20, DEEP, .16], [9, GOLD, .32], [3.5, GOLD, .95], [1.5, CREAM, .9]];
+
+function span(g, s0, s1) {
+  ctx.beginPath();
+  let [px, py] = g.at(s0); ctx.moveTo(px, py);
+  for (let s = s0 + STEP; s < s1; s += STEP) { [px, py] = g.at(s); ctx.lineTo(px, py); }
+  [px, py] = g.at(s1); ctx.lineTo(px, py);
+}
+function stroke(width, color, alpha) { if (alpha > .003) { ctx.lineWidth = width; ctx.strokeStyle = rgba(color, alpha); ctx.stroke(); } }
+
+// Draws one frame and says whether another is needed; a held peak stops the loop until reveal.
+function drawFx(now) {
+  const f = S.fx, g = S.geo;
+  ctx.clearRect(0, 0, g.cw, g.ch);
+  let t = now - f.t0, glow = 1, veil = 1, done = false;
+  if (f.revealAt) {
+    const r = now - f.revealAt;
+    t = f.frozen;
+    glow = 1 - easeOut(clamp(r / 170));
+    veil = 1 - easeOut(clamp(r / 270));
+    if (r >= 270) { fx.hidden = true; return false; }
+  }
+
+  if (f.reduced) {
+    // A soft warm wash on the target, or a quiet warm outline when transparency is reduced.
+    const a = easeInOut(clamp(t / 300)) * veil;
+    g.trace();
+    if (f.veil) { ctx.fillStyle = rgba(GOLD, .3 * a); ctx.fill(); } else stroke(3, GOLD, .8 * a);
+    return f.revealAt ? true : t < 300;
+  }
+
+  const head = g.P * clamp(t / 360);
+  const tailA = (t <= 360 ? 1 : 1 - clamp((t - 360) / 100)) * glow;
+  const smoke = clamp((t - 20) / 140) * (1 - clamp((t - 300) / 160)) * glow;
+  const surge = easeIn(clamp((t - 340) / (FLASH_PEAK_MS - 340)));
+
+  if (smoke > 0) {
+    // Smoke: the interior darkens a little and a faint dark halo rings the outside only.
+    g.trace(); ctx.fillStyle = rgba("0,0,0", .17 * smoke); ctx.fill();
+    ctx.save(); g.trace(); ctx.rect(0, 0, g.cw, g.ch); ctx.clip("evenodd");
+    g.trace(); stroke(56, "0,0,0", .05 * smoke); stroke(28, "0,0,0", .06 * smoke);
+    ctx.restore();
+  }
+  if (surge > 0 && f.veil) {
+    // The warm light filling the window, standing in for a screen blend we cannot do over the desktop.
+    g.trace(); ctx.fillStyle = rgba(GOLD, .42 * Math.pow(surge, 1.2) * veil); ctx.fill();
+  }
+  if (head > 0 && surge < 1) {
+    // The dim line the comet leaves behind it.
+    g.trace(); ctx.setLineDash([head, g.P]); stroke(1.5, GOLD, .3 * (1 - surge) * glow); ctx.setLineDash([]);
+  }
+  if (tailA > 0 && head > 0) {
+    // The tail in bands, brightest and creamiest near the head.
+    for (let a = 0; a < TAIL; a += BAND) {
+      const s1 = head - a, s0 = Math.max(0, s1 - BAND);
+      if (s1 <= 0) break;
+      const k = 1 - (a + BAND / 2) / TAIL, al = k * k * tailA;
+      span(g, s0, s1);
+      stroke(12, GOLD, .12 * al); stroke(5, GOLD, .35 * al); stroke(2, a < 45 ? CREAM : GOLD, .95 * al);
+    }
+    if (t <= 360) {
+      const [hx, hy] = g.at(head), grad = ctx.createRadialGradient(hx, hy, 0, hx, hy, 16);
+      grad.addColorStop(0, rgba(CREAM, tailA)); grad.addColorStop(.25, rgba(CREAM, .85 * tailA));
+      grad.addColorStop(.6, rgba(GOLD, .25 * tailA)); grad.addColorStop(1, rgba(GOLD, 0));
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(hx, hy, 16, 0, 2 * Math.PI); ctx.fill();
+    }
+  }
+  if (surge > 0) { g.trace(); for (const [w, c, a] of SURGE) stroke(w, c, a * surge * glow); }
+
+  if (f.revealAt) return true;
+  return t < FLASH_PEAK_MS;
+}
+
+function reveal() {
+  const t = S.target;
+  if (t) {
+    setHole(t, S.tRadius);
+    // Reduced motion gets a crossfade instead of the cut: a dim patch over the hole fades away.
+    if (motionOff()) { place(cover, t, S.tRadius); play(cover, [{ opacity: 1 }, { opacity: 0 }], { duration: 270, easing: "ease-out" }); }
+  }
+  if (S.fx && !S.fx.revealAt) {
+    const now = performance.now();
+    S.fx.frozen = now - S.fx.t0; S.fx.revealAt = now;
+    run();
+  }
+  fadeOut(tile, { duration: 270 });
+}
+
+function end() {
+  const lift = { duration: 700, easing: "cubic-bezier(0.27,0.06,0.73,1)" };
+  // fadeOut skips hidden elements; the dim is an <svg>, which has no `hidden`, so it always lifts.
+  for (const el of [dim, cover, ghost, tile, fx]) fadeOut(el, lift);
+  later(720, reset);
+}
+
+function fail() {
+  const lift = { duration: 400, easing: "ease-in-out" };
+  fadeOut(dim, lift); fadeOut(cover, lift); fadeOut(fx, lift);
+  const p = S.preview;
+  if (!motionOff() && p && S.tileRect && !tile.hidden) {
+    // The glass leaves the tile and flies back over the preview, fading as it arrives.
+    if (S.breath) { S.breath.cancel(); S.breath = null; }
+    const from = ghost.hidden ? "translate(0px,0px) scale(1)" : getComputedStyle(ghost).transform;
+    ghost.hidden = false;
+    fadeOut(tile, { duration: 120 });
+    play(ghost, [{ transform: from === "none" ? "translate(0px,0px) scale(1)" : from }, { transform: "translate(0px,0px) scale(1)" }], { duration: 450, easing: "cubic-bezier(0.2,0,0,1)" });
+    play(ghost, [{ opacity: 1 }, { opacity: 1, offset: .4 }, { opacity: 0 }], { duration: 450 });
+    play(fill, [{ opacity: .12 }, { opacity: 0 }], { duration: 450 });
+  } else {
+    fadeOut(ghost, lift); fadeOut(tile, lift);
+  }
+  later(470, reset);
+}
+
+const steps = { reset, spot, shrink, wait, comet, reveal, end, fail };
+window.__stage = (step, data) => {
+  const f = steps[step];
+  if (!f) return;
+  try { f(data || {}); } catch (e) { console.error("stage:", step, e); }
+};
+reset();
+})();
+</script></body></html>

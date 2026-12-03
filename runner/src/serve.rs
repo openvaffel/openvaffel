@@ -34,7 +34,7 @@ pub(crate) fn oa_bridge(name: &str) -> String {
   window.oa = Object.freeze({{ appName: {name},
     start: req => call("helper_start", {{ req }}), poll: (job, seen) => call("helper_poll", {{ job, seen }}),
     stop: job => call("helper_stop", {{ job }}), close: () => call("close_sheet"),
-    state: () => call("talk_state"), note: text => call("talk_note", {{ text }}), stopMaking: () => call("talk_stop"),
+    state: have => call("talk_state", {{ have }}), note: text => call("talk_note", {{ text }}), stopMaking: () => call("talk_stop"),
     code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name) => call("talk_choose", {{ save, name }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: save => call("talk_ask", {{ save }}), shared: () => call("shared_pending"),
     drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home") }});
   // On Windows the window keeps its own title bar: no room for traffic lights.
@@ -58,7 +58,7 @@ pub(crate) const CHECK: &str = r#"
     else add(e.message + " (line " + e.lineno + ")");
   }, true);
   addEventListener("unhandledrejection", e => add("Unhandled: " + (e.reason && e.reason.message || e.reason)));
-  addEventListener("securitypolicyviolation", e => add("It tried to reach " + (e.blockedURI || "something") + ", which isn't allowed: an app loads files from its own folder, and uses the internet (https and wss only) after app.permissions.request(['internet']) says yes."));
+  addEventListener("securitypolicyviolation", e => add("It tried to reach " + (e.blockedURI || "something") + ", which isn't allowed: an app loads files from its own folder, and reaches the web with app.fetch(url) (wss for live feeds) after app.permissions.request(['internet']) says yes."));
   for (const k of ["alert", "confirm", "prompt"]) window[k] = () => { R.dialogs.push(k); return k === "confirm" ? false : null; };
   const done = () => {
     const b = document.body;
@@ -134,8 +134,21 @@ pub(crate) fn restore_frame(w: &tauri::Window, folder: &Path) {
     let n = |k: &str| v.get(k).and_then(Value::as_i64);
     if let (Some(x), Some(y), Some(wd), Some(ht)) = (n("x"), n("y"), n("w"), n("h")) {
         if wd > 200 && ht > 150 {
-            let _ = w.set_size(PhysicalSize::new(wd as u32, ht as u32));
-            let _ = w.set_position(PhysicalPosition::new(x as i32, y as i32));
+            // A frame with its screen's scale (the install moment's preset)
+            // is placed in points, so it lands right on any screen; physical
+            // px are read with the scale of the screen the window is on.
+            // Windows takes physical px as they are.
+            let scale = v.get("scale").and_then(Value::as_f64).filter(|s| *s > 0.0);
+            match scale.filter(|_| cfg!(target_os = "macos")) {
+                Some(s) => {
+                    let _ = w.set_size(tauri::LogicalSize::new(wd as f64 / s, ht as f64 / s));
+                    let _ = w.set_position(tauri::LogicalPosition::new(x as f64 / s, y as f64 / s));
+                }
+                None => {
+                    let _ = w.set_size(PhysicalSize::new(wd as u32, ht as u32));
+                    let _ = w.set_position(PhysicalPosition::new(x as i32, y as i32));
+                }
+            }
         }
     }
 }

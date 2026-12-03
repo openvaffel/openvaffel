@@ -1,0 +1,86 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Save as App</title>
+<!--
+  The Save as App card. A transparent page laid over OpenVaffel's whole window (the conversation and
+  the preview under it), so the card can dim both. It opens with the draft's name and icon in
+  window.__card, and answers once through card_done: the name to save under, or nothing for Cancel.
+  It plays its own exit before answering, so the install moment starts on a clear window.
+  Colours and sizes follow the shared-app sheet in manager.html.
+-->
+<style>
+:root{--card:#FFFFFF;--fg:#0B0B0C;--mute:#52525B;--line:#D4D4D8;--line2:#E4E4E7;--field:#F4F4F5;--veil:rgba(0,0,0,.28)}
+@media (prefers-color-scheme:dark){:root{--card:#1C1C1F;--fg:#F4F4F5;--mute:#A1A1AA;--line:#2E2E33;--line2:#26262A;--field:#0B0B0C;--veil:rgba(0,0,0,.45)}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;color:var(--fg);font:13px/1.45 "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased;cursor:default;-webkit-user-select:none;user-select:none}
+.veil{position:fixed;inset:0;background:var(--veil);display:grid;place-items:center;opacity:0}
+.card{width:min(340px,calc(100% - 40px));background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:0 20px 60px rgba(0,0,0,.25),0 2px 6px rgba(0,0,0,.08);padding:30px 22px 20px;display:flex;flex-direction:column;align-items:center;text-align:center;opacity:0}
+.icon{width:88px;height:88px;border-radius:20px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.2),0 10px 26px rgba(0,0,0,.2),inset 0 0 0 .5px rgba(255,255,255,.12);background:var(--line2)}
+.icon img{display:block;width:100%;height:100%;object-fit:cover}
+.icon:empty{background:#F6B93B}
+input{margin:18px 0 0;width:100%;font:600 20px/1.2 "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;letter-spacing:-.02em;text-align:center;color:var(--fg);background:transparent;border:1px solid transparent;border-radius:8px;padding:5px 8px;outline:0;-webkit-user-select:text;user-select:text}
+input:hover{border-color:var(--line)}
+input:focus{border-color:var(--line);background:var(--field)}
+input::placeholder{color:var(--mute)}
+p{margin:8px 0 0;max-width:270px;color:var(--mute);font-size:12.5px;line-height:1.45}
+.row{display:flex;gap:10px;width:100%;margin-top:22px}
+button{flex:1;height:36px;border-radius:11px;font:600 13.5px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:default;outline:0}
+.no{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.no:hover{background:var(--line2)}
+.yes{background:#F6B93B;color:#2A1D0A;border:0;box-shadow:0 1px 2px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.35)}
+.yes:hover{background:#F8C459}
+.yes:active{background:#E9A71F}
+button:focus-visible{box-shadow:0 0 0 3px rgba(246,185,59,.45)}
+</style></head><body>
+<div class="veil" id="veil"><div class="card" id="card" role="dialog" aria-modal="true" aria-labelledby="name">
+  <div class="icon" id="icon"></div>
+  <input id="name" placeholder="Name" maxlength="60" spellcheck="false" autocomplete="off" aria-label="App name">
+  <p>It goes in your Applications folder with its own icon and window. It can't reach your files or run programs unless you allow it.</p>
+  <div class="row"><button class="no" id="no">Cancel</button><button class="yes" id="yes">Save as App</button></div>
+</div></div>
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const data = window.__card || {};
+const call = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const veil = $("veil"), card = $("card"), name = $("name");
+
+name.value = data.name || "";
+if (data.icon) { const img = new Image(); img.alt = ""; img.src = data.icon; $("icon").append(img); }
+
+const IN = { duration: still ? 160 : 220, easing: "cubic-bezier(0.2,0.8,0.2,1)", fill: "forwards" };
+veil.animate([{ opacity: 0 }, { opacity: 1 }], { ...IN, duration: 180 });
+card.animate(still
+  ? [{ opacity: 0 }, { opacity: 1 }]
+  : [{ opacity: 0, transform: "translateY(8px) scale(.96)" }, { opacity: 1, transform: "none" }], IN);
+// One answer, after the card has gone.
+let done = false;
+name.focus(); name.select();
+// The window hands focus over a moment after the page loads: take it again.
+addEventListener("focus", () => { if (document.activeElement !== name && !done) { name.focus(); name.select(); } }, { once: true });
+
+const answer = save => {
+  if (done) return; done = true;
+  const value = name.value.trim();
+  const OUT = { duration: still ? 120 : 160, easing: "cubic-bezier(0.4,0,1,1)", fill: "forwards" };
+  card.animate(still || !save
+    ? [{ opacity: 1 }, { opacity: 0 }]
+    : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.97)" }], OUT);
+  const gone = veil.animate([{ opacity: 1 }, { opacity: 0 }], OUT).finished.catch(() => {});
+  // However the exit goes, the answer is sent: an invisible card must never
+  // stay over the window. If it can't be, the card comes back.
+  Promise.race([gone, new Promise(r => setTimeout(r, 400))])
+    .then(() => call("card_done", { name: save ? value : null }))
+    .catch(() => { done = false; veil.animate([{ opacity: 0 }, { opacity: 1 }], IN); card.animate([{ opacity: 0 }, { opacity: 1 }], IN); name.focus(); });
+};
+$("yes").onclick = () => answer(true);
+$("no").onclick = () => answer(false);
+document.addEventListener("keydown", e => {
+  // Enter or Escape that ends typing in an input method (Japanese, Chinese)
+  // belongs to the input method, not the card.
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Escape" || (e.metaKey && e.key === ".")) { e.preventDefault(); answer(false); }
+  else if (e.key === "Enter") { e.preventDefault(); answer(document.activeElement !== $("no")); }
+});
+})();
+</script></body></html>
