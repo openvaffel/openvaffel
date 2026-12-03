@@ -2,7 +2,7 @@
   const ce = console.error; console.error = (...a) => { send("console.error", a); ce(...a); };
   addEventListener("error", e => send("uncaught", [e.message, (e.filename || "").split("/").pop() + ":" + e.lineno]));
   addEventListener("unhandledrejection", e => send("rejection", [e.reason]));
-  addEventListener("securitypolicyviolation", e => send("blocked", [(e.blockedURI || "something") + " isn't allowed: an app loads files from its own folder, and uses the internet (https and wss) only after app.permissions.request(['internet']) says yes. Ask for it when the app starts, then fetch."]));
+  addEventListener("securitypolicyviolation", e => send("blocked", [(e.blockedURI || "something") + " isn't allowed: an app loads files from its own folder. For the web, ask app.permissions.request(['internet']) when the app starts, then use app.fetch(url) (not fetch or XHR; wss for live feeds)."]));
   window.alert = m => send("alert() called", [m]); window.confirm = m => { send("confirm() called", [m]); return true; }; window.prompt = m => { send("prompt() called", [m]); return null; };
   if (!window.app) { const mem = __OA_SEED__;
     // Desktop powers, simulated: a sample folder in memory, a person who says yes
@@ -32,6 +32,31 @@
     window.app = {
       store: { get: async k => (k in mem ? structuredClone(mem[k]) : null), set: async (k, v) => { mem[k] = structuredClone(v); return true; } },
       notify: async t => { need("notifications"); D.notes.push(String(t)); return true; },
+      // Real requests when the check is online, made by the snapshot process as the app's would be;
+      // every failure and every answer that isn't a success is reported, so the builder sees why.
+      fetch: async (input, init) => {
+        const rq = new Request(input, init);
+        const fail = m => { send("app.fetch", [rq.url + ": " + m]); return new TypeError(m); };
+        if (rq.signal.aborted) throw rq.signal.reason;
+        if (!D.grants.internet) throw fail("not-allowed: this app may not use the internet yet; call app.permissions.request(['internet']) first");
+        const enc = u => { let s = ""; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
+        const dec = b => { if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(b); const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+        const body = rq.method === "GET" || rq.method === "HEAD" ? null : enc(new Uint8Array(await rq.arrayBuffer()));
+        D.log.push("fetch " + rq.method + " " + rq.url);
+        const aborted = new Promise((_, no) => rq.signal.addEventListener("abort", () => no(rq.signal.reason), { once: true }));
+        let r;
+        try { r = await Promise.race([__oaFetch("/__snap/fetch", { method: "POST", body: JSON.stringify({ method: rq.method, url: rq.url, headers: [...rq.headers], body }) }).then(x => x.json()), aborted]); }
+        catch (e) { if (rq.signal.aborted) throw rq.signal.reason; throw fail(String(e && e.message || e)); }
+        if (r.error) throw fail(r.error);
+        const bytes = dec(r.body);
+        if (r.status >= 400) send("app.fetch", [rq.url + " answered " + r.status + ": " + new TextDecoder().decode(bytes.subarray(0, 400)).slice(0, 200)]);
+        // A request with its own headers (a key) isn't followed: the app gets the redirect.
+        else if (r.status >= 300) send("app.fetch", [rq.url + " redirected (" + r.status + ") to " + (r.headers.find(h => h[0].toLowerCase() === "location") || [, "?"])[1] + "; requests with their own headers aren't followed, use the final address"]);
+        const empty = rq.method === "HEAD" || [204, 205, 304].includes(r.status);
+        const res = new Response(empty ? null : bytes, { status: r.status >= 200 && r.status <= 599 ? r.status : 502, headers: r.headers });
+        Object.defineProperty(res, "url", { value: r.url });
+        return res;
+      },
       permissions: { has: async n => !!D.grants[n], request: async (names) => { const o = {}; for (const n of [].concat(names)) { const ok = n === "internet" ? !D.deny && !!D.grants.internet : !D.deny && ["notifications", "menu-bar", "overlay", "folder", "shortcuts", "full"].includes(n); if (ok) D.grants[n] = true; o[n] = ok; } if (o.folder) o.folderName = "Downloads"; return o; } },
       files: {
         folder: fop("folder", () => ({ name: "Downloads" })),

@@ -389,5 +389,25 @@ pub const BRIDGE_JS: &str = r#"
     shortcuts: Object.freeze({ set: list => call("shortcuts_set", { list: [].concat(list || []) }), clear: () => call("shortcuts_clear") }),
     window: Object.freeze({ show: () => call("window_op", { op: "show" }), hide: () => call("window_op", { op: "hide" }), setAlwaysOnTop: on => call("window_op", { op: "alwaysOnTop", on: !!on }) }),
     on: (ev, f) => { (handlers[ev] = handlers[ev] || []).push(f); },
+    // fetch's shape, made by OpenVaffel (powers/net.rs): any public https
+    // source answers, and a failure says why. It rejects with a TypeError, as
+    // fetch does, or with the signal's reason when aborted. Quietly: a service
+    // that's down while a version is checked isn't the version's fault (the
+    // builder's own check reports it, desk.js).
+    fetch: async (input, init) => {
+      const rq = new Request(input, init);
+      if (rq.signal.aborted) throw rq.signal.reason;
+      const enc = u => { let s = ""; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
+      const dec = b => { if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(b); const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+      const body = rq.method === "GET" || rq.method === "HEAD" ? null : enc(new Uint8Array(await rq.arrayBuffer()));
+      const aborted = new Promise((_, no) => rq.signal.addEventListener("abort", () => no(rq.signal.reason), { once: true }));
+      let r;
+      try { r = await Promise.race([call("net_fetch", { req: { method: rq.method, url: rq.url, headers: [...rq.headers], body } }), aborted]); }
+      catch (e) { if (rq.signal.aborted) throw rq.signal.reason; throw new TypeError(e.message); }
+      const empty = rq.method === "HEAD" || [204, 205, 304].includes(r.status);
+      const res = new Response(empty ? null : dec(r.body), { status: r.status >= 200 && r.status <= 599 ? r.status : 502, headers: r.headers });
+      Object.defineProperty(res, "url", { value: r.url });
+      return res;
+    },
   };
 "#;

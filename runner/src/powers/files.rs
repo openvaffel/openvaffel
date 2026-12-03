@@ -84,6 +84,39 @@ pub(crate) fn mime_of(p: &Path) -> &'static str {
     }
 }
 
+/// The reverse of `b64`: None if it isn't base64.
+pub(crate) fn unb64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let s = s.trim_end_matches('=').as_bytes();
+    if s.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for c in s.chunks(4) {
+        let mut n = 0u32;
+        for (i, &b) in c.iter().enumerate() {
+            n |= val(b)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if c.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if c.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
 pub(crate) fn b64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -208,5 +241,19 @@ pub fn file_op(root: &Path, op: &str, a: &Value) -> Result<Value, String> {
             Ok(json!(true))
         }
         _ => Err(format!("unknown file call “{op}”")),
+    }
+}
+
+#[cfg(test)]
+mod b64_tests {
+    #[test]
+    fn base64_round_trips() {
+        for len in 0..40usize {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            assert_eq!(super::unb64(&super::b64(&bytes)).unwrap(), bytes);
+        }
+        assert_eq!(super::unb64("aGk=").unwrap(), b"hi");
+        assert!(super::unb64("a*b=").is_none());
+        assert!(super::unb64("abcde").is_none());
     }
 }
