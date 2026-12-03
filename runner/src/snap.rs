@@ -88,7 +88,7 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     // test pointer is set up once the page's elements exist.
     let init = format!(
         "(() => {{ const __post = (p, b) => {{ try {{ fetch(p, {{ method: 'POST', body: b, keepalive: true }}).catch(() => {{}}); }} catch (e) {{}} }};\n\
-         window.__oaLog = m => __post('/__snap/log', String(m)); window.__oaPost = __post; }})();\n{desk}\n\
+         window.__oaLog = m => __post('/__snap/log', String(m)); window.__oaPost = __post; const __f = window.fetch.bind(window); window.__oaFetch = (p, o) => __f(p, o); }})();\n{desk}\n\
          (() => {{ const go = () => {{ {UI} }}; if (document.readyState === 'loading') addEventListener('DOMContentLoaded', go); else go(); }})();"
     );
 
@@ -98,9 +98,39 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     context.config_mut().identifier = "com.openvaffel.snap".into();
     #[allow(unused_mut)]
     let mut app = tauri::Builder::default()
-        .register_uri_scheme_protocol("app", move |_ctx, req| {
+        .register_asynchronous_uri_scheme_protocol("app", move |_ctx, req, responder| {
             let rel = req.uri().path().trim_start_matches('/').to_string();
-            match rel.as_str() {
+            // The app's requests (desk.js `app.fetch`): made off this thread,
+            // only when the check is online, as the real app's would be.
+            if rel == "__snap/fetch" {
+                let csp = csp.clone();
+                let body = req.body().clone();
+                std::thread::spawn(move || {
+                    let out = if !network {
+                        json!({ "error": "this app may not use the internet" })
+                    } else {
+                        match serde_json::from_slice::<crate::powers::net::FetchReq>(&body) {
+                            Ok(r) => match crate::powers::net::Turn::take().and_then(|turn| {
+                                let r = openvaffel_platform::web::Request::try_from(r)?;
+                                let res = openvaffel_platform::web::fetch(&r);
+                                drop(turn);
+                                res
+                            }) {
+                                Ok(res) => crate::powers::net::fetched_json(&res),
+                                Err(e) => json!({ "error": e }),
+                            },
+                            Err(e) => json!({ "error": e.to_string() }),
+                        }
+                    };
+                    responder.respond(respond(
+                        out.to_string().into_bytes(),
+                        "application/json",
+                        &csp,
+                    ));
+                });
+                return;
+            }
+            let reply = match rel.as_str() {
                 "__snap/log" => {
                     let mut s = seen_p
                         .lock()
@@ -121,7 +151,8 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
                 }
                 r if r.starts_with("__") => not_found(),
                 r => serve_dir(&dir_p, r, &csp),
-            }
+            };
+            responder.respond(reply);
         })
         .build(context)
         .expect("snap failed to start");
@@ -227,7 +258,7 @@ fn drive(
         "desktop": desktop,
     });
     let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
-    screenshot(&win, tx);
+    snapshot(win.as_ref(), tx);
     if let Ok(Some(png)) = rx.recv_timeout(Duration::from_secs(10)) {
         let _ = std::fs::write(&out, png);
     }
@@ -239,9 +270,12 @@ fn drive(
     std::process::exit(0);
 }
 
+/// A PNG of what a web view shows, sent to `tx` when the web view has drawn
+/// it (on the main thread), or `None` if it can't. Works for a window's own
+/// web view and for one inside a window alike.
 #[cfg(target_os = "macos")]
-fn screenshot(win: &tauri::WebviewWindow, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
-    let _ = win.with_webview(move |p| unsafe {
+pub(crate) fn snapshot(view: &tauri::Webview, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
+    let _ = view.with_webview(move |p| unsafe {
         use block2::RcBlock;
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send};
@@ -277,8 +311,8 @@ fn screenshot(win: &tauri::WebviewWindow, tx: std::sync::mpsc::Sender<Option<Vec
 }
 
 #[cfg(windows)]
-fn screenshot(win: &tauri::WebviewWindow, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
-    let _ = win.with_webview(move |p| {
+pub(crate) fn snapshot(view: &tauri::Webview, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
+    let _ = view.with_webview(move |p| {
         // SAFETY: the controller belongs to this live web view, on its thread.
         let core = unsafe { p.controller().CoreWebView2() };
         match core {
@@ -296,6 +330,6 @@ fn screenshot(win: &tauri::WebviewWindow, tx: std::sync::mpsc::Sender<Option<Vec
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn screenshot(_win: &tauri::WebviewWindow, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
+pub(crate) fn snapshot(_view: &tauri::Webview, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
     let _ = tx.send(None);
 }

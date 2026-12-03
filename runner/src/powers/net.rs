@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
+use openvaffel_platform::web;
+
 use super::{version_key, Grant};
 use crate::App;
 
@@ -374,4 +376,142 @@ mod tests {
         assert!(online(&me(&f, false, true)));
         assert!(!online(&me(&f, false, false)));
     }
+}
+
+// ---- app.fetch --------------------------------------------------------------
+
+/// A request from the page, as the bridge sends it.
+#[derive(serde::Deserialize)]
+pub struct FetchReq {
+    method: String,
+    url: String,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+    /// The body, base64 (JSON has no bytes).
+    #[serde(default)]
+    body: Option<String>,
+}
+
+impl TryFrom<FetchReq> for web::Request {
+    type Error = String;
+    fn try_from(r: FetchReq) -> Result<Self, String> {
+        let body = match r.body.as_deref() {
+            None | Some("") => vec![],
+            Some(b) => super::unb64(b).ok_or("the request's body isn't base64")?,
+        };
+        Ok(web::Request {
+            method: r.method,
+            url: r.url,
+            headers: r.headers,
+            body,
+        })
+    }
+}
+
+/// The answer as the page's bridge reads it (the body in base64). The check's
+/// stand-in (snap.rs) answers in the same shape.
+pub(crate) fn fetched_json(r: &web::Response) -> Value {
+    json!({ "status": r.status, "url": r.url, "headers": r.headers, "body": super::b64(&r.body) })
+}
+
+/// Requests one app may have going at once; more wait their turn, up to
+/// `WAITING` of them, so a loop can't tie up every thread.
+const AT_ONCE: usize = 8;
+const WAITING: usize = AT_ONCE * 4;
+/// (going, waiting)
+static GOING: (std::sync::Mutex<(usize, usize)>, std::sync::Condvar) =
+    (std::sync::Mutex::new((0, 0)), std::sync::Condvar::new());
+
+/// A turn to make a request: taken before, given back however it ends.
+pub(crate) struct Turn;
+
+impl Turn {
+    pub(crate) fn take() -> Result<Turn, String> {
+        let (n, cv) = &GOING;
+        let mut g = n.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g.0 >= AT_ONCE {
+            if g.1 >= WAITING {
+                return Err("too many requests at once".into());
+            }
+            g.1 += 1;
+            while g.0 >= AT_ONCE {
+                g = cv
+                    .wait(g)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            g.1 -= 1;
+        }
+        g.0 += 1;
+        Ok(Turn)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (n, cv) = &GOING;
+        let mut g = n.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.0 = g.0.saturating_sub(1);
+        cv.notify_one();
+    }
+}
+
+/// Whether a call may make a request: from an app's own page, while it may
+/// use the internet.
+fn fetch_gate(own_page: bool, online: bool) -> Result<(), String> {
+    if !own_page {
+        return Err("not allowed".into());
+    }
+    if !online {
+        return Err("not-allowed: this app may not use the internet yet; call app.permissions.request(['internet']) first".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_apps_own_page_while_online_may_fetch() {
+        assert!(fetch_gate(true, true).is_ok());
+        assert_eq!(fetch_gate(false, true).unwrap_err(), "not allowed");
+        assert_eq!(fetch_gate(false, false).unwrap_err(), "not allowed");
+        assert!(fetch_gate(true, false)
+            .unwrap_err()
+            .starts_with("not-allowed:"));
+    }
+
+    #[test]
+    fn a_changed_version_is_offline_until_asked_again() {
+        // The gate reads `online` on every call; the grant belongs to a version.
+        let dir = std::env::temp_dir().join(format!("oa-net-gate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(net_state(&dir), Grant::No);
+        set_net(&dir, true).unwrap();
+        assert_eq!(net_state(&dir), Grant::Yes);
+        std::fs::write(dir.join("version.json"), r#"{"t":2}"#).unwrap();
+        assert_eq!(net_state(&dir), Grant::Stale);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Makes a request from the web for the page (`app.fetch`), through
+/// `openvaffel_platform::web`: only an app's own page, and only while it may
+/// use the internet, asked again on every call, so a changed version that
+/// hasn't been allowed yet gets nothing.
+#[tauri::command]
+pub async fn net_fetch(
+    req: FetchReq,
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<Value, String> {
+    let me = app.state::<crate::Who>().me(&webview)?;
+    fetch_gate(super::ask::only_app(&webview, &me).is_ok(), online(&me))?;
+    let req = web::Request::try_from(req)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _turn = Turn::take()?;
+        web::fetch(&req).map(|r| fetched_json(&r))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

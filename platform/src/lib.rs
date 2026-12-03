@@ -30,6 +30,7 @@ pub mod handover;
 pub mod ipc;
 pub mod names;
 pub mod proc;
+pub mod web;
 
 /// What makes a Runner copy a particular app. Written into the copy at
 /// install (Info.plist on a Mac, openvaffel-app.json on Windows) and read by the
