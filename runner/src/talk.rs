@@ -23,9 +23,21 @@ pub(crate) fn read_json(p: &Path) -> Value {
 
 /// Everything the column shows, read from the app's own folder.
 #[tauri::command]
-pub fn talk_state(webview: tauri::Webview, who: State<Who>) -> Result<Value, String> {
+pub fn talk_state(
+    have: Option<u64>,
+    webview: tauri::Webview,
+    who: State<Who>,
+) -> Result<Value, String> {
     only_talk(&webview)?;
     let me = who.me(&webview)?;
+    // The earlier rounds go only when they've changed since the page last
+    // had them (`have`, the file's size then): they only ever grow.
+    let rounds_size = if me.making {
+        std::fs::metadata(me.folder.join(ROUNDS)).map_or(0, |m| m.len())
+    } else {
+        0
+    };
+    let rounds_new = have != Some(rounds_size);
     let moved = me.folder.with_extension("moved");
     let story: Vec<Value> = std::fs::read_to_string(me.folder.join("story.jsonl"))
         .unwrap_or_default()
@@ -54,7 +66,11 @@ pub fn talk_state(webview: tauri::Webview, who: State<Who>) -> Result<Value, Str
                // stop shows it above "Continue".
                "first": if me.making { std::fs::read_to_string(me.folder.join("prompt.txt")).ok().map(|t| t.trim().to_string()) } else { None },
                // How that first round ended: "done" or "stopped".
-               "first_ended": if me.making { std::fs::read_to_string(me.folder.join("first_ended.txt")).ok() } else { None } }),
+               "first_ended": if me.making { std::fs::read_to_string(me.folder.join("first_ended.txt")).ok() } else { None },
+               // The rounds before this one, shown whole above it; null when
+               // the page has them already.
+               "rounds": if !rounds_new { Value::Null } else if me.making { Value::from(rounds(&me.folder)) } else { json!([]) },
+               "rounds_size": rounds_size }),
     )
 }
 
@@ -76,13 +92,15 @@ pub fn talk_note(text: String, webview: tauri::Webview, who: State<Who>) -> Resu
 }
 
 /// Save as App (with the name the person gave it) or Discard, for a
-/// finished draft in the making window.
+/// finished draft in the making window. Async, so the install moment's
+/// picture of the preview is taken off the main thread, which delivers it.
 #[tauri::command]
-pub fn talk_choose(
+pub async fn talk_choose(
     save: bool,
     name: String,
     webview: tauri::Webview,
-    who: State<Who>,
+    app: AppHandle,
+    who: State<'_, Who>,
 ) -> Result<(), String> {
     only_talk(&webview)?;
     let me = who.me(&webview)?;
@@ -105,6 +123,7 @@ pub fn talk_choose(
         }
         return std::fs::write(me.folder.with_extension("discard"), "").map_err(|e| e.to_string());
     }
+    let name: String = name.trim().chars().take(60).collect();
     if build_ended(&me.folder) {
         return Err("it didn't finish: continue it first".into());
     }
@@ -112,6 +131,59 @@ pub fn talk_choose(
     if me.folder.join("continue.json").exists() {
         return Err("a change is starting: save it once it's done".into());
     }
+    // OpenVaffel's own window shows the app leaving it (install_fx), set up
+    // before `.keep` lets the build move the draft's files away.
+    if who.home.manager {
+        let (a, f) = (app.clone(), me.folder.clone());
+        let _ = tauri::async_runtime::spawn_blocking(move || install_fx::begin(&a, &f)).await;
+    }
+    let kept = keep(&me, name);
+    if kept.is_err() {
+        install_fx::abort(&app, &me.folder);
+    }
+    kept
+}
+
+/// Where a draft keeps the rounds before the current one: each round's
+/// making.json as it ended, one per line, oldest first.
+const ROUNDS: &str = "rounds.jsonl";
+
+/// Adds the round that just ended to the draft's rounds, once (a second
+/// Continue on the same round adds nothing).
+fn keep_round(folder: &Path, making: &Value) {
+    let Some(started) = making.get("started").filter(|v| !v.is_null()) else {
+        return;
+    };
+    let file = folder.join(ROUNDS);
+    let last = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str::<Value>(l).ok());
+    if last.as_ref().and_then(|l| l.get("started")) == Some(started) {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    {
+        let _ = writeln!(f, "{making}");
+    }
+}
+
+/// The rounds before the current one, oldest first.
+fn rounds(folder: &Path) -> Vec<Value> {
+    std::fs::read_to_string(folder.join(ROUNDS))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Hands a finished draft to its build to install, under `name`.
+fn keep(me: &App, name: String) -> Result<(), String> {
     std::fs::write(me.folder.with_extension("keep"), name).map_err(|e| e.to_string())?;
     // Finished, but the process that waited for this choice is gone (a
     // restart, a crash): start one that picks the choice up and installs.
@@ -235,8 +307,11 @@ pub fn talk_continue(text: String, webview: tauri::Webview, who: State<Who>) -> 
     } else {
         note.clone()
     };
-    // How the first round ended, for the line under the first request; said
-    // once, so later rounds don't change it.
+    // The round that just ended stays in the conversation, whole, above the
+    // next one.
+    keep_round(&me.folder, &making);
+    // How the first round ended, for the line under the first request in a
+    // window from before rounds were kept; said once.
     let first_ended = me.folder.join("first_ended.txt");
     if !first_ended.exists() {
         let ended = if how == Carry::Change {
@@ -396,6 +471,31 @@ pub fn talk_ask(save: bool, webview: tauri::Webview, app: tauri::AppHandle) -> R
     only_talk(&webview)?;
     crate::sheet::ask(&app, save);
     Ok(())
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+
+    #[test]
+    fn each_ended_round_is_kept_once_in_order() {
+        let dir = std::env::temp_dir().join(format!("oa-rounds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(rounds(&dir).is_empty());
+        let one = json!({ "started": 1, "request": "make a clock", "phase": "done" });
+        keep_round(&dir, &one);
+        // Continue pressed twice on the same round.
+        keep_round(&dir, &one);
+        keep_round(
+            &dir,
+            &json!({ "started": 2, "request": "bigger hands", "phase": "stopped" }),
+        );
+        // A making.json with no round in it adds nothing.
+        keep_round(&dir, &json!({}));
+        let got: Vec<_> = rounds(&dir).iter().map(|r| r["request"].clone()).collect();
+        assert_eq!(got, [json!("make a clock"), json!("bigger hands")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

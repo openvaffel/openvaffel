@@ -40,8 +40,12 @@ body:not(.inhome) .hint:empty{display:none}
 .back:hover{background:var(--you);color:var(--fg)}
 .head .grow{flex:1}
 .x{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--faint)}.x:hover{background:var(--you);color:var(--fg)}
-.thread{flex:1;overflow-y:auto;padding:4px 16px 12px;display:flex;flex-direction:column;gap:16px;font-size:15px;line-height:22px}
-.thread::-webkit-scrollbar{width:0}
+.thread{flex:1;overflow-y:scroll;padding:4px 5px 12px 16px;display:flex;flex-direction:column;gap:16px;font-size:15px;line-height:22px}
+/* A slim scrollbar you can grab: faint until the pointer is on it. */
+.thread::-webkit-scrollbar,.fold .all::-webkit-scrollbar{width:11px}
+.thread::-webkit-scrollbar-track,.fold .all::-webkit-scrollbar-track{background:transparent}
+.thread::-webkit-scrollbar-thumb,.fold .all::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:8px;background:color-mix(in srgb,var(--fg) 14%,transparent) padding-box;min-height:32px}
+.thread::-webkit-scrollbar-thumb:hover,.fold .all::-webkit-scrollbar-thumb:hover,.thread::-webkit-scrollbar-thumb:active,.fold .all::-webkit-scrollbar-thumb:active{background-color:color-mix(in srgb,var(--fg) 34%,transparent)}
 .spacer{flex:1}
 .you{align-self:flex-end;max-width:88%;background:var(--you);padding:9px 12px;border-radius:14px 14px 4px 14px;-webkit-user-select:text;user-select:text;white-space:pre-wrap}
 .you .when{display:block;color:var(--faint);font-size:11px;margin-top:3px}
@@ -119,6 +123,14 @@ textarea::placeholder{color:var(--faint)}
 .tb{width:30px;height:30px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--mute);display:grid;place-items:center;cursor:default}
 .tb:hover:not(:disabled):not(.off),.tb.on{background:var(--you);color:var(--fg)}
 .tb:disabled,.tb.off{opacity:.35}
+/* Saved: the page has flown out of the panel. The panel goes and the
+   conversation takes the window, centred, so nothing is left empty. */
+body.inhome .col{transition:width .45s cubic-bezier(.2,.8,.2,1)}
+body.flown{--tw:100%}
+body.flown .right{overflow:hidden}
+body.flown .stage{opacity:0;transition:opacity .3s}
+body.flown .thread,body.flown .hint{width:100%;max-width:640px;margin-left:auto;margin-right:auto}
+body.flown .box{width:calc(100% - 28px);max-width:612px;margin-left:auto;margin-right:auto}
 body.full{--tw:0px}body.full .col{display:none}body.full .rhead{padding-left:92px}
 .btn{width:26px;height:26px;border-radius:50%;border:0;padding:0;display:grid;place-items:center;cursor:default;font:700 14px/1 "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
 .send{background:var(--accent);color:var(--on-accent)}.send:disabled{background:var(--line)}
@@ -201,8 +213,15 @@ let chosenName = null;
 // The words are gathered here as they stream; how long it thought is the
 // builder's own count (`think_ms`), so it survives reopening the window.
 const thought = { key: null, text: "", last: "", open: false };
+// The earlier rounds as last sent, and the size of their file then.
+const R = { size: null, list: [] };
+// The words of rounds that ended, kept while this window is open.
+const pastThought = {};
 function track(m, words) {
-  if (thought.key !== m.started) Object.assign(thought, { key: m.started, text: "", last: "" });
+  if (thought.key !== m.started) {
+    if (thought.key != null) pastThought[thought.key] = [thought.text, thought.last].filter(Boolean).join("\n\n");
+    Object.assign(thought, { key: m.started, text: "", last: "" });
+  }
   if (words === thought.last) return;
   // A new step's words replace the last step's: keep the finished ones.
   if (thought.last && !words.startsWith(thought.last.slice(0, 40))) thought.text += (thought.text ? "\n\n" : "") + thought.last;
@@ -211,12 +230,35 @@ function track(m, words) {
 const thoughtFor = m => (m.think_ms || 0) >= 1000;
 const dur = ms => ms < 60000 ? Math.round(ms / 1000) + "s" : Math.floor(ms / 60000) + "m " + Math.round(ms % 60000 / 1000) + "s";
 // With nothing gathered (a window opened after the thinking), only the time.
+// An ended round's thoughts open and close on their own.
+const pastFoldHtml = r => {
+  const all = pastThought[r.started] || "", key = "fold:" + r.started, label = "Thought for " + dur(r.think_ms);
+  return all ? `<details class="fold" data-k="${esc(key)}"${opened.has(key) ? " open" : ""}><summary>${label}</summary><div class="all">${esc(all)}</div></details>` : `<p class="fold plain">${label}</p>`;
+};
+// A round that ended before the current one, whole: the request, the plan,
+// what it thought, how it ended.
+function pastHtml(r) {
+  let h = `<div class="you">${esc(r.request || "")}<span class="when">${when(r.started)}</span></div><div class="oa">${who("")}`;
+  if (r.plan) h += `<div class="plan">${partsHtml(r)}</div>`;
+  for (const n of r.notes || []) h += `<div class="steer">${esc(n.text)}</div>`;
+  if (thoughtFor(r)) h += pastFoldHtml(r);
+  if (r.phase === "done") h += r.unfinished ? `<p class="summary">${esc(r.unfinished)}</p>` : sumHtml("sum:" + r.started, r.summary);
+  else if (r.phase === "failed") h += `<p class="bad">${esc(String(r.error || "It stopped.").replace(/^\[limit\] /, ""))}</p>`;
+  else h += `<p class="meta">Stopped.</p>`;
+  if (r.minutes != null) h += `<div class="meta">${r.model ? esc(modelName(r.model)) + " · " : ""}${esc(r.minutes)} min · ${esc(r.step)} steps${r.usd != null ? " · $" + Number(r.usd).toFixed(2) : ""}</div>`;
+  return h + `</div>`;
+}
 const foldHtml = m => {
   const all = thought.key === m.started ? [thought.text, thought.last].filter(Boolean).join("\n\n") : "";
   const label = "Thought for " + dur(m.think_ms);
   return all ? `<details class="fold"${thought.open ? " open" : ""}><summary>${label}</summary><div class="all">${esc(all)}</div></details>` : `<p class="fold plain">${label}</p>`;
 };
-document.addEventListener("toggle", e => { if (e.target.classList && e.target.classList.contains("fold")) thought.open = e.target.open; }, true);
+document.addEventListener("toggle", e => {
+  const f = e.target;
+  if (!f.classList || !f.classList.contains("fold")) return;
+  if (f.dataset.k) { if (f.open) opened.add(f.dataset.k); else opened.delete(f.dataset.k); }
+  else thought.open = f.open;
+}, true);
 // A draft whose build ended early: carry on, or throw it away.
 const carryOnHtml = m => {
   if (S.mode !== "making") return "";
@@ -226,7 +268,14 @@ const carryOnHtml = m => {
 function makingHtml(m) {
   let h = "";
   // Carried on after a stop: the first request stays where it was asked.
-  if (S.first && m.request !== S.first) h += `<div class="you">${esc(S.first)}</div><p class="meta">${S.first_ended === "done" ? "The first version was ready." : "It stopped before it was finished."}</p>`;
+  // Every round before this one, whole. (A change that didn't finish puts
+  // the round before it back as the current one: shown once.)
+  const rounds = S.rounds || [], past = rounds.filter(r => r.started !== m.started);
+  // A draft carried on before rounds were kept has lost its first round:
+  // its request, and how it ended, still come first.
+  const lost = S.first && String(m.request || "").trim() !== S.first && !(rounds[0] && String(rounds[0].request || "").trim() === S.first);
+  if (lost) h += `<div class="you">${esc(S.first)}</div><p class="meta">${S.first_ended === "done" ? "The first version was ready." : "It stopped before it was finished."}</p>`;
+  for (const r of past) h += pastHtml(r);
   h += `<div class="you">${esc(m.request)}<span class="when">${when(m.started)}</span></div><div class="oa">`;
   const planning = !m.plan;
   h += who(m.phase === "done" ? "" : planning ? "planning" : m.kind === "change" ? "changing" : "making");
@@ -261,7 +310,12 @@ function makingHtml(m) {
       : planning && (!m.tool || m.tool === "plan") ? "Thinking about how it should work" : "Writing the app");
     // What it's doing now, then its live words under it: the part that moves
     // sits together, just above where you type a note.
-    h += `<div class="work"><div class="status"><span class="spin"></span>${esc(what)}${m.kb && m.phase !== "checking" ? " · " + m.kb + " KB" : ""}</div>`;
+    // One loader at a time: once there's a plan, its current step turns, so
+    // the status line under it stays still.
+    const steps = (m.plan && m.plan.parts) || [], cur = m.part || 1;
+    const stepTurns = WORKING.includes(m.phase) && cur >= 1 && cur <= steps.length;
+    const spin = stepTurns ? "" : '<span class="spin"></span>';
+    h += `<div class="work"><div class="status">${spin}${esc(what)}${m.kb && m.phase !== "checking" ? " · " + m.kb + " KB" : ""}</div>`;
     const words = String(m.thinking || "").trim();
     track(m, words);
     // Only the newest finished sentence, live (a line break ends one too); the
@@ -312,10 +366,13 @@ function render() {
     // it stays exactly where you put it.
     const th = $("thread"), top = th.scrollTop;
     // The opened thoughts keep their place too (or stay on the newest).
-    const was = th.querySelector(".fold .all"), wasTop = was ? was.scrollTop : 0;
+    const pastTops = {};
+    th.querySelectorAll(".fold[data-k] .all").forEach(a => { pastTops[a.parentElement.dataset.k] = a.scrollTop; });
+    const was = th.querySelector(".fold:not([data-k]) .all"), wasTop = was ? was.scrollTop : 0;
     const wasEnd = was && was.scrollHeight - was.scrollTop - was.clientHeight < 8;
     th.innerHTML = h; lastSig = h;
-    const all = th.querySelector(".fold .all");
+    th.querySelectorAll(".fold[data-k] .all").forEach(a => { const k = a.parentElement.dataset.k; if (k in pastTops) a.scrollTop = pastTops[k]; });
+    const all = th.querySelector(".fold:not([data-k]) .all");
     if (all && was) all.scrollTop = wasEnd ? all.scrollHeight : wasTop;
     // Rebuilt spinners carry on from the same clock instead of restarting.
     const phase = -(performance.now() % 1000) + "ms";
@@ -337,8 +394,12 @@ function render() {
       : saving ? "Saving…" : discarding ? "Discarding…"
       : working ? (m.plan ? "Building · step " + (m.step || 1) : "Planning")
       : m.phase === "done" ? "Ready to save" : m.phase === "stopped" ? "Stopped" : "Didn't finish";
-    const icon = working || saving || discarding ? '<i class="sp"></i>' : '<i class="ok"></i>';
-    if (chip.dataset.l !== label) { chip.dataset.l = label; chip.innerHTML = icon + esc(label); }
+    // The conversation's own loader shows the work; the bar turns only while
+    // nothing else does (saving, or the conversation set aside).
+    const busy = saving || discarding || (working && full);
+    const icon = busy ? '<i class="sp"></i>' : working ? "" : '<i class="ok"></i>';
+    const key = label + "|" + icon;
+    if (chip.dataset.l !== key) { chip.dataset.l = key; chip.innerHTML = icon + esc(label); }
   }
   $("tools").hidden = !(S.home && m);
   // Another build shown, or this one saved: the conversation is back.
@@ -365,7 +426,11 @@ function render() {
 }
 
 async function tick() {
-  try { S = await oa.state(); render(); } catch (e) {}
+  try {
+    const n = await oa.state(R.size);
+    if (n.rounds == null) n.rounds = R.list; else R.list = n.rounds;
+    R.size = n.rounds_size; S = n; render();
+  } catch (e) {}
   setTimeout(tick, 400);
 }
 
