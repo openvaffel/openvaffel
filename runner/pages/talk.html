@@ -53,8 +53,7 @@ body:not(.inhome) .hint:empty{display:none}
 .oa p{margin:0}
 .who{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--faint)}
 .who b{color:var(--mute);font-weight:600}
-.mark{width:16px;height:16px;border-radius:5px;background:var(--accent);display:grid;place-items:center;position:relative}
-.mark::after{content:"";width:5px;height:5px;background:var(--signal)}
+.mark{width:16px;height:16px;display:block;flex:none}
 .work{display:flex;flex-direction:column;gap:7px;margin-top:2px}
 .latest{color:var(--mute);font-size:12.5px;line-height:1.5;padding-left:19px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
 .fold{margin:6px 0 0 19px;color:var(--faint);font-size:12px}
@@ -170,7 +169,7 @@ const prose = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*\*/g
 const when = t => { if (!t) return ""; const d = new Date(t * 1000), today = new Date().toDateString() === d.toDateString();
   return (today ? "Today " : d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " ") + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); };
 const mins = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-const who = extra => `<div class="who"><span class="mark"></span><b>OpenVaffel</b>${extra ? " · " + esc(extra) : ""}</div>`;
+const who = extra => `<div class="who"><svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg><b>OpenVaffel</b>${extra ? " · " + esc(extra) : ""}</div>`;
 const run = req => new Promise(async res => {
   try { const job = await oa.start(req); const tick = async () => { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 400); }; tick(); }
   catch (e) { res({ error: String(e) }); }
