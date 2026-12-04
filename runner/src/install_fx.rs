@@ -1,7 +1,10 @@
-//! The install moment. When a draft is saved as an app, OpenVaffel dims the
-//! screen around its preview, the preview shrinks into a tile beside the
-//! window, and once the app is installed a line of light draws its window
-//! where it will open, flashes, and the window fades in.
+//! The install moment. When a draft is saved as an app, one line of light
+//! carries it from OpenVaffel to its own window: it runs round the preview,
+//! the preview folds in place into the app's icon, which breathes while the
+//! app installs, then the light leaves the icon, draws the new window where
+//! it will open, flashes, and the window fades in there as the rim cools.
+//! The stage is readied when the Save card opens (`warm`), so the light
+//! starts the moment Save is chosen.
 //!
 //! Two processes take part. OpenVaffel (`begin`) drives a transparent stage
 //! window over its screen (pages/stage.html, through `window.__stage`); the
@@ -25,13 +28,17 @@ const READY_FILE: &str = ".fx-ready";
 const REVEAL_FILE: &str = ".fx-reveal";
 const STAGE: &str = "stage";
 
-/// How long the spotlight holds before the preview flies out.
-const SPOT_MS: u64 = 1120;
+/// The light's lap round the preview, after which the preview leaves from
+/// under its picture; and the fold into the icon (stage.html's `TRACE_MS`,
+/// `FOLD_MS`).
+const TRACE_MS: u64 = 500;
+const FOLD_MS: u64 = 560;
 /// From the comet's start to the flash at its brightest (stage.html's
 /// `FLASH_PEAK_MS`).
-const FLASH_PEAK_MS: u64 = 560;
-/// From the reveal to the dim lifting, and from that to the stage's last frame.
-const REVEAL_MS: u64 = 350;
+const FLASH_PEAK_MS: u64 = 1150;
+/// From the reveal to the rim cooled and the dim lifting (stage.html's
+/// `COOL_MS`), and from that to the stage's last frame.
+const REVEAL_MS: u64 = 520;
 const END_MS: u64 = 750;
 const FAIL_MS: u64 = 450;
 /// The longest the preview's picture may take; without it the stage still runs.
@@ -57,8 +64,20 @@ const TITLE_BAR: f64 = 28.0;
 #[cfg(not(target_os = "macos"))]
 const TITLE_BAR: f64 = 31.0;
 const WINDOW_R: f64 = 10.0;
-const TILE: f64 = 48.0;
-const TILE_GAP: f64 = 16.0;
+/// How the flood leaves at the reveal. macOS fades the window in itself, so
+/// the flood goes at once. Windows can't fade a WebView2 window safely, so
+/// the flood stays solid while it shows (its 16 ms poll, then the show) and
+/// dissolves into it at the Mac's pace.
+fn reveal_flood() -> Value {
+    if cfg!(target_os = "macos") {
+        Value::Null
+    } else {
+        json!({ "hold": 80, "fade": 270 })
+    }
+}
+/// How far the new window keeps from the work area's edges: the flash's
+/// glow reaches about this far out and must stay on screen.
+const HALO: f64 = 32.0;
 /// How much of the new window lies over OpenVaffel's, and how far below its
 /// middle it sits (of the screen's height), as in the film this copies.
 const OVERLAP: f64 = 0.4;
@@ -81,30 +100,24 @@ impl Rect {
 
 /// Where the new app's window goes: to the right of OpenVaffel's window and
 /// over part of it, a little below its middle, so it reads as coming out of
-/// it. Always inside the work area, and no bigger than it. `size` is the
-/// window's outer size.
+/// it. Always inside the work area with `HALO` to spare, so its light is
+/// drawn whole, and smaller than the app asked for if it must be. `size` is
+/// the window's outer size.
 pub(crate) fn target_rect(manager: Rect, work: Rect, size: (f64, f64)) -> Rect {
-    let (w, h) = (size.0.min(work.w), size.1.min(work.h));
+    let room = Rect {
+        x: work.x + HALO,
+        y: work.y + HALO,
+        w: (work.w - 2.0 * HALO).max(1.0),
+        h: (work.h - 2.0 * HALO).max(1.0),
+    };
+    let (w, h) = (size.0.min(room.w), size.1.min(room.h));
     let x = manager.right() - w * OVERLAP;
     let y = manager.y + (manager.h - h) / 2.0 + work.h * DROP;
     Rect {
-        x: x.clamp(work.x, work.right() - w),
-        y: y.clamp(work.y, work.y + work.h - h),
+        x: x.clamp(room.x, room.right() - w),
+        y: y.clamp(room.y, room.y + room.h - h),
         w,
         h,
-    }
-}
-
-/// Where the preview lands as a tile: just right of OpenVaffel's window,
-/// level with the preview's middle, kept on screen.
-fn tile_rect(manager: Rect, preview: Rect, work: Rect) -> Rect {
-    let x = manager.right() + TILE_GAP;
-    let y = preview.y + (preview.h - TILE) / 2.0;
-    Rect {
-        x: x.clamp(work.x, work.right() - TILE),
-        y: y.clamp(work.y, work.y + work.h - TILE),
-        w: TILE,
-        h: TILE,
     }
 }
 
@@ -228,8 +241,17 @@ pub(crate) fn begin(app: &AppHandle, folder: &Path) {
     let (Some(scene), Some(view)) = (Scene::measure(app), app.get_webview("app")) else {
         return;
     };
+    // The picture taken when the card opened, or one taken now.
+    let warm = WARM_SHOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .filter(|(f, at, _)| f == folder && at.elapsed() < Duration::from_secs(600))
+        .map(|(_, _, png)| png);
     let (tx, rx) = std::sync::mpsc::channel();
-    snap::snapshot(&view, tx);
+    if warm.is_none() {
+        snap::snapshot(&view, tx);
+    }
     // No token without a stage to draw it: the app would wait for nothing.
     let Some(stage) = stage(app, &scene) else {
         return;
@@ -254,10 +276,8 @@ pub(crate) fn begin(app: &AppHandle, folder: &Path) {
     let icon = std::fs::read(folder.join("icon.svg"))
         .ok()
         .map(|b| format!("data:image/svg+xml;base64,{}", powers::b64(&b)));
-    let img = rx
-        .recv_timeout(SNAP_LIMIT)
-        .ok()
-        .flatten()
+    let img = warm
+        .or_else(|| rx.recv_timeout(SNAP_LIMIT).ok().flatten())
         .map(|png| format!("data:image/png;base64,{}", powers::b64(&png)));
     let save = Save {
         stage,
@@ -339,18 +359,19 @@ fn run(app: &AppHandle, s: &Save) {
     step("reset", Value::Null);
     let _ = stage.show();
     step(
-        "spot",
-        json!({ "preview": s.scene.preview, "radius": who::PANEL_R, "img": s.img }),
+        "trace",
+        json!({ "source": s.scene.preview, "radius": who::PANEL_R, "img": s.img }),
     );
-    if !hold(app, &s.folder, Duration::from_millis(SPOT_MS)) {
+    if !hold(app, &s.folder, Duration::from_millis(TRACE_MS)) {
         return fail(owner);
     }
-    // The preview leaves the panel and flies out as the tile.
+    // The light has gone round: the preview leaves from under its picture
+    // and the conversation takes the window, under the dim.
     if app.state::<Who>().hide_preview(&s.folder) {
         layout(app);
     }
-    let tile = tile_rect(s.scene.window, s.scene.preview, s.scene.work);
-    step("shrink", json!({ "tile": tile, "icon": s.icon }));
+    step("fold", json!({ "icon": s.icon }));
+    let folded = std::time::Instant::now() + Duration::from_millis(FOLD_MS);
     step("wait", Value::Null);
     let Some((id, name)) = installed(app, &s.folder) else {
         return fail(owner);
@@ -358,31 +379,89 @@ fn run(app: &AppHandle, s: &Save) {
     let folder = s.folder.parent().map(|p| p.join(&id));
     if let Some(frame) = folder.as_deref().and_then(|f| ready(f, &s.token)) {
         let target = s.scene.on_stage(&frame).unwrap_or(s.target);
+        if let Some(f) = &folder {
+            log_geometry(f, &s.scene, s.target, &frame, target);
+        }
+        // The fold finishes before the light leaves it.
+        if let Some(rest) = folded.checked_duration_since(std::time::Instant::now()) {
+            std::thread::sleep(rest);
+        }
         step("comet", json!({ "target": target, "radius": WINDOW_R }));
         std::thread::sleep(Duration::from_millis(FLASH_PEAK_MS));
         if let Some(f) = &folder {
             let _ = std::fs::write(f.join(REVEAL_FILE), &s.token);
         }
-        step("reveal", Value::Null);
+        step("reveal", reveal_flood());
         std::thread::sleep(Duration::from_millis(REVEAL_MS));
     } else if let Some(f) = &folder {
         // No word from the app in time: no light on an empty spot, and it
         // shows itself as soon as its page loads.
         let _ = std::fs::write(f.join(REVEAL_FILE), &s.token);
     }
-    step("end", Value::Null);
-    std::thread::sleep(Duration::from_millis(END_MS));
-    let _ = stage.hide();
-    step("reset", Value::Null);
+    // Home while the dim is still up, so OpenVaffel has settled by the time
+    // it lifts (and leaves the new app in front). Home first: letting the
+    // draft go before would put its page back.
     let still_shown = app
         .state::<Who>()
         .shown()
         .is_some_and(|d| d.app.folder == s.folder);
-    // Home first: letting the draft go before would put its page back.
     if still_shown {
         who::go_home(app, Some(&name));
     }
+    step("end", Value::Null);
+    std::thread::sleep(Duration::from_millis(END_MS));
+    let _ = stage.hide();
+    step("reset", Value::Null);
     drop(owner);
+}
+
+/// What the last save drew against, for when the light and the window don't
+/// line up: the work area, the frame chosen, and the one the app reported.
+fn log_geometry(folder: &Path, scene: &Scene, chosen: Rect, reported: &Value, drawn: Rect) {
+    let note = json!({
+        "scale": scene.scale,
+        "work": scene.work,
+        "window": scene.window,
+        "chosen": chosen,
+        "reported_px": reported,
+        "drawn": drawn,
+    });
+    let _ = std::fs::write(folder.join(".fx-geometry.json"), note.to_string());
+}
+
+/// The preview's picture taken when the Save card opened: whose, and when.
+type Shot = (PathBuf, std::time::Instant, Vec<u8>);
+static WARM_SHOT: std::sync::Mutex<Option<Shot>> = std::sync::Mutex::new(None);
+
+/// Readies the install moment while the Save card is up: the stage made,
+/// placed and loaded (hidden), and the preview's picture taken, so the light
+/// starts the moment Save is chosen. Harmless if the card is cancelled.
+pub(crate) fn warm(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if RUNNING.load(Ordering::Acquire) {
+            return;
+        }
+        let who = app.state::<Who>();
+        let Some(folder) = who.shown().map(|d| d.app.folder.clone()) else {
+            return;
+        };
+        if !who.home.manager || !who.preview_shown() {
+            return;
+        }
+        let (Some(scene), Some(view)) = (Scene::measure(&app), app.get_webview("app")) else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        snap::snapshot(&view, tx);
+        let _ = stage(&app, &scene);
+        if let Ok(Some(png)) = rx.recv_timeout(Duration::from_secs(1)) {
+            *WARM_SHOT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((folder, std::time::Instant::now(), png));
+        }
+    });
 }
 
 /// Waits `d`, or less if the save is called off (Home, another draft, an
@@ -503,6 +582,11 @@ impl Drop for Running {
 /// The stage: a transparent window over OpenVaffel's whole screen that never
 /// takes a click or focus. Made on the first save, reused after.
 fn stage(app: &AppHandle, scene: &Scene) -> Option<tauri::WebviewWindow> {
+    // One maker at a time: the card's warm-up and a save can overlap.
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let w = match app.get_webview_window(STAGE) {
         Some(w) => w,
         None => {
@@ -675,7 +759,8 @@ pub(crate) fn page_loaded(app: &AppHandle) {
 }
 
 /// Shows the window, once: on macOS it fades in over 0.27 s, under the
-/// stage's warm light; elsewhere it just appears.
+/// stage's warm light; elsewhere it appears under the flood, which then
+/// dissolves into it (`reveal_flood`).
 fn reveal(app: &AppHandle) {
     let Some(a) = app.try_state::<Arrival>() else {
         return;
@@ -766,10 +851,25 @@ mod tests {
         // OpenVaffel against the right edge: the window comes back inside.
         let t = target_rect(r(900.0, 500.0, 600.0, 380.0), WORK, (900.0, 668.0));
         assert!(inside(t, WORK), "{t:?}");
-        assert_eq!(t.right(), WORK.right());
-        // Bigger than the screen: it shrinks to the work area.
+        assert_eq!(t.right(), WORK.right() - HALO);
+        // Bigger than the screen: it shrinks to the work area, its glow's
+        // width in from every edge.
         let t = target_rect(r(0.0, 25.0, 800.0, 600.0), WORK, (3000.0, 2000.0));
-        assert_eq!(t, WORK);
+        assert_eq!(
+            t,
+            r(HALO, 25.0 + HALO, WORK.w - 2.0 * HALO, WORK.h - 2.0 * HALO)
+        );
+        // The owner's screen: a 1200 x 800 app (828 tall with its bar) on
+        // 1280 x 832 points fits, with room for the light.
+        let air = r(0.0, 37.0, 1280.0, 795.0);
+        let t = target_rect(r(40.0, 60.0, 1100.0, 700.0), air, (1200.0, 828.0));
+        assert!(
+            inside(
+                t,
+                r(HALO, 37.0 + HALO, 1280.0 - 2.0 * HALO, 795.0 - 2.0 * HALO)
+            ),
+            "{t:?}"
+        );
         // A work area that doesn't start at the monitor's corner.
         let off = r(-1440.0, 0.0, 1440.0, 900.0);
         let t = target_rect(r(-1400.0, 50.0, 700.0, 500.0), off, (500.0, 400.0));
@@ -777,14 +877,21 @@ mod tests {
     }
 
     #[test]
-    fn the_tile_lands_beside_the_window_and_on_screen() {
-        let manager = r(80.0, 120.0, 900.0, 640.0);
-        let preview = r(468.0, 172.0, 504.0, 580.0);
-        let t = tile_rect(manager, preview, WORK);
-        assert_eq!(t.x, manager.right() + TILE_GAP);
-        assert_eq!(t.y + TILE / 2.0, preview.y + preview.h / 2.0);
-        let full = r(0.0, 25.0, 1512.0, 857.0);
-        assert!(inside(tile_rect(full, preview, WORK), WORK));
+    fn the_timeline_matches_the_stage() {
+        let page = include_str!("../pages/stage.html");
+        let n = |name: &str| -> u64 {
+            let at = page.find(&format!("{name} = ")).expect(name) + name.len() + 3;
+            page[at..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(n("TRACE_MS"), TRACE_MS);
+        assert_eq!(n("FOLD_MS"), FOLD_MS);
+        assert_eq!(n("FLASH_PEAK_MS"), FLASH_PEAK_MS);
+        assert_eq!(n("COOL_MS"), REVEAL_MS);
     }
 
     #[test]

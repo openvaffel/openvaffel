@@ -48,20 +48,21 @@ pub(crate) const TALK_PAGE: &str = include_str!("../pages/talk.html");
 pub(crate) const STAGE_PAGE: &str = include_str!("../pages/stage.html");
 pub(crate) const CARD_PAGE: &str = include_str!("../pages/card.html");
 /// Shown where the app will be, until its first file exists.
-pub(crate) const WAITING_PAGE: &str = r##"<!doctype html><meta charset="utf-8"><style>
-:root{color-scheme:light dark;--bg:#F4F4F5;--fg:#52525B}@media (prefers-color-scheme:dark){:root{--bg:#0B0B0C;--fg:#A1A1AA}}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/18px "Inter",-apple-system,system-ui,sans-serif;display:grid;place-items:center;text-align:center}
-svg{display:block;width:64px;height:64px;margin:0 auto 18px;filter:drop-shadow(0 6px 14px rgba(246,185,59,.22));animation:breathe 2.8s ease-in-out infinite}
-.eye{transform-box:fill-box;transform-origin:center;animation:blink 4.2s infinite}
-@keyframes breathe{50%{transform:scale(1.04)}}
-@keyframes blink{0%,86%,90%,94%,100%{transform:scaleY(1)}88%,92%{transform:scaleY(.12)}}
-@media (prefers-reduced-motion:reduce){svg,.eye{animation:none}}
-</style><div><svg viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect class="eye" x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect class="eye" x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>Your app opens here as soon as it runs.</div>"##;
+pub(crate) const WAITING_PAGE: &str = include_str!("../pages/waiting.html");
+
+/// The page an app's preview shows before it has one: the Vaffel, still,
+/// until a build is under way; then it breathes and blinks, cooking.
+pub(crate) fn waiting_page(cooking: bool) -> Vec<u8> {
+    WAITING_PAGE
+        .replace("__STATE__", if cooking { "cook" } else { "" })
+        .into_bytes()
+}
 /// The conversation column's width (logical points).
 pub(crate) const TALK_W: f64 = 380.0;
 
 mod api;
 mod app;
+mod dock;
 mod helper;
 mod install_fx;
 mod serve;
@@ -173,6 +174,11 @@ fn main() {
             if ctx.webview_label() == "app" {
                 if let Some(who) = ctx.app_handle().try_state::<Who>().filter(|w| w.home.manager) {
                     return match who.shown() {
+                        // The builder's first pages are its own tests: the
+                        // Vaffel stays until the first step is done.
+                        Some(Draft { app: d, .. }) if matches!(rel, "" | "index.html") && who::cooking(&d.folder) => {
+                            serve::respond(waiting_page(true), "text/html", &policy(false))
+                        }
                         Some(Draft { app: d, .. }) => serve_dir(&d.folder.join("app"), rel, &policy(online(&d))),
                         None => not_found(),
                     };

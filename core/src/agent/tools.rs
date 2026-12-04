@@ -5,9 +5,9 @@ use super::*;
 pub(super) fn tool_schemas() -> Value {
     let path = json!({ "type": "string", "description": "File name inside the app folder, e.g. index.html, editor.js, styles.css, icon.svg" });
     let doing = json!({ "type": "string", "description": "A few plain words the person sees while this runs, e.g. \"Writing the brush engine\" or \"Trying the eraser in dark mode\". No file names or code words." });
-    let part = json!({ "type": "integer", "description": "Which part of your plan this works on (1 = the first)." });
+    let part = json!({ "type": "integer", "description": "Which part of your plan this works on (1 = the first). The person's progress list follows it, so give the part you are really on." });
     json!([
-        { "name": "plan", "description": "Call this first, before writing any code: what the app is in one or two plain sentences, and its main parts in the order you'll build them (3 to 9 short names a non-developer understands, e.g. \"Layers panel\"). The person sees this as the progress list.",
+        { "name": "plan", "description": "Call this first, before writing any code: what the app is in one or two plain sentences, and its main parts in the order you'll build them (3 to 9 short names a non-developer understands, e.g. \"Layers panel\"). The person sees this as the progress list, which moves as your edits say which part they are for, so every part must change the app: reading the existing app is not a part.",
           "input_schema": { "type": "object", "properties": { "summary": { "type": "string" }, "parts": { "type": "array", "items": { "type": "string" } } },
                             "required": ["summary", "parts"], "additionalProperties": false } },
         { "name": "list", "description": "List the app's files with their sizes and line counts.",
@@ -17,15 +17,15 @@ pub(super) fn tool_schemas() -> Value {
                             "required": ["path"], "additionalProperties": false } },
         { "name": "create", "description": "Create a new file (or replace a small file entirely). For changes to an existing large file, use replace or insert.",
           "input_schema": { "type": "object", "properties": { "doing": doing, "part": part, "path": path, "content": { "type": "string" } },
-                            "required": ["path", "content"], "additionalProperties": false } },
+                            "required": ["part", "doing", "path", "content"], "additionalProperties": false } },
         { "name": "replace", "description": "Replace one exact piece of text in a file with new text. `old` must appear exactly once; include enough surrounding text to make it unique.",
           "input_schema": { "type": "object", "properties": { "doing": doing, "part": part, "path": path, "old": { "type": "string" }, "new": { "type": "string" } },
-                            "required": ["path", "old", "new"], "additionalProperties": false } },
+                            "required": ["part", "doing", "path", "old", "new"], "additionalProperties": false } },
         { "name": "insert", "description": "Insert text after a line number (0 inserts at the top).",
           "input_schema": { "type": "object", "properties": { "doing": doing, "part": part, "path": path, "after_line": { "type": "integer" }, "text": { "type": "string" } },
-                            "required": ["path", "after_line", "text"], "additionalProperties": false } },
+                            "required": ["part", "doing", "path", "after_line", "text"], "additionalProperties": false } },
         { "name": "check", "description": "Open the app in a real window and return a screenshot, console errors and load problems. Optional `script`: the body of an async JavaScript function run in the page after it loads. Use it like a person would, with the `ui` helpers (each moves a visible pointer the person watches): `await ui.click(target)`, `await ui.drag(target, [[dx,dy], ...])` (a path relative to where the drag starts), `await ui.type(target, text)`, `await ui.key(key, {meta, shift, alt})`, `await ui.wait(ms)`; a target is a CSS selector or {x, y} in window pixels. Then `return` what you want to verify. Read app state directly only to verify, not to act. `appearance`: light (default) or dark. `width`/`height`: window size (default 1200x800). Desktop powers are simulated in the check, never real: the person says yes to every ask (call `desk.deny = true` first to test a refusal), the folder is a sample Downloads folder in memory, `desk.menu(id)` clicks a menu bar item, `desk.shortcut(text)` presses a global shortcut, programs never really run (`app.system.run` returns a placeholder unless the test sets `desk.programs.top = 'its output'` or a function `(args) => ({ code, stdout, stderr })`; with full access the sample folder is ~/Downloads), and the result's `desktop` shows the grants, the menu bar, notifications, the file calls made and the camera, microphone or screen asks. In the check, the screen and camera are a moving test picture and the microphone a quiet tone, so recording really records.",
-          "input_schema": { "type": "object", "properties": { "doing": doing, "script": { "type": "string" }, "appearance": { "type": "string", "enum": ["light", "dark"] },
+          "input_schema": { "type": "object", "properties": { "doing": doing, "part": part, "script": { "type": "string" }, "appearance": { "type": "string", "enum": ["light", "dark"] },
                             "width": { "type": "integer" }, "height": { "type": "integer" } }, "additionalProperties": false } },
         { "name": "finish", "description": "Call when the app is genuinely done and checked, and icon.svg exists. `name`: the app's name, 1 to 3 words. `summary`: two or three plain sentences for the person about what it does (plain text: no markdown, no lists, no asterisks). `width`/`height`: the window size it should open at.",
           "input_schema": { "type": "object", "properties": { "name": { "type": "string" }, "summary": { "type": "string" },
@@ -184,7 +184,7 @@ pub(super) fn run_tool(
             if live.get("part").as_u64().unwrap_or(0) == 0 {
                 live.set("part", json!(1));
             }
-            Ok(json!("The person can see your plan now. Build it in this order; say which `part` each step works on."))
+            Ok(json!("The person can see your plan now. Build it in this order, one part at a time: finish a part's edits before you start the next, and give its `part` on every create, replace and insert (and on check when you check that part)."))
         }
         "list" => {
             let mut out = vec![];

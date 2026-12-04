@@ -1,0 +1,183 @@
+<!doctype html><html><head><meta charset="utf-8"><title>OpenVaffel</title>
+<!--
+  The preview before an app has a page of its own (main.rs `waiting_page`). Still before a build;
+  while one cooks (class "cook" in place of __STATE__) the Vaffel breathes and blinks, and a small
+  game waits for a click: Syrup rain. The Vaffel follows the pointer along the floor, catching syrup
+  (+1) and berries (+5) and dodging forks (three lives). It only starts when asked, keeps the best
+  score, and is never shown with Reduce Motion.
+-->
+<style>
+:root{color-scheme:light dark;--bg:#F4F4F5;--fg:#52525B;--faint:#A1A1AA;--ground:#D4D4D8;--fork:#8E8E96}
+@media (prefers-color-scheme:dark){:root{--bg:#0B0B0C;--fg:#A1A1AA;--faint:#5F5F66;--ground:#2E2E33;--fork:#8E8E96}}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/18px "Inter",-apple-system,system-ui,sans-serif;display:grid;place-items:center;text-align:center;-webkit-user-select:none;user-select:none;cursor:default}
+svg{display:block;width:64px;height:64px;margin:0 auto 18px;filter:drop-shadow(0 6px 14px rgba(246,185,59,.22))}
+.eye{transform-box:fill-box;transform-origin:center}
+.cook svg{animation:breathe 2.8s ease-in-out infinite}.cook .eye{animation:blink 4.2s infinite}
+.cook .idle,:not(.cook)>.busy,:not(.cook)>.hint{display:none}
+.hint{display:block;margin-top:6px;font-size:12px;color:var(--faint)}
+@keyframes breathe{50%{transform:scale(1.04)}}
+@keyframes blink{0%,86%,90%,94%,100%{transform:scaleY(1)}88%,92%{transform:scaleY(.12)}}
+#game{display:none;width:min(560px,90vw)}
+#game canvas{display:block;width:100%;height:260px;cursor:none}
+#game .row{display:flex;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+body.playing #still{display:none}body.playing #game{display:block}
+@media (prefers-reduced-motion:reduce){svg,.eye{animation:none}.hint{display:none!important}}
+</style></head><body>
+<div class="__STATE__" id="still"><svg viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect class="eye" x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect class="eye" x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg><span class="busy">Vaffel is cooking…</span><span class="idle">Your app opens here as soon as it runs.</span><span class="hint">Click to catch some syrup while you wait</span></div>
+<div id="game"><canvas></canvas><div class="row"><span id="say">Catch the syrup, dodge the forks</span><span id="score"></span></div></div>
+<script>
+(() => {
+"use strict";
+const cooking = document.getElementById("still").classList.contains("cook");
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+if (!cooking) return;
+
+const cv = document.querySelector("#game canvas"), ctx = cv.getContext("2d");
+const say = document.getElementById("say"), scoreEl = document.getElementById("score");
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const BEST_KEY = "openvaffel.syrup.best";
+let best = +(localStorage.getItem(BEST_KEY) || 0);
+
+// The world, in CSS px. The Vaffel sits on the floor and follows the pointer.
+const H = 260, FLOOR = 244, V = 36, LIVES = 3;
+const GRAVITY0 = 150, GRAVITY_MAX = 420;
+let W = 560, G = null, last = 0, frame = 0, aim = W / 2;
+
+function size() {
+  const dpr = devicePixelRatio || 1;
+  W = cv.clientWidth || 560;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+const fresh = () => ({ x: W / 2, lives: LIVES, score: 0, run: 0, things: [], pops: [], next: 0.4, over: false, ended: 0, hurt: 0, munch: 0 });
+
+function start() {
+  if (still()) return;
+  if (!document.body.classList.contains("playing")) {
+    document.body.classList.add("playing");
+    size(); G = fresh(); last = 0; loop();
+    return;
+  }
+  if (G && G.over && performance.now() - G.ended > 500) {
+    G = fresh(); last = 0; say.textContent = "Catch the syrup, dodge the forks"; loop();
+  }
+}
+
+function loop() { cancelAnimationFrame(frame); frame = requestAnimationFrame(tick); }
+
+function tick(now) {
+  const dt = last ? Math.min(0.033, (now - last) / 1000) : 0;
+  last = now;
+  step(dt); draw();
+  if (!G.over || performance.now() - G.ended < 600) frame = requestAnimationFrame(tick);
+}
+
+function spawn() {
+  const r = Math.random(), late = Math.min(1, G.run / 60);
+  const kind = r < 0.16 + 0.14 * late ? "fork" : r < 0.24 + 0.12 * late ? "berry" : "drop";
+  G.things.push({ kind, x: 16 + Math.random() * (W - 32), y: -20, vy: 30 + Math.random() * 40, spin: (Math.random() - .5) * 2, a: (Math.random() - .5) * .6 });
+}
+
+function step(dt) {
+  if (!G.over) {
+    G.run += dt;
+    // The Vaffel glides to the pointer instead of snapping, so it feels like a creature.
+    G.x += (Math.max(V / 2, Math.min(W - V / 2, aim)) - G.x) * Math.min(1, dt * 14);
+    G.next -= dt;
+    if (G.next <= 0) { spawn(); G.next = Math.max(0.28, 0.85 - G.run * 0.009) * (0.6 + Math.random() * 0.8); }
+  }
+  const g = Math.min(GRAVITY_MAX, GRAVITY0 + G.run * 4);
+  for (const t of G.things) { t.vy += g * dt; t.y += t.vy * dt; t.a += t.spin * dt; }
+  G.hurt = Math.max(0, G.hurt - dt); G.munch = Math.max(0, G.munch - dt);
+  for (const p of G.pops) { p.y -= 34 * dt; p.life -= dt; }
+  G.pops = G.pops.filter(p => p.life > 0);
+  if (G.over) return;
+  // Caught: anything that reaches the Vaffel's top, inside its width.
+  const top = FLOOR - V, left = G.x - V / 2 - 4, right = G.x + V / 2 + 4;
+  G.things = G.things.filter(t => {
+    if (t.y >= top - 6 && t.y <= FLOOR && t.x > left && t.x < right) {
+      if (t.kind === "fork") {
+        G.lives -= 1; G.hurt = 0.5;
+        if (G.lives <= 0) end();
+      } else {
+        const n = t.kind === "berry" ? 5 : 1;
+        G.score += n; G.munch = 0.18;
+        G.pops.push({ x: t.x, y: top - 8, text: "+" + n, life: 0.7 });
+      }
+      return false;
+    }
+    return t.y < H + 30;
+  });
+}
+
+function end() {
+  G.over = true; G.ended = performance.now();
+  if (G.score > best) { best = G.score; localStorage.setItem(BEST_KEY, String(best)); }
+  say.textContent = "Ouch. Click to go again";
+}
+
+function vaffel(cx, cy, s, shut, squash = 0, shake = 0, gone = false) {
+  ctx.save(); ctx.translate(cx + shake, cy); ctx.scale(1 + squash, 1 - squash);
+  if (gone) ctx.globalAlpha = 0.35;
+  ctx.fillStyle = gone ? css("--fork") : "#F6B93B";
+  ctx.beginPath(); ctx.roundRect(-s / 2, -s, s, s, s * 0.234); ctx.fill();
+  ctx.fillStyle = "#2A1D0A";
+  const ew = s * 0.11, eh = shut ? s * 0.04 : s * 0.2, ey = -s / 2 - (shut ? eh / 2 : s * 0.13);
+  for (const ex of [-s * 0.195, s * 0.085]) { ctx.beginPath(); ctx.roundRect(ex, ey, ew, eh, ew / 2); ctx.fill(); }
+  ctx.restore();
+}
+
+function drop(x, y) {
+  // A drop of syrup: round at the bottom, pointed at the top.
+  const g = ctx.createLinearGradient(x, y - 14, x, y + 6);
+  g.addColorStop(0, "#F2B04A"); g.addColorStop(1, "#C9711B");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.moveTo(x, y - 14);
+  ctx.bezierCurveTo(x + 2, y - 8, x + 7, y - 4, x + 7, y + 1);
+  ctx.arc(x, y + 1, 7, 0, Math.PI); ctx.bezierCurveTo(x - 7, y - 4, x - 2, y - 8, x, y - 14);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.beginPath(); ctx.arc(x - 2.5, y - 1, 1.6, 0, 7); ctx.fill();
+}
+
+function berry(x, y) {
+  ctx.fillStyle = "#D9364F"; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.beginPath(); ctx.arc(x - 2.5, y - 2.5, 1.7, 0, 7); ctx.fill();
+  ctx.fillStyle = "#3FA34D"; ctx.beginPath(); ctx.ellipse(x + 2, y - 8, 4, 2, -0.5, 0, 7); ctx.fill();
+}
+
+function fork(x, y, a) {
+  // A fork falling tines first.
+  ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+  ctx.fillStyle = css("--fork");
+  ctx.beginPath(); ctx.roundRect(-2, -16, 4, 18, 2); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(-6, 1, 12, 4, 2); ctx.fill();
+  for (const tx of [-6, -1.25, 3.5]) { ctx.beginPath(); ctx.roundRect(tx, 4, 2.5, 11, 1.25); ctx.fill(); }
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = css("--ground"); ctx.fillRect(0, FLOOR, W, 1.5);
+  for (const t of G.things) (t.kind === "drop" ? drop : t.kind === "berry" ? berry : fork)(t.x, t.y, t.a);
+  const shake = G.hurt > 0 ? Math.sin(G.hurt * 60) * 3 * G.hurt * 2 : 0;
+  vaffel(G.x, FLOOR, V, G.over || G.hurt > 0.3, G.munch > 0 ? 0.08 : 0, shake);
+  ctx.font = "600 12px -apple-system, system-ui, sans-serif"; ctx.textAlign = "center";
+  for (const p of G.pops) { ctx.fillStyle = `rgba(246,185,59,${Math.min(1, p.life * 2)})`; ctx.fillText(p.text, p.x, p.y); }
+  // Lives: little Vaffels in the corner; a fork turns the last one grey, eyes shut.
+  for (let i = 0; i < LIVES; i++) vaffel(16 + i * 26, 26, 20, i >= G.lives, 0, 0, i >= G.lives);
+  scoreEl.textContent = (best ? "Best " + best + "   " : "") + G.score;
+}
+
+const toX = e => { const r = cv.getBoundingClientRect(); return (e.clientX - r.left) * (W / (r.width || W)); };
+addEventListener("pointermove", e => { if (G) aim = toX(e); });
+addEventListener("pointerdown", e => { start(); if (G) aim = toX(e); });
+addEventListener("keydown", e => {
+  if (!G) { if (e.code === "Space") { e.preventDefault(); start(); } return; }
+  if (e.code === "ArrowLeft") aim = G.x - 60;
+  else if (e.code === "ArrowRight") aim = G.x + 60;
+  else if (e.code === "Space") { e.preventDefault(); start(); }
+});
+addEventListener("resize", () => { if (G) { size(); draw(); } });
+})();
+</script></body></html>
