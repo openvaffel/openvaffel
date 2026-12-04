@@ -45,6 +45,12 @@ pub(crate) fn oa_bridge(name: &str) -> String {
     )
 }
 
+/// An installed app's page: a chip when it hits an error, offering a fix.
+pub(crate) const GUARD: &str = include_str!("guard.js");
+
+/// Both check windows: animation frames driven while hidden, and watched.
+pub(crate) const FRAMES: &str = include_str!("frames.js");
+
 /// The load check: record errors and dialog calls, then after the page has
 /// loaded and settled, measure what it shows and report.
 pub(crate) const CHECK: &str = r#"

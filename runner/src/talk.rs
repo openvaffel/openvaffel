@@ -576,3 +576,30 @@ mod carry_tests {
         );
     }
 }
+
+/// The app's error chip (`guard.js`): the conversation column opens with the
+/// error written in its box, for the person to send or change. Nothing is
+/// sent from here.
+#[tauri::command]
+pub fn app_error_fix(text: String, webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
+    if webview.label() != "app" {
+        return Err("not allowed".into());
+    }
+    let text: String = text.chars().take(400).collect();
+    show_talk(&app, true);
+    if let Some(t) = app.get_webview("talk") {
+        let text = serde_json::to_string(&text).map_err(|e| e.to_string())?;
+        let _ = t.eval(format!("window.__oaPrefill && window.__oaPrefill({text})"));
+    }
+    Ok(())
+}
+
+/// Whether a change to this app is being built right now: its page reloads as
+/// files land, half written, so the error chip stays quiet meanwhile.
+#[tauri::command]
+pub fn app_building(webview: tauri::Webview, who: State<Who>) -> bool {
+    webview.label() == "app"
+        && who
+            .me(&webview)
+            .is_ok_and(|me| crate::who::building(&read_json(&me.folder.join("making.json"))))
+}

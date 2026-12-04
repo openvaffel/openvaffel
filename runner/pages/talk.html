@@ -457,6 +457,8 @@ async function loadVersions() {
 }
 
 $("thread").addEventListener("scroll", () => { const th = $("thread"); follow = th.scrollHeight - th.scrollTop - th.clientHeight < 24; }, { passive: true });
+// The app's error chip: its error, written in the box for the person to send.
+window.__oaPrefill = text => { const t = $("t"); t.value = t.value.trim() ? t.value.trimEnd() + "\n" + text : text; t.dispatchEvent(new Event("input")); t.focus(); };
 $("t").addEventListener("input", () => { const t = $("t"); t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; if (S) render(); });
 $("t").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("send").click(); }
