@@ -27,9 +27,12 @@ pub(super) fn tool_schemas() -> Value {
         { "name": "check", "description": "Open the app in a real window and return a screenshot, console errors and load problems. Optional `script`: the body of an async JavaScript function run in the page after it loads. Use it like a person would, with the `ui` helpers (each moves a visible pointer the person watches): `await ui.click(target)`, `await ui.drag(target, [[dx,dy], ...])` (a path relative to where the drag starts), `await ui.type(target, text)`, `await ui.key(key, {meta, shift, alt})`, `await ui.wait(ms)`; a target is a CSS selector or {x, y} in window pixels. Then `return` what you want to verify. Read app state directly only to verify, not to act. `appearance`: light (default) or dark. `width`/`height`: window size (default 1200x800). Desktop powers are simulated in the check, never real: the person says yes to every ask (call `desk.deny = true` first to test a refusal), the folder is a sample Downloads folder in memory, `desk.menu(id)` clicks a menu bar item, `desk.shortcut(text)` presses a global shortcut, programs never really run (`app.system.run` returns a placeholder unless the test sets `desk.programs.top = 'its output'` or a function `(args) => ({ code, stdout, stderr })`; with full access the sample folder is ~/Downloads), and the result's `desktop` shows the grants, the menu bar, notifications, the file calls made and the camera, microphone or screen asks. In the check, the screen and camera are a moving test picture and the microphone a quiet tone, so recording really records.",
           "input_schema": { "type": "object", "properties": { "doing": doing, "part": part, "script": { "type": "string" }, "appearance": { "type": "string", "enum": ["light", "dark"] },
                             "width": { "type": "integer" }, "height": { "type": "integer" } }, "additionalProperties": false } },
-        { "name": "finish", "description": "Call when the app is genuinely done and checked, and icon.svg exists. `name`: the app's name, 1 to 3 words. `summary`: two or three plain sentences for the person about what it does (plain text: no markdown, no lists, no asterisks). `width`/`height`: the window size it should open at.",
+        { "name": "finish", "description": "Call when the app is genuinely done and checked, and icon.svg exists. `name`: the app's name, 1 to 3 words. `summary`: two or three plain sentences for the person about what it does (plain text: no markdown, no lists, no asterisks). `width`/`height`: the window size it should open at. `notes`: if the person sent notes, one entry per note: its number, done, partly or not_done, and one short plain line on what you did.",
           "input_schema": { "type": "object", "properties": { "name": { "type": "string" }, "summary": { "type": "string" },
-                            "width": { "type": "integer" }, "height": { "type": "integer" } },
+                            "width": { "type": "integer" }, "height": { "type": "integer" },
+                            "notes": { "type": "array", "items": { "type": "object", "properties": {
+                                "note": { "type": "integer" }, "status": { "type": "string", "enum": ["done", "partly", "not_done"] }, "said": { "type": "string" } },
+                                "required": ["note", "status", "said"], "additionalProperties": false } } },
                             "required": ["name", "summary"], "additionalProperties": false } }
     ])
 }
@@ -320,6 +323,25 @@ pub(super) fn run_tool(
             if !ws.join("icon.svg").exists() {
                 bail!("create icon.svg first");
             }
+            // Every note gets an answer; asked once per new note, so it can't loop.
+            let answers = input
+                .get("notes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let count = live.get("notes").as_array().map_or(0, Vec::len) as u64;
+            let missing: Vec<String> = (1..=count)
+                .filter(|i| !answers.iter().any(|a| a["note"].as_u64() == Some(*i)))
+                .map(|i| i.to_string())
+                .collect();
+            if !missing.is_empty() && live.get("notes_asked").as_u64().unwrap_or(0) < count {
+                live.set("notes_asked", json!(count));
+                bail!(
+                    "answer the person's notes in finish: `notes` with an entry for note {}",
+                    missing.join(", ")
+                );
+            }
+            live.answer_notes(&answers);
             let w = input
                 .get("width")
                 .and_then(Value::as_u64)
@@ -489,8 +511,16 @@ pub(super) fn check_tool(
         let _ = shrink_png(&shot, &small, 1400);
         if let Ok(png) = std::fs::read(&small) {
             content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64(&png) } }));
-            // Keep the latest look for the person watching.
-            let _ = std::fs::copy(&small, ws.join("preview.png"));
+            // Keep the latest look for the person watching, from a plain load:
+            // a test script may leave the app in a state no one chose.
+            if input
+                .get("script")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+                || !ws.join("preview.png").exists()
+            {
+                let _ = std::fs::copy(&small, ws.join("preview.png"));
+            }
         }
     } else {
         text.push_str("\n(no screenshot)");
