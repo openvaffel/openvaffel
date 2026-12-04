@@ -14,7 +14,27 @@ pub struct Live {
 impl Live {
     pub fn new(dir: &Path, request: &str, kind: &str) -> Self {
         let _ = std::fs::remove_file(dir.join("stop"));
-        let _ = std::fs::remove_file(dir.join("notes.jsonl"));
+        // Notes the last run never read (it stopped or finished first) carry
+        // over: this run reads them after its first step. How many were read
+        // is kept apart from making.json, which a reverted change swaps back.
+        let seen = std::fs::read_to_string(dir.join("notes.seen"))
+            .ok()
+            .or_else(|| {
+                let m: Value =
+                    serde_json::from_str(&std::fs::read_to_string(dir.join("making.json")).ok()?)
+                        .ok()?;
+                Some(m["notes"].as_array()?.len().to_string())
+            })
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0);
+        let _ = std::fs::remove_file(dir.join("notes.seen"));
+        let unread: String = std::fs::read_to_string(dir.join("notes.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .skip(seen)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = std::fs::write(dir.join("notes.jsonl"), unread);
         let st = json!({ "kind": kind, "phase": "planning", "request": request, "started": now(), "step": 0, "checks": 0,
                          "thinking": "", "plan": null, "part": 0, "doing": "", "kb": 0, "notes": [], "ghost": null, "files_seq": 0 });
         let l = Live {
@@ -103,6 +123,41 @@ impl Live {
     pub fn stopped(&self) -> bool {
         self.dir.join("stop").exists()
     }
+    /// The model's first words after reading a note stay on that note, so
+    /// the person sees it was heard and how it was taken.
+    pub fn ack_notes(&self, said: &str) {
+        let said: String = said.trim().chars().take(300).collect();
+        if said.is_empty() {
+            return;
+        }
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for n in st["notes"].as_array_mut().into_iter().flatten() {
+            if n.get("ack").is_none() {
+                n["ack"] = json!(said);
+            }
+        }
+    }
+    /// What finish said about each note; "checked": a check ran after it was read.
+    pub fn answer_notes(&self, answers: &[Value]) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let checks = st["checks"].as_u64().unwrap_or(0);
+        for a in answers {
+            let Some(i) = a["note"].as_u64().and_then(|i| i.checked_sub(1)) else {
+                continue;
+            };
+            if let Some(n) = st["notes"].get_mut(i as usize) {
+                n["status"] = a["status"].clone();
+                n["said"] = json!(a["said"].as_str().unwrap_or("").trim());
+                n["checked"] = json!(checks > n["checks"].as_u64().unwrap_or(0));
+            }
+        }
+    }
     /// Notes the person typed since the last call.
     pub fn new_notes(&self) -> Vec<String> {
         let all: Vec<String> = std::fs::read_to_string(self.dir.join("notes.jsonl"))
@@ -122,11 +177,18 @@ impl Live {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seen = st["notes"].as_array().map(|a| a.len()).unwrap_or(0);
         let fresh: Vec<String> = all.into_iter().skip(seen).collect();
+        let (step, checks) = (st["step"].clone(), st["checks"].clone());
         if let Some(notes) = st["notes"].as_array_mut() {
-            notes.extend(fresh.iter().map(|n| json!({ "text": n, "t": now() })));
+            notes.extend(
+                fresh
+                    .iter()
+                    .map(|n| json!({ "text": n, "t": now(), "step": step, "checks": checks })),
+            );
         }
+        let read = st["notes"].as_array().map_or(0, Vec::len);
         drop(st);
         if !fresh.is_empty() {
+            let _ = std::fs::write(self.dir.join("notes.seen"), read.to_string());
             self.flush(true);
         }
         fresh
@@ -198,5 +260,35 @@ mod think_clock_tests {
         let mut c = ThinkClock::default();
         c.other(t0 + Duration::from_secs(5));
         assert_eq!(c.ms(t0 + Duration::from_secs(9)), 0);
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    #[test]
+    fn a_note_no_run_read_carries_over_and_a_read_one_does_not() {
+        let d = std::env::temp_dir().join(format!("ov-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let add = |t: &str| {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(d.join("notes.jsonl"))
+                .unwrap();
+            writeln!(f, "{}", json!({ "text": t })).unwrap();
+        };
+        let a = Live::new(&d, "first", "new");
+        add("read");
+        assert_eq!(a.new_notes(), ["read"]);
+        add("never read");
+        // Stopped before reading the second; a reverted change brings back an older making.json.
+        std::fs::write(d.join("making.json"), r#"{"notes":[]}"#).unwrap();
+        let b = Live::new(&d, "go on", "new");
+        assert_eq!(b.new_notes(), ["never read"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

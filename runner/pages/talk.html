@@ -113,6 +113,7 @@ body:not(.inhome) .hint:empty{display:none}
 .ready b{display:block;font-size:13px}.ready span{font-size:12px;color:var(--mute)}
 .steer{align-self:flex-end;max-width:88%;border:1px dashed var(--line);color:var(--mute);padding:7px 11px;border-radius:12px;font-size:12.5px;white-space:pre-wrap}
 .steer small{display:block;color:var(--faint);font-size:11px}
+.steer.answered{border-style:solid}
 .bad{color:var(--bad)}
 .empty{color:var(--faint);font-size:12.5px;text-align:center;padding:30px 10px}
 .box{margin:0 14px 14px;border:1px solid var(--line);border-radius:20px;background:var(--card);padding:10px 10px 8px 12px;box-shadow:var(--shadow);flex:none}
@@ -201,6 +202,13 @@ function partsHtml(m) {
     return `<li><span class="st"></span>${esc(p)}</li>`;
   }).join("")}</ul>`;
 }
+// A note and where it stands: waiting, read, how the model took it, its answer.
+const noteHtml = (n, ended) => {
+  const line = n.status ? { done: n.checked ? "Done" : "Changed, not checked", partly: "Partly", not_done: "Not done" }[n.status] + (n.said ? " · " + n.said : "")
+    : n.t ? n.ack || (n.step != null ? "Read at step " + n.step : "Read")
+    : ended ? "Not read yet · it reads this when you continue or ask for a change" : "Waiting · it reads this after the current step";
+  return `<div class="steer${n.status ? " answered" : ""}">${esc(n.text)}<small>${esc(line)}</small></div>`;
+};
 // The first sentence, when there's more after it.
 const firstOf = t => {
   const s = String(t || "").trim(), f = (s.match(/^[\s\S]*?[.!?](?=\s|$)/) || [s])[0].split("\n")[0].trim();
@@ -288,8 +296,8 @@ function makingHtml(m) {
   // Once it's done, the closing summary says what it is: the plan's own
   // summary would say it twice.
   if (m.plan) h += `<div class="plan">${m.phase === "done" ? "" : sumHtml("plan:" + m.started, m.plan.summary)}${partsHtml(m)}</div>`;
-  for (const n of m.notes || []) h += `<div class="steer">${esc(n.text)}<small>Noted. Used from the next step.</small></div>`;
-  for (const n of pending.filter(p => !(m.notes || []).some(x => x.text === p))) h += `<div class="steer">${esc(n)}<small>Sent. Read after the current step.</small></div>`;
+  for (const n of m.notes || []) h += noteHtml(n);
+  for (const n of pending.filter(p => !(m.notes || []).some(x => x.text === p))) h += noteHtml({ text: n }, !WORKING.includes(m.phase));
   if (m.phase === "done") {
     if (thoughtFor(m)) h += foldHtml(m);
     if (m.unfinished) h += `<p class="summary">${esc(m.unfinished)} What it made so far is open beside this. If it works, save it; you can finish it later by asking for changes.</p>`;
@@ -344,6 +352,7 @@ function storyHtml() {
     const label = i === 0 ? "The first version" : e.request;
     const name = i === 0 ? "First version" : e.request;
     h += `<div class="you">${esc(e.request)}<span class="when">${when(e.t)}</span></div><div class="oa">${who()}`;
+    for (const n of e.notes || []) h += noteHtml(n);
     if (e.summary) h += sumHtml("story:" + (e.t || i), e.summary);
     // After going back, the version gone back to is the one in use.
     const isLive = live && live.label.replace(/^Back to: /, "") === label;

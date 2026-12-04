@@ -49,7 +49,7 @@ pub fn run_shown(
             live.set_now("part", json!(parts + 1));
             // The app's story: each request and what came of it.
             let entry = json!({ "kind": st["kind"], "request": shown, "summary": f.summary, "name": f.name, "t": now(),
-                                "minutes": live.get("minutes"), "steps": st["step"], "usd": live.get("usd") });
+                                "minutes": live.get("minutes"), "steps": st["step"], "usd": live.get("usd"), "notes": st["notes"] });
             use std::io::Write;
             if let Ok(mut o) = std::fs::OpenOptions::new()
                 .create(true)
@@ -260,6 +260,7 @@ pub(super) fn run_live(
         let at = std::time::Instant::now();
         think.other(at);
         live.set("think_ms", json!(think.ms(at)));
+        live.ack_notes(&said);
         let dollars = client.cost(&model(), &t.usage);
         job_spent = add_spend(job, dollars, &t.usage)?;
         usd += dollars;
@@ -363,9 +364,17 @@ pub(super) fn run_live(
             };
             results.push(json!({ "type": "text", "text": format!("You have {WRAP_UP} steps left.{icon} Stop polishing: fix only what is broken, then call finish.") }));
         }
-        // Notes the person typed while it worked go in with the results.
-        for n in live.new_notes() {
-            results.push(json!({ "type": "text", "text": format!("The person added a note while you work: {n}\nTake it into account from now on.") }));
+        // Notes the person typed while it worked go in with the results. One
+        // that came in as it finished reopens the build, so none goes unread.
+        let fresh = live.new_notes();
+        let first = live.get("notes").as_array().map_or(0, Vec::len) - fresh.len();
+        if !fresh.is_empty() && turn < MAX_TURNS && finished.take().is_some() {
+            results.push(json!({ "type": "text", "text": "Not finished yet: the person added a note just now. Handle it, then call finish again." }));
+        }
+        for (i, n) in fresh.iter().enumerate() {
+            let k = first + i + 1;
+            log(&json!({ "note": k, "turn": turn, "text": n }));
+            results.push(json!({ "type": "text", "text": format!("Note {k} from the person: \"{n}\"\nStart your reply with one line on how you read it. Answer it in finish.") }));
         }
         messages.push(json!({ "role": "user", "content": results }));
         if finished.is_some() && t.stop_reason != "max_tokens" {
