@@ -206,7 +206,7 @@ fn main() {
         .manage(Jobs::default())
         .manage(Inbox::default())
         .manage(powers::Tray(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, close_sheet, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
+        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, close_sheet, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "change" | "versions" => show_talk(app, true),
             "share" => {
@@ -359,7 +359,7 @@ fn main() {
             }
             b = if manager { b.initialization_script(oa_bridge("OpenVaffel")) } else { b.initialization_script(bridge()) };
             if let Some(report) = checking.clone() {
-                b = b.initialization_script(CHECK).visible(false).focused(false).skip_taskbar(true);
+                b = b.initialization_script(CHECK).initialization_script(FRAMES).visible(false).focused(false).skip_taskbar(true);
                 // A page that never finishes loading still gets a report.
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -379,6 +379,8 @@ fn main() {
                 let arriving = !making && install_fx::arriving(app.handle(), &folder);
                 let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).visible(!arriving).build()?;
                 let ab = wire!(tauri::webview::WebviewBuilder::new("app", url("/index.html"))).initialization_script(bridge());
+                // Not while it is being made: half-written files throw as they land.
+                let ab = if making { ab } else { ab.initialization_script(GUARD) };
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
                 let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));
                 win.add_child(tb, tauri::LogicalPosition::new(start_w, 0.0), tauri::LogicalSize::new(TALK_W, start_h))?;

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::serve::{not_found, policy, respond, serve_dir, url};
+use crate::serve::{not_found, policy, respond, serve_dir, url, FRAMES};
 
 const DESK: &str = include_str!("snap/desk.js");
 const UI: &str = include_str!("snap/ui.js");
@@ -88,7 +88,7 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     // test pointer is set up once the page's elements exist.
     let init = format!(
         "(() => {{ const __post = (p, b) => {{ try {{ fetch(p, {{ method: 'POST', body: b, keepalive: true }}).catch(() => {{}}); }} catch (e) {{}} }};\n\
-         window.__oaLog = m => __post('/__snap/log', String(m)); window.__oaPost = __post; const __f = window.fetch.bind(window); window.__oaFetch = (p, o) => __f(p, o); }})();\n{desk}\n\
+         window.__oaLog = m => __post('/__snap/log', String(m)); window.__oaPost = __post; const __f = window.fetch.bind(window); window.__oaFetch = (p, o) => __f(p, o); }})();\n{desk}\n{FRAMES}\n\
          (() => {{ const go = () => {{ {UI} }}; if (document.readyState === 'loading') addEventListener('DOMContentLoaded', go); else go(); }})();"
     );
 
