@@ -70,14 +70,18 @@ body:not(.inhome) .hint:empty{display:none}
 .parts li{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--mute)}
 .parts li .st{width:15px;height:15px;flex:none;border-radius:50%;border:1.5px solid var(--line);display:grid;place-items:center}
 .parts li.done{color:var(--fg)}
-.parts li.done .st{background:var(--accent);border-color:var(--accent)}
-.parts li.done .st::after{content:"";width:6px;height:3.5px;border-left:1.6px solid var(--bg);border-bottom:1.6px solid var(--bg);transform:rotate(-45deg) translate(1px,-1px)}
+.parts li.done .st{--c:#F6B93B}
 .parts li.now{color:var(--fg);font-weight:500}
-.parts li.now .st{border-color:var(--accent);border-top-color:transparent;animation:spin 1s linear infinite}
-.parts li .note{margin-left:auto;color:var(--faint);font-weight:400;font-size:11.5px;font-variant-numeric:tabular-nums}
+/* The working step: a small Vaffel hopping onto its right side, a quarter turn a hop. */
+.parts li.now .st,.status .spin,.parts li.done .st{border:0;border-radius:0;background:var(--c,#F6B93B);-webkit-mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%201024%201024%22%3E%3Cpath%20fill-rule%3D%22evenodd%22%20fill%3D%22%23000%22%20d%3D%22M240%200H784A240%20240%200%200%201%201024%20240V784A240%20240%200%200%201%20784%201024H240A240%20240%200%200%201%200%20784V240A240%20240%200%200%201%20240%200ZM368.6%20378.9H368.59999999999997A56.3%2056.3%200%200%201%20424.9%20435.2V527.4000000000001A56.3%2056.3%200%200%201%20368.59999999999997%20583.7H368.6A56.3%2056.3%200%200%201%20312.3%20527.4000000000001V435.2A56.3%2056.3%200%200%201%20368.6%20378.9ZM655.3%20378.9H655.3000000000001A56.3%2056.3%200%200%201%20711.6%20435.2V527.4000000000001A56.3%2056.3%200%200%201%20655.3000000000001%20583.7H655.3A56.3%2056.3%200%200%201%20599%20527.4000000000001V435.2A56.3%2056.3%200%200%201%20655.3%20378.9Z%22/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%201024%201024%22%3E%3Cpath%20fill-rule%3D%22evenodd%22%20fill%3D%22%23000%22%20d%3D%22M240%200H784A240%20240%200%200%201%201024%20240V784A240%20240%200%200%201%20784%201024H240A240%20240%200%200%201%200%20784V240A240%20240%200%200%201%20240%200ZM368.6%20378.9H368.59999999999997A56.3%2056.3%200%200%201%20424.9%20435.2V527.4000000000001A56.3%2056.3%200%200%201%20368.59999999999997%20583.7H368.6A56.3%2056.3%200%200%201%20312.3%20527.4000000000001V435.2A56.3%2056.3%200%200%201%20368.6%20378.9ZM655.3%20378.9H655.3000000000001A56.3%2056.3%200%200%201%20711.6%20435.2V527.4000000000001A56.3%2056.3%200%200%201%20655.3000000000001%20583.7H655.3A56.3%2056.3%200%200%201%20599%20527.4000000000001V435.2A56.3%2056.3%200%200%201%20655.3%20378.9Z%22/%3E%3C/svg%3E") center/contain no-repeat;}
+.parts li.now .st,.status .spin{transform-origin:50% 50%;animation:hop 2.8s ease-in-out infinite}
+@keyframes hop{0%{transform:translateY(0) rotate(0deg)}12.5%{transform:translateY(-30%) rotate(45deg)}20%{transform:translateY(0) rotate(90deg)}25%{transform:translateY(0) rotate(90deg)}37.5%{transform:translateY(-30%) rotate(135deg)}45%{transform:translateY(0) rotate(180deg)}50%{transform:translateY(0) rotate(180deg)}62.5%{transform:translateY(-30%) rotate(225deg)}70%{transform:translateY(0) rotate(270deg)}75%{transform:translateY(0) rotate(270deg)}87.5%{transform:translateY(-30%) rotate(315deg)}95%{transform:translateY(0) rotate(360deg)}100%{transform:translateY(0) rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.parts li.now .st,.status .spin{animation:none}}
+.parts li .note{margin-left:auto;padding-left:6px;flex:none;white-space:nowrap;color:var(--faint);font-weight:400;font-size:11.5px;font-variant-numeric:tabular-nums}
+.parts li .pt{flex:1;min-width:0}
 @keyframes spin{to{transform:rotate(360deg)}}
 .status{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:12px}
-.status .spin{width:11px;height:11px;flex:none;border-radius:50%;border:1.6px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite}
+.status .spin{width:13px;height:13px;flex:none}
 .summary{-webkit-user-select:text;user-select:text}
 /* One line first; a click opens the rest in place. */
 .zoom{cursor:default}
@@ -171,6 +175,8 @@ const run = req => new Promise(async res => {
   catch (e) { res({ error: String(e) }); }
 });
 const WORKING = ["planning", "building", "checking"];
+// Each step's Vaffel has its own colour while it works; done, it's Vaffel yellow.
+const STEP_COLOURS = ["#FF7A59", "#4FA3FF", "#34C38F", "#A07BFF", "#FF6FAE", "#22C3C3", "#8BC34A", "#FF9F43"];
 // A finished draft, not being saved or thrown away: it can still be changed.
 const readyForChange = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
 
@@ -191,7 +197,7 @@ function partsHtml(m) {
     const zoom = can ? ` can${open ? " opened" : ""}" data-zoom="${key}" role="button" tabindex="0" aria-expanded="${!!open}` : "";
     const more = open ? `<li class="pd${opening === key ? " anim" : ""}">${(st.did || []).map(d => `<div>${esc(d)}</div>`).join("")}${(st.files || []).length ? `<div class="files">${st.files.map(esc).join("  ")}</div>` : ""}</li>` : "";
     if (done || n < cur) return `<li class="done${zoom}"><span class="st"></span>${esc(p)}${can ? CV : ""}</li>` + more;
-    if (n === cur && WORKING.includes(m.phase)) return `<li class="now${zoom}"><span class="st"></span>${esc(p)}<span class="note">${m.phase === "checking" ? "checking" : m.kb ? m.kb + " KB" : ""}</span>${can ? CV : ""}</li>` + more;
+    if (n === cur && WORKING.includes(m.phase)) return `<li class="now${zoom}"><span class="st" style="--c:${STEP_COLOURS[(n - 1) % STEP_COLOURS.length]}"></span><span class="pt">${esc(p)}</span><span class="note">${m.phase === "checking" ? "checking" : m.kb ? m.kb + " KB" : ""}</span>${can ? CV : ""}</li>` + more;
     return `<li><span class="st"></span>${esc(p)}</li>`;
   }).join("")}</ul>`;
 }
@@ -374,8 +380,9 @@ function render() {
     th.querySelectorAll(".fold[data-k] .all").forEach(a => { const k = a.parentElement.dataset.k; if (k in pastTops) a.scrollTop = pastTops[k]; });
     const all = th.querySelector(".fold:not([data-k]) .all");
     if (all && was) all.scrollTop = wasEnd ? all.scrollHeight : wasTop;
-    // Rebuilt spinners carry on from the same clock instead of restarting.
-    const phase = -(performance.now() % 1000) + "ms";
+    // A rebuilt Vaffel carries on from the same clock instead of restarting
+    // (2800 ms: the hop's four quarter turns).
+    const phase = -(performance.now() % 2800) + "ms";
     th.querySelectorAll(".parts li.now .st, .status .spin").forEach(e => e.style.animationDelay = phase);
     th.scrollTop = follow ? th.scrollHeight : top;
   }

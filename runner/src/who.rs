@@ -380,7 +380,10 @@ pub(crate) fn go_home(app: &AppHandle, saved: Option<&str>) {
     if let Some(m) = app.get_webview("main") {
         let note = json!({ "saved": saved });
         let _ = m.eval(format!("window.__home && window.__home({note})"));
-        let _ = m.set_focus();
+        // A saved app has just come to the front: leave it there.
+        if saved.is_none() {
+            let _ = m.set_focus();
+        }
     }
 }
 
@@ -512,6 +515,78 @@ pub(crate) fn layout(app: &AppHandle) {
     }
 }
 
+/// Whether a draft's first build is still on its first step (or planning),
+/// when its pages are the builder's own tests, not yet the app. A later
+/// round starts at step one too, but there's an app to show by then.
+pub(crate) fn cooking(folder: &Path) -> bool {
+    let later = ["rounds.jsonl", "first_ended.txt"]
+        .iter()
+        .any(|f| folder.join(f).exists());
+    !later && first_step(&read_json(&folder.join("making.json")))
+}
+
+fn first_step(m: &Value) -> bool {
+    building(m) && m["part"].as_u64().unwrap_or(0) <= 1
+}
+
+/// The Dock icon follows the shown draft's build: cooking while it runs; a
+/// toasted or grey Vaffel (set by `ended`) stays until the window is looked
+/// at. With `m` None, only that last part.
+fn settle_dock(app: &AppHandle, m: Option<&Value>) {
+    use crate::dock::{mood, set, Mood};
+    let looking = app
+        .get_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let waiting = matches!(mood(), Mood::Done | Mood::Failed);
+    match m {
+        Some(m) if building(m) => set(app, Mood::Cooking),
+        Some(_) if !waiting || looking => set(app, Mood::Plain),
+        None if waiting && looking => set(app, Mood::Plain),
+        // Back Home mid-build: only the window's draft is followed.
+        None if mood() == Mood::Cooking => set(app, Mood::Plain),
+        _ => {}
+    }
+}
+
+/// A build in OpenVaffel's window has ended while the person is elsewhere:
+/// a notification and one Dock bounce (a taskbar flash on Windows). Nothing
+/// when they're looking at it, or when they stopped it themselves.
+fn ended(app: &AppHandle, name: &str, phase: &str) {
+    let Some(w) = app.get_window("main") else {
+        return;
+    };
+    if w.is_focused().unwrap_or(true) {
+        return;
+    }
+    let (title, body) = match phase {
+        "done" => (format!("{name} is ready"), "Try it, then Save as App."),
+        "failed" => (
+            format!("{name} stopped"),
+            "Open OpenVaffel to see what happened.",
+        ),
+        _ => return,
+    };
+    crate::dock::set(
+        app,
+        if phase == "done" {
+            crate::dock::Mood::Done
+        } else {
+            crate::dock::Mood::Failed
+        },
+    );
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+    let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+}
+
+/// Whether a build is under way (planning, building or checking).
+pub(crate) fn building(m: &Value) -> bool {
+    ["planning", "building", "checking"]
+        .iter()
+        .any(|p| m["phase"] == *p)
+}
+
 /// Keeps the shown draft's page and menu in step with its build: reloads as
 /// files are written, replays the test pointer, enables Save as App and
 /// Discard once it's done, and goes Home once it's saved or discarded.
@@ -521,9 +596,15 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
         let (mut files_seq, mut ghost_seq, mut ghost_cleared) = (0u64, 0u64, false);
         let mut title = String::new();
         let mut reload_at: Option<std::time::Instant> = None;
+        let mut was_cooking = false;
+        // A reload the waiting page itself needs (cooking began or ended).
+        let mut must_reload = false;
+        // The build's phase as last seen, to tell when it ends.
+        let mut phase = String::new();
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let Some(d) = app.state::<Who>().shown() else {
+                settle_dock(&app, None);
                 current = None;
                 let _ = save.set_enabled(false);
                 let _ = discard.set_enabled(false);
@@ -534,6 +615,10 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
                 current = Some(folder.clone());
                 (files_seq, ghost_seq, ghost_cleared, reload_at) = (0, 0, false, None);
                 title.clear();
+                phase = read_json(&folder.join("making.json"))["phase"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
             }
             let moved = folder.with_extension("moved");
             if moved.exists() {
@@ -578,12 +663,27 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
                     let _ = w.set_title(&title);
                 }
             }
+            settle_dock(&app, Some(&m));
+            let now = m["phase"].as_str().unwrap_or_default();
+            if now != phase {
+                if building(&json!({ "phase": phase })) {
+                    ended(&app, name, now);
+                }
+                phase = now.to_string();
+            }
             let ready = m["phase"] == "done"
                 && !folder.with_extension("keep").exists()
                 && !folder.with_extension("discard").exists();
             let _ = save.set_enabled(ready);
             let _ = discard.set_enabled(ready);
             let view = app.get_webview("app");
+            // The first step done: from the Vaffel to the app.
+            let cooking = cooking(&folder);
+            if cooking != was_cooking {
+                was_cooking = cooking;
+                must_reload = true;
+                reload_at = Some(std::time::Instant::now());
+            }
             let fs = m["files_seq"].as_u64().unwrap_or(0);
             if fs != files_seq {
                 files_seq = fs;
@@ -597,7 +697,7 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
                 }
             }
             let gs = m["ghost"]["seq"].as_u64().unwrap_or(0);
-            if gs != ghost_seq && m["phase"] != "done" {
+            if gs != ghost_seq && m["phase"] != "done" && !cooking {
                 ghost_seq = gs;
                 if let Some(a) = &view {
                     let _ = a.eval(ghost_js(&m["ghost"]));
@@ -605,6 +705,12 @@ pub(crate) fn watch(app: AppHandle, save: MenuItem<tauri::Wry>, discard: MenuIte
             }
             if reload_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(900)) {
                 reload_at = None;
+                // While the Vaffel cooks the preview shows the waiting page,
+                // which the build's writing doesn't change: a reload would
+                // only cut the game short.
+                if cooking && !std::mem::take(&mut must_reload) {
+                    continue;
+                }
                 if let Some(a) = &view {
                     let on = a
                         .app_handle()
@@ -810,5 +916,30 @@ mod tests {
                 assert!(!src.contains(bad), "{name} uses {bad}: go through Who");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cooking_tests {
+    use serde_json::json;
+
+    #[test]
+    fn the_vaffel_stays_through_planning_and_the_first_step_only() {
+        let at =
+            |phase: &str, part: u64| super::first_step(&json!({ "phase": phase, "part": part }));
+        assert!(super::first_step(&json!({ "phase": "planning" })));
+        assert!(at("building", 1) && at("checking", 1));
+        assert!(!at("building", 2) && !at("done", 1) && !at("failed", 1) && !at("stopped", 1));
+    }
+
+    #[test]
+    fn a_later_round_shows_the_app() {
+        let dir = std::env::temp_dir().join(format!("oa-cooking-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("making.json"), r#"{"phase":"building","part":1}"#).unwrap();
+        assert!(super::cooking(&dir));
+        std::fs::write(dir.join("rounds.jsonl"), "{}\n").unwrap();
+        assert!(!super::cooking(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

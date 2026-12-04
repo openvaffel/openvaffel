@@ -178,7 +178,10 @@ pub(crate) fn serve_dir(dir: &Path, rel: &str, csp: &str) -> Reply {
     let path = dir.join(rel);
     if rel == "index.html" && !path.exists() {
         return respond(
-            WAITING_PAGE.as_bytes().to_vec(),
+            crate::waiting_page(
+                dir.parent()
+                    .is_some_and(|d| crate::who::building(&read_json(&d.join("making.json")))),
+            ),
             "text/html",
             &policy(false),
         );

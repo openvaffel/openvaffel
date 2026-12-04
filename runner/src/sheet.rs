@@ -121,6 +121,8 @@ fn open_card(app: &AppHandle, name: &str, icon: Option<String>) -> bool {
     };
     crate::who::layout(app);
     let _ = card.set_focus();
+    // Ready the install moment while the person reads the card.
+    crate::install_fx::warm(app);
     true
 }
 
