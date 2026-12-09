@@ -75,16 +75,40 @@ fn start_helper(helper: &Path, env: &[(String, String)]) -> std::io::Result<()> 
         .map(drop)
 }
 
+/// The Helper to start: the one this app was made with, or, when
+/// OpenVaffel has moved since (until it next opens and brings its apps up
+/// to date), the one in the OpenVaffel Launch Services knows.
+pub(crate) fn helper_path(me: &App) -> Option<PathBuf> {
+    let recorded = me.helper.as_deref()?;
+    if recorded.exists() {
+        return Some(recorded.to_path_buf());
+    }
+    let prefix = me
+        .env
+        .iter()
+        .find(|(k, _)| k == "OPENVAFFEL_ID_PREFIX")
+        .map_or(openvaffel_platform::names::ID_PREFIX, |(_, v)| v.as_str());
+    let app = openvaffel_platform::app_with_id(&format!("{prefix}manager"))?;
+    Some(openvaffel_platform::shipped_in(&app)?.helper)
+}
+
+/// Whether this is a downloaded OpenVaffel running from the disk image or a
+/// translocated copy: it then never starts or replaces a Helper.
+fn misplaced() -> bool {
+    static MISPLACED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MISPLACED.get_or_init(|| {
+        openvaffel_platform::shipped().is_some_and(|s| openvaffel_platform::temporary_place(&s.app))
+    })
+}
+
 /// A connection to the Helper, starting it if nothing answers.
 fn connect_or_start(me: &App, root: &Path) -> Result<openvaffel_platform::ipc::Conn, String> {
     use openvaffel_platform::ipc;
     if let Ok(s) = ipc::connect(root) {
         return Ok(s);
     }
-    let helper = me
-        .helper
-        .as_deref()
-        .ok_or("this app doesn't know where OpenVaffel is")?;
+    let helper = helper_path(me).ok_or("this app doesn't know where OpenVaffel is")?;
+    let helper = helper.as_path();
     start_helper(helper, &me.env)
         .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
     for _ in 0..50 {
@@ -113,7 +137,8 @@ fn handed_over(
     // Let go first, so a Helper stepping aside isn't left waiting on a
     // connection that never asks anything.
     drop(stream);
-    if let Some(helper) = me.helper.as_deref() {
+    if let Some(helper) = helper_path(me) {
+        let helper = helper.as_path();
         let start = || start_helper(helper, &me.env);
         let outcome =
             openvaffel_platform::handover::ensure(root, helper, &start, Duration::from_secs(5));
@@ -137,6 +162,9 @@ pub(crate) fn helper_request(
     job: &Arc<Mutex<Job>>,
 ) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
+    if misplaced() {
+        return Err(openvaffel_platform::MOVE_TO_APPLICATIONS.into());
+    }
     let root = root(me);
     let mut stream = connect_or_start(me, &root)?;
     if me.manager {

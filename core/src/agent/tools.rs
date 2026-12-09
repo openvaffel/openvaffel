@@ -394,15 +394,15 @@ fn shrink_png(from: &Path, to: &Path, max: u32) -> Result<()> {
 
 /// The builder's eyes: the Runner in snap mode (runner/src/snap.rs), or a
 /// stand-in taking the same arguments (OPENVAFFEL_SNAP, for tests).
-pub(super) fn snap_command() -> Command {
-    match openvaffel_platform::names::var("SNAP") {
+pub(super) fn snap_command() -> Result<Command> {
+    Ok(match openvaffel_platform::names::var("SNAP") {
         Ok(p) => Command::new(p),
         Err(_) => {
-            let mut c = Command::new(paths::runner_exe());
+            let mut c = Command::new(paths::runner_exe()?);
             c.arg("--snap");
             c
         }
-    }
+    })
 }
 
 pub(super) fn check_tool(
@@ -441,7 +441,7 @@ pub(super) fn check_tool(
         .get("appearance")
         .and_then(Value::as_str)
         .unwrap_or("light");
-    let out = snap_command()
+    let out = snap_command()?
         .arg(ws.join("app"))
         .arg(&shot)
         .args([&w, &h])

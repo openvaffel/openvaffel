@@ -6,7 +6,9 @@
 //! <root>/apps/<id>/data/           what the app saved (never touched by changes)
 //! <root>/apps/<id>/history/<n>/    earlier versions of the code, for undo
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, bail, Result};
 
 /// `OPENVAFFEL_ROOT` when set, else the OpenVaffel folder in the app data
 /// folder (where an OpenAs folder from before the rename moves, the first
@@ -42,20 +44,73 @@ pub fn in_install_dir(path: &std::path::Path) -> bool {
 }
 
 /// The prebuilt Runner that installs copy (Runner.app, or the Runner folder
-/// on Windows). In development it sits in the workspace's target folder; a
-/// release ships it inside OpenVaffel.
-pub fn runner_bundle() -> PathBuf {
+/// on Windows): `OPENVAFFEL_RUNNER`, else the one a downloaded OpenVaffel
+/// carries in its bundle, else the one beside this program or one folder up
+/// (an installed OpenVaffel on Windows keeps `Runner` beside openvaffel.exe;
+/// a source build keeps it in target, above target/release/openvaffel).
+pub fn runner_bundle() -> Result<PathBuf> {
     if let Ok(r) = openvaffel_platform::names::var("RUNNER") {
-        return PathBuf::from(r);
+        return Ok(PathBuf::from(r));
     }
-    openvaffel_platform::runner_bundle_in(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target"),
-    )
+    let exe = openvaffel_platform::canonical(&std::env::current_exe()?);
+    runner_for(&exe)
+}
+
+/// The Runner for the program at `exe`. One inside a downloaded OpenVaffel
+/// is trusted by its signature (the same developer's as the Helper's), not
+/// by who owns it: an app in /Applications may belong to another account
+/// on the Mac. Any other must belong to this user, as nobody else may
+/// change what OpenVaffel copies and runs.
+fn runner_for(exe: &Path) -> Result<PathBuf> {
+    if let Some(shipped) = openvaffel_platform::bundle_of(exe)
+        .as_deref()
+        .and_then(openvaffel_platform::shipped_in)
+    {
+        if let Some(team) = openvaffel_platform::signing_team(&shipped.helper) {
+            if openvaffel_platform::signing_team(&shipped.runner).as_deref() != Some(&*team) {
+                bail!(
+                    "{} isn't signed by OpenVaffel's developer, or it was changed",
+                    shipped.runner.display()
+                );
+            }
+        }
+        return Ok(shipped.runner);
+    }
+    runner_home_of(exe)
+        .map(|dir| openvaffel_platform::runner_bundle_in(&dir))
+        .ok_or_else(|| {
+            anyhow!(
+                "no Runner beside {} (build it with runner/scripts/bundle_mac.sh, \
+                 or set OPENVAFFEL_RUNNER)",
+                exe.display()
+            )
+        })
 }
 
 /// The Runner program itself, used for the load check.
-pub fn runner_exe() -> PathBuf {
-    openvaffel_platform::exe_in(&runner_bundle())
+pub fn runner_exe() -> Result<PathBuf> {
+    Ok(openvaffel_platform::exe_in(&runner_bundle()?))
+}
+
+/// The folder holding the prebuilt Runner beside this program (see
+/// `runner_bundle`). Found from the program, so no build machine's paths
+/// are written into it.
+pub fn runner_home() -> Option<PathBuf> {
+    runner_home_of(&std::env::current_exe().ok()?)
+}
+
+/// `exe`'s folder or the one above it, whichever holds a Runner that only
+/// this user can change.
+fn runner_home_of(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .take(2)
+        .find(|dir| {
+            let runner = openvaffel_platform::runner_bundle_in(dir);
+            openvaffel_platform::only_mine(&runner)
+                && openvaffel_platform::only_mine(&openvaffel_platform::exe_in(&runner))
+        })
+        .map(Path::to_path_buf)
 }
 
 /// The `openvaffel` program that serves as the Helper: the one running now when
@@ -74,4 +129,82 @@ pub fn helper_exe(current: &std::path::Path) -> PathBuf {
 /// Where the Helper of this setup listens (a socket, or a pipe on Windows).
 pub fn socket() -> PathBuf {
     openvaffel_platform::ipc::address(&root())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ov-paths-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// A stand-in Runner in `dir` with only its program.
+    fn runner_in(dir: &Path) -> PathBuf {
+        let runner = openvaffel_platform::runner_bundle_in(dir);
+        let exe = openvaffel_platform::exe_in(&runner);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        runner
+    }
+
+    /// Beside the program (an install) or one up (a source build), and
+    /// nowhere else: not two up, and never a path relative to where it runs.
+    #[test]
+    fn the_runner_is_found_beside_the_program_or_one_folder_up() {
+        let d = scratch("home");
+        runner_in(&d.join("install"));
+        assert_eq!(
+            runner_home_of(&d.join("install/openvaffel")),
+            Some(d.join("install"))
+        );
+        runner_in(&d.join("target"));
+        assert_eq!(
+            runner_home_of(&d.join("target/release/openvaffel")),
+            Some(d.join("target"))
+        );
+        assert_eq!(runner_home_of(&d.join("target/debug/deps/x")), None);
+        assert_eq!(runner_home_of(Path::new("openvaffel")), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The Runner inside a downloaded OpenVaffel is used whoever owns it
+    /// (here: one others may change, as stands in for another account's).
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_downloaded_openvaffels_runner_is_trusted_by_signature_not_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("shipped");
+        let helpers = d.join("OpenVaffel.app/Contents/Helpers");
+        let runner = runner_in(&helpers);
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o777)).unwrap();
+        for exe in ["MacOS/OpenVaffel", "Helpers/openvaffel"] {
+            let exe = d.join("OpenVaffel.app/Contents").join(exe);
+            assert_eq!(runner_for(&exe).unwrap(), runner);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn without_a_runner_there_is_an_error_not_a_guess() {
+        let d = scratch("none");
+        let e = runner_for(&d.join("target/release/openvaffel")).unwrap_err();
+        assert!(e.to_string().starts_with("no Runner beside"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_runner_others_may_change_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("writable");
+        let runner = runner_in(&d);
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(runner_home_of(&d.join("openvaffel")), None);
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(runner_home_of(&d.join("openvaffel")), Some(d.clone()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

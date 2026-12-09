@@ -1,10 +1,14 @@
 #!/bin/bash
 # Wraps the release binary as the prebuilt Runner.app that install copies.
+# bundle_mac.sh [runner binary] [folder to put Runner.app in]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-R="$root/target/Runner.app/Contents"
-rm -rf "$root/target/Runner.app"; mkdir -p "$R/MacOS" "$R/Resources"
-cp "$root/target/release/runner" "$R/MacOS/Runner"
+target="${CARGO_TARGET_DIR:-$root/target}"
+exe="${1:-$target/release/runner}"
+out="${2:-$target}/Runner.app"
+R="$out/Contents"
+rm -rf "$out"; mkdir -p "$R/MacOS" "$R/Resources"
+cp "$exe" "$R/MacOS/Runner"
 cat > "$R/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,5 +27,5 @@ cat > "$R/Info.plist" <<P
 <key>NSMicrophoneUsageDescription</key><string>This app uses the microphone only when you ask it to.</string>
 </dict></plist>
 P
-codesign --force --sign - "$root/target/Runner.app"
-echo "$root/target/Runner.app"
+codesign --force --sign - "$out"
+echo "$out"

@@ -69,7 +69,7 @@ pub fn wanted_hosts(problems: &[String]) -> Vec<String> {
 pub fn run(folder: &Path) -> Result<Report> {
     let report = folder.join(".check.json");
     let _ = std::fs::remove_file(&report);
-    let mut child = Command::new(paths::runner_exe())
+    let mut child = Command::new(paths::runner_exe()?)
         .arg("--check")
         .arg(folder)
         .arg("--report")

@@ -65,7 +65,22 @@ fn trusted_copy(bundle: &Path, recorded: Option<&str>) -> bool {
 }
 
 pub fn manager_record() -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(paths::root().join("manager.json")).ok()?).ok()
+    manager_record_in(&paths::root())
+}
+
+pub fn manager_record_in(root: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(root.join("manager.json")).ok()?).ok()
+}
+
+/// Records `app` as the manager of the setup at `root`: the one copy
+/// trusted to make apps, while its code hash is still `cdhash`.
+pub fn record_manager(root: &Path, app: &Path, cdhash: Option<&str>) -> Result<()> {
+    let record = json!({ "installed": app, "cdhash": cdhash });
+    std::fs::write(
+        root.join("manager.json"),
+        serde_json::to_string_pretty(&record)?,
+    )?;
+    Ok(())
 }
 
 fn identify(conn: &Conn) -> Result<Caller> {
@@ -93,7 +108,18 @@ fn identify(conn: &Conn) -> Result<Caller> {
             return Ok(Caller::App(info.id));
         }
     }
-    bail!(
+    Err(untrusted(&bundle))
+}
+
+/// Why a caller's app isn't trusted: a downloaded OpenVaffel opened from a
+/// place it can't stay is told to move; anything else is a stranger.
+fn untrusted(bundle: &Path) -> anyhow::Error {
+    if openvaffel_platform::shipped_in(bundle).is_some()
+        && openvaffel_platform::temporary_place(bundle)
+    {
+        return anyhow!(openvaffel_platform::MOVE_TO_APPLICATIONS);
+    }
+    anyhow!(
         "{} is not an app OpenVaffel installed (or it was modified)",
         bundle.display()
     )
@@ -537,6 +563,16 @@ fn read_request(conn: &Conn) -> Result<Option<String>> {
 }
 
 pub fn serve() -> Result<()> {
+    // A downloaded OpenVaffel opened from the disk image or a translocated
+    // copy never serves: the real Helper keeps running, and its window says
+    // to move it.
+    let shipped = openvaffel_platform::shipped();
+    if shipped
+        .as_ref()
+        .is_some_and(|s| openvaffel_platform::temporary_place(&s.app))
+    {
+        bail!(openvaffel_platform::MOVE_TO_APPLICATIONS);
+    }
     let listener = match Listener::bind(&paths::root()) {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => bail!("a Helper is already running"),
         r => r.context("opening the Helper's socket")?,
@@ -549,6 +585,13 @@ pub fn serve() -> Result<()> {
         exe,
         pid: std::process::id(),
     };
+    // A downloaded OpenVaffel is the manager wherever it is now (moved, or
+    // updated in place), before its window's first request is answered.
+    if let Some(shipped) = &shipped {
+        if let Err(e) = crate::own_shipped(&paths::root(), shipped, false) {
+            eprintln!("{e}");
+        }
+    }
     let helper = Arc::new(Shared {
         listener,
         me,
@@ -685,6 +728,22 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_downloaded_openvaffel_in_a_temporary_place_is_told_to_move() {
+        let tmp = std::env::temp_dir().join(format!("ov-untrusted-{}", std::process::id()));
+        let app = tmp.join("AppTranslocation/0A1B/d/OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        // Not a downloaded OpenVaffel (no Helper): a stranger, wherever it is.
+        assert!(untrusted(&app).to_string().contains("is not an app"));
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        assert_eq!(
+            untrusted(&app).to_string(),
+            openvaffel_platform::MOVE_TO_APPLICATIONS
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn requests_are_read_into_their_shapes() {

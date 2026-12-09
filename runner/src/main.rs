@@ -212,7 +212,7 @@ fn main() {
             "share" => {
                 // One file with the app's code and icon (never its data), shown in Finder.
                 let me = app.state::<App>();
-                let (Some(helper), id, env) = (me.helper.clone(), me.app_id(), me.env.clone()) else { return };
+                let (Some(helper), id, env) = (helper::helper_path(&me), me.app_id(), me.env.clone()) else { return };
                 std::thread::spawn(move || {
                     let out = std::process::Command::new(&helper).arg("share").arg(&id).envs(env).output();
                     match out {

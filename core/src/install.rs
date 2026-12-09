@@ -223,30 +223,17 @@ fn helper() -> Option<PathBuf> {
         .map(|exe| paths::helper_exe(&exe))
 }
 
-/// Apps opened from the Finder or Start menu get no environment, so a
-/// non-default setup (a test root) travels in the copy and on to the Helper
-/// it starts.
-fn carried_env() -> Vec<(String, String)> {
-    openvaffel_platform::CARRIED_ENV
-        .iter()
-        .filter_map(|var| {
-            let name = var.strip_prefix("OPENVAFFEL_")?;
-            Some((var.to_string(), openvaffel_platform::names::env(name)?))
-        })
-        .collect()
-}
-
 /// What a copy installed now is made from: the Runner's program (its bytes),
 /// the Helper it points at and the settings it carries. A copy whose
 /// recorded key differs is out of date (an update brought a new Runner, or
 /// OpenVaffel now runs from another folder). None when the Runner is missing.
 pub fn copy_key() -> Option<String> {
-    let runner = openvaffel_platform::file_sha256(&paths::runner_exe())?;
+    let runner = openvaffel_platform::file_sha256(&paths::runner_exe().ok()?)?;
     let helper = helper().map(|h| h.to_string_lossy().into_owned());
     let made_from = serde_json::json!({
         "runner": runner,
         "helper": helper,
-        "env": carried_env(),
+        "env": openvaffel_platform::carried_env(),
     });
     Some(openvaffel_platform::sha256(
         made_from.to_string().as_bytes(),
@@ -266,7 +253,7 @@ pub fn install_as(
     svg: &str,
     manager: bool,
 ) -> Result<PathBuf> {
-    let runner = paths::runner_bundle();
+    let runner = paths::runner_bundle()?;
     if !runner.exists() {
         bail!(
             "no Runner at {} (build it first: see the README)",
@@ -277,8 +264,7 @@ pub fn install_as(
     std::fs::create_dir_all(&dest_dir)?;
     let safe_name = clean_name(name);
     let app = openvaffel_platform::install_path(&dest_dir, &safe_name);
-    // Only ever replace this app's own copy, never another app of that name.
-    if app.exists() && !owned_by(&app, folder) {
+    if app.exists() && !may_replace(&app, folder) {
         bail!("An app called \u{201c}{safe_name}\u{201d} is already installed");
     }
     // The model's icon, or a plain one when it won't draw.
@@ -293,12 +279,41 @@ pub fn install_as(
         id: id_for(&app, folder, app_id),
         helper: helper(),
         manager,
-        env: carried_env(),
+        // Apps opened from the Finder get no environment, so a non-default
+        // setup (a test root) travels in the copy, on to the Helper it starts.
+        env: openvaffel_platform::carried_env(),
     };
     let icon = |px: u32| -> Result<Vec<u8>> { Ok(shaped(&svg, px)?.encode_png()?) };
     openvaffel_platform::make_copy(&runner, &app, &who, &icon)?;
     let _ = render_png(&svg, &folder.join("icon.png"));
     Ok(app)
+}
+
+/// Whether installing the app kept in `folder` may replace what is at
+/// `app`: only its own copy, never another app of that name, and never a
+/// downloaded OpenVaffel (it is sealed, and may be running).
+fn may_replace(app: &Path, folder: &Path) -> bool {
+    owned_by(app, folder) && openvaffel_platform::shipped_in(app).is_none()
+}
+
+/// OpenVaffel.app as it is downloaded, before scripts/release_mac.sh puts
+/// the Helper and the Runner inside it and signs it: the manager made from
+/// `runner` with no setup written in, as it finds the person's own when it
+/// runs.
+pub fn ship(runner: &Path, dest: &Path, svg: &str) -> Result<()> {
+    let icon = |px: u32| -> Result<Vec<u8>> { Ok(shaped(svg, px)?.encode_png()?) };
+    openvaffel_platform::make_copy(runner, dest, &shipped_identity(), &icon)
+}
+
+/// The downloaded OpenVaffel's identity: the manager, with no folder, no
+/// Helper and no settings (it finds them where it runs).
+fn shipped_identity() -> openvaffel_platform::Identity {
+    openvaffel_platform::Identity {
+        name: "OpenVaffel".into(),
+        id: bundle_id("manager"),
+        manager: true,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +355,40 @@ mod tests {
         // Not an OpenVaffel app at all.
         assert!(!owned_by(&tmp.join("Nope.app"), Path::new("/x/apps/mine")));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// An install never replaces a downloaded OpenVaffel, even one that
+    /// reads as this setup's manager.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_install_never_replaces_a_downloaded_openvaffel() {
+        let tmp = std::env::temp_dir().join(format!("ov-replace-{}", std::process::id()));
+        let app = tmp.join("OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        let folder = tmp.join("apps/manager");
+        let mut d = plist::Dictionary::new();
+        d.insert(
+            "OAAppFolder".into(),
+            plist::Value::String(folder.to_string_lossy().into_owned()),
+        );
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        assert!(may_replace(&app, &folder));
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        assert!(!may_replace(&app, &folder));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_downloaded_openvaffel_carries_no_setup() {
+        let who = shipped_identity();
+        assert!(who.manager);
+        assert_eq!(who.name, "OpenVaffel");
+        assert!(who.id.ends_with("manager"));
+        assert_eq!(who.folder, PathBuf::new());
+        assert_eq!((who.helper, who.env), (None, vec![]));
     }
 
     #[test]
