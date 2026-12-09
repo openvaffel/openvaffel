@@ -719,7 +719,7 @@ fn previous_version(index: &Value, id: &str) -> Result<u64> {
 fn screenshot(app_dir: &Path, out: &Path) -> Result<()> {
     let seed = out.with_file_name("seed.json");
     std::fs::write(&seed, "{}")?;
-    let status = std::process::Command::new(crate::paths::runner_exe())
+    let status = std::process::Command::new(crate::paths::runner_exe()?)
         .arg("--snap")
         .arg(app_dir)
         .arg(out)
