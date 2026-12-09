@@ -2,44 +2,78 @@ use super::*;
 
 // ---- Paths ---------------------------------------------------------------------
 
-/// OpenVaffel's own code: the source checkout the Helper and the Runner every
-/// app is copied from are built in. No app may reach it through its folder:
-/// a folder inside it, or one that holds it (like ~/Developer), can't be
-/// chosen, since moving a folder above the checkout, or adding build settings
-/// beside it, would get around any rule on the paths inside. File calls
-/// refuse paths inside it under full access too, but full access can run
-/// programs, so it isn't a boundary there; shared apps never get it.
+/// OpenVaffel's own code: the downloaded OpenVaffel.app (its window, Helper
+/// and Runner), or for a source install the checkout and the target folder
+/// the Helper and the Runner every app is copied from are built in. No app
+/// may reach it through its folder: a folder inside it, or one that holds it
+/// (like ~/Developer, or /Applications), can't be chosen, since moving a
+/// folder above it, or adding build settings beside it, would get around any
+/// rule on the paths inside. File calls refuse paths inside it under full
+/// access too, but full access can run programs, so it isn't a boundary
+/// there; shared apps never get it.
 static OWN_CODE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
 
 /// Called once at start with the Helper this app talks to.
 pub fn close_own_code(helper: Option<&Path>) {
     let home = openvaffel_platform::canonical(&dirs::home_dir().unwrap_or_default());
-    let own = own_code(helper, &home);
+    let exe = std::env::current_exe().unwrap_or_default();
+    let own = own_code(&exe, helper, &home);
     if own.is_empty() {
         eprintln!("OpenVaffel's own code wasn't found: folders holding it aren't refused");
     }
     let _ = OWN_CODE.set(own);
 }
 
-/// The folders to close: the checkout this Runner was built from (saved apps'
-/// copies carry the same path), and the one holding the Helper (the nearest
-/// folder above it with a Cargo.toml, else the Helper's own folder). Never
-/// home or a folder above it, which a stray Cargo.toml could otherwise make.
-pub(crate) fn own_code(helper: Option<&Path>, home: &Path) -> Vec<PathBuf> {
-    let built_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let helper_checkout = helper.map(|h| {
-        let h = openvaffel_platform::canonical(h);
-        h.ancestors()
-            .skip(1)
-            .take_while(|d| !home.starts_with(d))
-            .find(|d| d.join("Cargo.toml").is_file())
-            .or_else(|| h.parent())
-            .map(Path::to_path_buf)
-            .unwrap_or(h)
-    });
+/// The folders to close for the Runner program at `exe` talking to `helper`:
+/// - the downloaded OpenVaffel.app either is part of (the window itself, the
+///   Runner it carries, or the Helper an installed app talks to);
+/// - otherwise (a source install) the checkout this Runner was built from
+///   (saved apps' copies carry the same path), and the one holding the
+///   Helper (the nearest folder above it with a Cargo.toml, else the
+///   Helper's own folder);
+/// - the folder holding the prebuilt Runner beside the Helper (a target
+///   folder outside the checkout, or an install folder on Windows), and the
+///   prebuilt Runner this program runs from, if it is one.
+///
+/// Never home or a folder above it, which a stray Cargo.toml could
+/// otherwise make.
+pub(crate) fn own_code(exe: &Path, helper: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+    use openvaffel_platform::{bundle_of, canonical, runner_bundle_in, runner_home_of};
+    let exe = canonical(exe);
+    let helper = helper.map(canonical);
+    let shipped: Vec<PathBuf> = std::iter::once(exe.as_path())
+        .chain(helper.as_deref())
+        .filter_map(|p| openvaffel_platform::shipped_around(p).map(|s| s.app))
+        .collect();
+    // Where a source build was made; a downloaded one was built elsewhere,
+    // so the path means nothing here.
+    let built_in = shipped
+        .is_empty()
+        .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+    let helper_checkout = helper
+        .as_deref()
+        .filter(|h| openvaffel_platform::shipped_around(h).is_none())
+        .map(|h| {
+            h.ancestors()
+                .skip(1)
+                .take_while(|d| !home.starts_with(d))
+                .find(|d| d.join("Cargo.toml").is_file())
+                .or_else(|| h.parent())
+                .map_or_else(|| h.to_path_buf(), Path::to_path_buf)
+        });
+    let runner_home = helper.as_deref().and_then(runner_home_of);
+    // The prebuilt Runner itself (a load check runs it as it is).
+    let own_runner =
+        bundle_of(&exe).filter(|b| b.parent().is_some_and(|dir| runner_bundle_in(dir) == *b));
     let mut out: Vec<PathBuf> = vec![];
-    for d in std::iter::once(built_in).chain(helper_checkout) {
-        let d = openvaffel_platform::canonical(&d);
+    for d in shipped
+        .into_iter()
+        .chain(built_in)
+        .chain(helper_checkout)
+        .chain(runner_home)
+        .chain(own_runner)
+    {
+        let d = canonical(&d);
         if !d.exists() || home.starts_with(&d) || d.parent().is_none() {
             continue;
         }

@@ -100,17 +100,10 @@ pub fn runner_home() -> Option<PathBuf> {
 }
 
 /// `exe`'s folder or the one above it, whichever holds a Runner that only
-/// this user can change.
+/// this user can change (the Runner finds it the same way, to keep apps
+/// out of it).
 fn runner_home_of(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors()
-        .skip(1)
-        .take(2)
-        .find(|dir| {
-            let runner = openvaffel_platform::runner_bundle_in(dir);
-            openvaffel_platform::only_mine(&runner)
-                && openvaffel_platform::only_mine(&openvaffel_platform::exe_in(&runner))
-        })
-        .map(Path::to_path_buf)
+    openvaffel_platform::runner_home_of(exe)
 }
 
 /// The `openvaffel` program that serves as the Helper: the one running now when

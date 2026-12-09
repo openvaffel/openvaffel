@@ -217,6 +217,29 @@ pub fn shipped_in(app: &Path) -> Option<Shipped> {
     os::shipped_in(app)
 }
 
+/// The downloaded OpenVaffel `path` is part of, if any: its window, its
+/// Helper, or the Runner it carries (whose own bundle is Runner.app, so
+/// `shipped` doesn't see it).
+pub fn shipped_around(path: &Path) -> Option<Shipped> {
+    path.ancestors().find_map(shipped_in)
+}
+
+/// The folder beside the program at `exe`, or one above it, that holds a
+/// prebuilt Runner only this user can change: an installed OpenVaffel on
+/// Windows keeps `Runner` beside openvaffel.exe, and a source build keeps it
+/// in target, above target/release/openvaffel. Found from the program, so
+/// no build machine's paths are written into it.
+pub fn runner_home_of(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .take(2)
+        .find(|dir| {
+            let runner = runner_bundle_in(dir);
+            only_mine(&runner) && only_mine(&exe_in(&runner))
+        })
+        .map(Path::to_path_buf)
+}
+
 /// Whether `app` runs from a place it can't stay: the disk image, or the
 /// random read-only copy macOS runs a downloaded app from until it's moved
 /// (App Translocation). The Helper's place would change from one open to

@@ -153,7 +153,8 @@ fn main() {
         snap::run(&args[2..], context);
     }
     let me = which_app();
-    powers::files::close_own_code(me.helper.as_deref());
+    // The Helper as it is now (OpenVaffel may have moved since this copy was made).
+    powers::files::close_own_code(helper::helper_path(&me).as_deref());
     // Windows: the process is this app on the taskbar (its shortcut's id).
     if let Some(id) = &me.id {
         openvaffel_platform::adopt_identity(id);

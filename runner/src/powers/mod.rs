@@ -288,18 +288,97 @@ mod tests {
         std::fs::write(repo.join("Cargo.toml"), "").unwrap();
         std::fs::write(repo.join("target/release/openvaffel"), "h").unwrap();
         let home = d.join("home");
-        let found = files::own_code(Some(&repo.join("target/release/openvaffel")), &home);
+        let exe = d.join("installed/Tea/Tea");
+        let found = files::own_code(&exe, Some(&repo.join("target/release/openvaffel")), &home);
         assert!(found.contains(&repo.canonicalize().unwrap()), "{found:?}");
-        // The checkout this Runner was built from is always there.
-        let built =
-            openvaffel_platform::canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."));
-        assert!(found.contains(&built), "{found:?}");
+        // A source install: the checkout this Runner was built from is there.
+        assert!(found.contains(&built_in()), "{found:?}");
         // A Cargo.toml in home (or above) never closes home.
         let h = d.join("root").canonicalize().unwrap();
         std::fs::write(h.join("Cargo.toml"), "").unwrap();
         std::fs::write(h.join("openvaffel-helper"), "h").unwrap();
-        let found = files::own_code(Some(&h.join("openvaffel-helper")), &h);
+        let found = files::own_code(&exe, Some(&h.join("openvaffel-helper")), &h);
         assert!(!found.contains(&h), "{found:?}");
+    }
+
+    /// The checkout this Runner was compiled in.
+    fn built_in() -> PathBuf {
+        openvaffel_platform::canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
+    }
+
+    /// A stand-in prebuilt Runner in `dir`, with only its program.
+    fn runner_in(dir: &Path) -> PathBuf {
+        let runner = openvaffel_platform::runner_bundle_in(dir);
+        let exe = openvaffel_platform::exe_in(&runner);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "r").unwrap();
+        runner
+    }
+
+    /// A target folder outside the checkout (CARGO_TARGET_DIR), or an
+    /// install folder: the folder holding the Runner the Helper copies apps
+    /// from is closed, not only the Helper's own folder; and so is the
+    /// prebuilt Runner a load check runs as it is.
+    #[test]
+    fn own_code_covers_the_runner_in_use() {
+        let d = tmp("own-runner");
+        let build = d.join("build");
+        std::fs::create_dir_all(build.join("release")).unwrap();
+        std::fs::write(build.join("release/openvaffel"), "h").unwrap();
+        runner_in(&build);
+        let home = d.join("home");
+        let exe = d.join("installed/Tea/Tea");
+        let found = files::own_code(&exe, Some(&build.join("release/openvaffel")), &home);
+        let build_c = build.canonicalize().unwrap();
+        assert!(found.contains(&build_c), "{found:?}");
+        assert!(found.contains(&build_c.join("release")), "{found:?}");
+        // The prebuilt Runner itself, with no Helper known (a load check).
+        let other = runner_in(&d.join("elsewhere"));
+        let found = files::own_code(&openvaffel_platform::exe_in(&other), None, &home);
+        assert!(found.contains(&other.canonicalize().unwrap()), "{found:?}");
+        // A Runner in home itself never closes home.
+        std::fs::create_dir_all(d.join("h")).unwrap();
+        let h = d.join("h").canonicalize().unwrap();
+        runner_in(&h);
+        std::fs::write(h.join("openvaffel"), "h").unwrap();
+        let found = files::own_code(&exe, Some(&h.join("openvaffel")), &h);
+        assert!(!found.contains(&h), "{found:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A downloaded OpenVaffel: the whole OpenVaffel.app is closed, whether
+    /// this is its window, the Runner it carries, or an installed app whose
+    /// Helper is inside it; and the path it was built at means nothing here.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn own_code_covers_the_downloaded_openvaffel() {
+        let d = tmp("own-shipped");
+        let app = d.join("Applications/OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        let runner = runner_in(&helpers);
+        std::fs::write(helpers.join("openvaffel"), "h").unwrap();
+        let window = app.join("Contents/MacOS/OpenVaffel");
+        std::fs::create_dir_all(window.parent().unwrap()).unwrap();
+        std::fs::write(&window, "w").unwrap();
+        let installed = d.join("home/Applications/Tea.app/Contents/MacOS/Tea");
+        let home = d.join("home");
+        let helper = helpers.join("openvaffel");
+        let app_c = app.canonicalize().unwrap();
+        for (exe, helper) in [
+            (window.clone(), Some(helper.as_path())),
+            (openvaffel_platform::exe_in(&runner), None),
+            (installed, Some(helper.as_path())),
+        ] {
+            let found = files::own_code(&exe, helper, &home);
+            assert!(found.contains(&app_c), "{exe:?}: {found:?}");
+            assert!(!found.contains(&built_in()), "{exe:?}: {found:?}");
+            // Nothing outside the app (its Applications folder only holds it).
+            assert!(
+                found.iter().all(|f| f.starts_with(&app_c)),
+                "{exe:?}: {found:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
