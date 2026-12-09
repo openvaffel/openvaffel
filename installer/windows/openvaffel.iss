@@ -59,6 +59,8 @@ Type: files; Name: "{userprograms}\OpenVaffel.lnk"
 const
   WebView2 = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
   SharedType = 'Software\Classes\OpenVaffel.Shared';
+  { openvaffel:// links (platform::names::LINK_SCHEME), registered by `setup`. }
+  LinkScheme = 'Software\Classes\openvaffel';
 
 function InitializeSetup(): Boolean;
 begin
@@ -116,6 +118,19 @@ begin
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\' + Ext);
 end;
 
+{ Removes the openvaffel:// link handler, only while its command opens a
+  program of this install (the OpenVaffel window `setup` made), never one
+  another OpenVaffel registered since. }
+procedure ForgetLinks();
+var
+  Command, Mine: String;
+begin
+  Mine := '"' + ExpandConstant('{app}') + '\';
+  if RegQueryStringValue(HKCU, LinkScheme + '\shell\open\command', '', Command) and
+      (CompareText(Copy(Command, 1, Length(Mine)), Mine) = 0) then
+    RegDeleteKeyIncludingSubkeys(HKCU, LinkScheme);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
@@ -125,5 +140,6 @@ begin
     ForgetExtension('.vaffel');
     ForgetExtension('.openas');
     RegDeleteKeyIncludingSubkeys(HKCU, SharedType);
+    ForgetLinks();
   end;
 end;
