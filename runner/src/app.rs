@@ -106,6 +106,21 @@ pub(crate) fn root(me: &App) -> PathBuf {
         .unwrap_or_else(openvaffel_platform::names::data_root)
 }
 
+/// The load check's store: what `snap::seed` gives (the same rule as the
+/// screenshot check), kept in memory only.
+pub(crate) fn check_store(folder: &Path, seed: &str) -> Store {
+    Store {
+        file: folder.join("data/store.json"),
+        map: Mutex::new(
+            serde_json::from_str::<Value>(seed)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+        ),
+        persist: false,
+    }
+}
+
 pub(crate) fn load_store(folder: &Path, persist: bool) -> Store {
     let data = folder.join("data");
     if persist {

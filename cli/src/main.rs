@@ -188,6 +188,58 @@ summary: {}", f.summary);
             let info = openvaffel_core::share::install(&r, &r.name.clone())?;
             println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default());
         }
+        // Explore (docs/explore-catalog.md). `explore-add` is for its owner:
+        // it puts a saved app into a catalog folder, as published later.
+        ["explore-list"] => {
+            let (_, apps) = openvaffel_core::explore::list()?;
+            for e in apps {
+                println!("{}  v{}  {}  ({})", e.id, e.version, e.name, e.powers.join(", "));
+            }
+        }
+        ["explore-install", id] => {
+            let info = openvaffel_core::explore::install(id)?;
+            println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default());
+        }
+        // What the Helper would do with a link from the website, changing
+        // nothing: open an unchanged copy with the words, or offer the
+        // listing (a link never installs).
+        ["explore-link", link] => {
+            use openvaffel_core::explore;
+            let link = explore::Link::parse(link)?;
+            match explore::follow(&link)? {
+                explore::Followed::Open(info) => {
+                    println!("would open {} ({}), its change box holding {:?}", info.name, info.id, link.prompt);
+                }
+                explore::Followed::Offer(e) => println!("would offer {} ({}) with Get, holding {:?}", e.name, e.id, link.prompt),
+            }
+        }
+        ["explore-add", app, catalog, fields @ ..] => {
+            let field = |k: &str| {
+                fields
+                    .iter()
+                    .find_map(|f| f.strip_prefix(&format!("{k}=")))
+                    .map(str::to_string)
+            };
+            let need = |k: &str| field(k).ok_or_else(|| anyhow::anyhow!("explore-add needs {k}=…"));
+            let listing = openvaffel_core::explore::Listing {
+                id: need("id")?,
+                powers: field("powers").map(|p| {
+                    p.split(',')
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                }),
+                tagline: need("tagline")?,
+                category: need("category")?,
+                description: field("description").unwrap_or_default(),
+                maker: field("maker").unwrap_or_else(|| "OpenVaffel".into()),
+                licence: field("licence").unwrap_or_else(|| "MIT".into()),
+            };
+            let shot = field("screenshot").map(std::path::PathBuf::from);
+            let e = openvaffel_core::explore::publish(&make::find(app)?, std::path::Path::new(catalog), &listing, shot.as_deref())?;
+            println!("added: {} v{} ({} bytes), asks for: {}", e.id, e.version, e.size, if e.powers.is_empty() { "nothing".into() } else { e.powers.join(", ") });
+        }
         ["make-run", draft] => openvaffel_core::agent::make_run(std::path::Path::new(draft))?,
         ["keep", draft, name] => {
             let info = make::install_draft(std::path::Path::new(draft), name)?;

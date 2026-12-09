@@ -146,6 +146,25 @@ pub fn sha256(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
+/// Standard base64, padded (for `data:` addresses and the like).
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -223,6 +242,149 @@ pub fn closed_folders(home: &Path) -> Vec<PathBuf> {
     os::closed_folders(home)
 }
 
+/// Which version of an app's code is in place: grants, and an Explore app's
+/// declared powers, are tied to it. While a change waits to be saved, its
+/// code is what runs, so it is a version of its own (`pending-…`); otherwise
+/// it is the saved version's time (`version.json`), or `first`.
+pub fn version_key(folder: &Path) -> String {
+    let pending = folder.join(".pending");
+    if pending.join("app/index.html").exists() {
+        let made = std::fs::metadata(&pending)
+            .and_then(|m| m.created().or_else(|_| m.modified()))
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        return format!("pending-{made}");
+    }
+    saved_version_key(folder)
+}
+
+/// A fingerprint of the code that runs (the waiting change's, if any): every
+/// file under `app/` by its path and bytes. Unlike `version_key`, the same
+/// code always gives the same fingerprint, whatever undo or restore wrote
+/// beside it, so an Explore app stays bound to its listing exactly while its
+/// code is the published code. Empty if there is no code.
+pub fn code_fingerprint(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let (root, files) = code_files(folder);
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut h = Sha256::new();
+    for f in files {
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        h.update(code_rel(&root, &f).as_bytes());
+        h.update([0]);
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    hex(&h.finalize())
+}
+
+/// A cheap stand-in for `code_fingerprint` to cache it by: which code runs
+/// (saved or waiting) and every file's path, size and modified time, read
+/// without opening any file. Same stamp, same fingerprint.
+pub fn code_stamp(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let (root, files) = code_files(folder);
+    let mut h = Sha256::new();
+    h.update(root.to_string_lossy().as_bytes());
+    for f in files {
+        let m = std::fs::metadata(&f).ok();
+        let modified = m
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        h.update([0]);
+        h.update(code_rel(&root, &f).as_bytes());
+        h.update([0]);
+        h.update(m.map_or(u64::MAX, |m| m.len()).to_le_bytes());
+        h.update(modified.to_le_bytes());
+    }
+    hex(&h.finalize())
+}
+
+/// The code that runs (the waiting change's, if any): its folder, and every
+/// file under it, sorted.
+fn code_files(folder: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let pending = folder.join(".pending/app");
+    let root = if pending.join("index.html").exists() {
+        pending
+    } else {
+        folder.join("app")
+    };
+    let mut files = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                stack.push(e.path());
+            } else if t.is_file() {
+                files.push(e.path());
+            }
+        }
+    }
+    files.sort();
+    (root, files)
+}
+
+fn code_rel(root: &Path, f: &Path) -> String {
+    f.strip_prefix(root)
+        .unwrap_or(f)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Characters that change how text shows without showing themselves: the
+/// Unicode format characters (category Cf), the line and paragraph
+/// separators, variation selectors, the combining grapheme joiner, the
+/// Mongolian free variation selectors, the Hangul fillers and the braille
+/// blank. Words from outside (a link) with any of these are refused.
+pub fn hidden_char(c: char) -> bool {
+    matches!(c as u32,
+        0xAD | 0x34F | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2
+        | 0x115F..=0x1160 | 0x180B..=0x180E | 0x200B..=0x200F | 0x2028..=0x202E
+        | 0x2060..=0x2064 | 0x2066..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F
+        | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F
+        | 0xE0100..=0xE01EF)
+}
+
+/// Words from outside as they may be shown and kept: `None` if any
+/// character is a control or hidden one (`hidden_char`); otherwise every
+/// run of whitespace made one space, so nothing sits out of sight past a
+/// long gap.
+pub fn plain_words(words: &str) -> Option<String> {
+    if words.chars().any(|c| c.is_control() || hidden_char(c)) {
+        return None;
+    }
+    Some(words.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The saved version's key, whether or not a change is waiting.
+pub fn saved_version_key(folder: &Path) -> String {
+    std::fs::read_to_string(folder.join("version.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("t").map(|t| t.to_string()))
+        .unwrap_or_else(|| "first".into())
+}
+
+/// Whether an app folder's internet switch is on (`permissions.json`), as
+/// last written, whichever version it was given for.
+pub fn network_switch(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("permissions.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("network").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
+}
+
 /// A path resolved (links, `..`) in the form people and other paths use: on
 /// Windows without the `\\?\` prefix canonicalize adds, so it compares
 /// with ordinary paths. Falls back to the path itself when it doesn't exist.
@@ -252,6 +414,15 @@ pub fn allowed_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
 
     /// A grey square PNG of `px` pixels (stored deflate, no compressor).
     fn solid_png(px: u32) -> Vec<u8> {

@@ -105,8 +105,36 @@ textarea::placeholder{color:var(--faint)}
 .cont{display:block;width:100%;margin-top:18px;padding:10px 0;font-size:13.5px}
 .foot2{display:flex;justify-content:space-between;margin-top:10px;color:var(--faint);font-size:12px}
 .back{color:var(--mute)}.back:hover{color:var(--fg)}.back:hover{color:var(--fg)}
+/* Explore: apps anyone can get */
+.under .go-explore svg{opacity:.7}
+.topbar .back{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+.pan{width:min(760px,100%)}
+.pan img:not([src]),.sheet img:not([src]){background:var(--line2)}
+.feat{display:grid;grid-template-columns:1.4fr 1fr;background:var(--card);border:1px solid var(--line2);border-radius:20px;overflow:hidden;box-shadow:var(--shadow)}
+.feat:hover{border-color:var(--line)}
+.feat .shot{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-right:1px solid var(--line2)}
+.feat .txt{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:22px;min-width:0}
+.feat .txt img{width:56px;height:56px;border-radius:13px;margin:10px 0 12px}
+.feat b{font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.01em}
+.feat p{margin:0;color:var(--mute);font-size:13.5px;line-height:20px}
+.feat small,.pcard small{color:var(--faint);font-size:12px}
+.pan h2{font-size:13px;line-height:18px;font-weight:500;color:var(--mute);margin:28px 8px 6px}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px}
+.pcard{display:flex;gap:12px;align-items:center;padding:12px;border-radius:16px;min-width:0}
+.pcard:hover{background:var(--line2)}
+.pcard img{width:52px;height:52px;border-radius:12px;flex:none}
+.pcard div{min-width:0;display:flex;flex-direction:column}
+.pcard b{font-weight:500;font-size:13.5px;line-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pcard p{margin:1px 0 2px;color:var(--mute);font-size:12.5px;line-height:17px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.sheet.wide{width:min(600px,calc(100% - 40px));max-height:calc(100vh - 40px);overflow:auto}
+.sheet .top div{flex:1;min-width:0}
+.sheet .top b{display:block;font-size:16px;font-weight:600;line-height:22px}
+.sheet .shot{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-radius:12px;border:1px solid var(--line2);margin-top:16px}
+.sheet .about{margin:14px 0 0;font-size:13.5px;line-height:20px;white-space:pre-line;-webkit-user-select:text;user-select:text}
+.sheet .facts{margin-top:10px;color:var(--mute);font-size:12.5px}
+.sheet .top .go{min-height:34px;padding:0 18px;border-radius:10px;font-size:14px;flex:none}
 </style></head><body>
-<div class="topbar" data-tauri-drag-region></div>
+<div class="topbar" data-tauri-drag-region><span class="back" id="pBack" role="button" tabindex="0" hidden><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 2l-3 3 3 3"/></svg>Back</span></div>
 <main id="setup" hidden>
 <h1>Choose who builds your apps</h1>
 <p class="lead">OpenVaffel uses a model you bring. Your key stays in your Mac's Keychain.</p>
@@ -147,13 +175,31 @@ textarea::placeholder{color:var(--faint)}
   <textarea id="t" autofocus placeholder="An app that…"></textarea>
   <div class="foot"><span class="grow"></span><button class="go" id="g" disabled>Make</button></div>
 </div>
-<div class="under"><span class="model" id="pill" role="button" tabindex="0" title="Choose who builds your apps"><span class="dot"></span><span id="pillText"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></span></div>
+<div class="under"><span class="model" id="pill" role="button" tabindex="0" title="Choose who builds your apps"><span class="dot"></span><span id="pillText"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></span><span class="grow"></span><span class="model go-explore" id="toExplore" role="button" tabindex="0" title="Apps anyone can get"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1" y="1" width="4" height="4" rx="1"/><rect x="7" y="1" width="4" height="4" rx="1"/><rect x="1" y="7" width="4" height="4" rx="1"/><rect x="7" y="7" width="4" height="4" rx="1"/></svg>Explore</span></div>
 <div class="msg" id="s"></div>
 <div class="ideas" id="ideas" hidden></div>
 </div>
 <div class="shelf" id="shelf" hidden><div class="sh2"><h2>Your apps</h2><span class="grow"></span><span class="all" id="all" role="button" tabindex="0" hidden></span></div><div class="apps one" id="list"></div></div>
 <p class="note">Apps live in your Applications folder. Their data stays on this Mac.</p>
-</main><script>
+</main>
+<main id="explore" hidden><div class="pan">
+<h1>Explore</h1>
+<p class="lead">Apps people made with OpenVaffel. Get one, then change it by asking.</p>
+<div class="feat" id="feat" role="button" tabindex="0" hidden><img class="shot" id="fShot" alt=""><div class="txt"><small>Featured</small><img id="fIcon" alt=""><b id="fName"></b><p id="fTag"></p><small id="fBy"></small></div></div>
+<h2 id="pAll" hidden>All apps</h2>
+<div class="pgrid" id="pgrid"></div>
+<div class="msg" id="pMsg"></div>
+</div>
+<p class="note">Each app is checked against Explore before it's installed, and starts with no permissions.</p>
+</main>
+<div class="veil" id="exploreVeil" hidden><div class="sheet wide" role="dialog" aria-label="Explore app">
+  <div class="top"><img id="pdIcon" alt=""><div><b id="pdName"></b><div class="from" id="pdTag"></div></div><button class="go" id="pdGet">Get</button></div>
+  <img class="shot" id="pdShot" alt="">
+  <p class="about" id="pdText"></p>
+  <div class="facts" id="pdFacts"></div>
+  <div class="safe" id="pdAsks"></div>
+  <div class="row2"><span class="msg" id="pdMsg" style="margin:0;text-align:left;min-height:0"></span><span class="grow"></span><span class="back" id="pdClose" role="button" tabindex="0">Close</span></div>
+</div></div><script>
 const $ = id => document.getElementById(id);
 const IDEAS = ["A journal with a mood for each day", "An editor for my photos", "A budget for this month", "Flashcards to learn Spanish"];
 const run = req => new Promise(async res => {
@@ -273,7 +319,7 @@ function pick(k, provider, m) {
   const list = S.providers.filter(p => (p.kind || "cloud") === k).sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
   provId = provider && list.some(p => p.id === provider) ? provider : list[0].id;
   $("prov").hidden = k === "claude";
-  $("prov").innerHTML = list.map(p => `<button class="prov" role="radio" data-id="${p.id}">${p.name}</button>`).join("");
+  $("prov").innerHTML = list.map(p => `<button class="prov" role="radio" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join("");
   $("prov").querySelectorAll(".prov").forEach(b => b.onclick = () => { provId = b.dataset.id; replacing = false; drawProvider(); });
   model = m || ""; drawProvider();
 }
@@ -283,7 +329,7 @@ function drawProvider() {
   if (!rows.some(r => r[0] === model) && !(model && p.id === S.provider)) model = rows.length ? rows[0][0] : "";
   const other = !rows.some(r => r[0] === model);
   let h = rows.map(([id, name, what]) => `<button class="opt${id === model ? " on" : ""}" role="radio" data-m="${id}"><span class="dot"></span><span><b>${name}</b>${what ? `<small>${what}</small>` : ""}</span></button>`).join("");
-  if (p.kind !== "claude") h += `<div class="opt${other ? " on" : ""}" role="radio" data-m=""><span class="dot"></span><span><b>${rows.length ? "Another model" : "Model"}</b><small>${p.kind === "local" ? "The model's name, as " + p.name + " lists it" : "Any model id " + p.name + " offers"}</small>${other ? `<input id="mdl" spellcheck="false" placeholder="${p.kind === "local" ? "e.g. qwen3-coder" : "Model id"}" value="${other ? esc(model) : ""}">` : ""}</span></div>`;
+  if (p.kind !== "claude") h += `<div class="opt${other ? " on" : ""}" role="radio" data-m=""><span class="dot"></span><span><b>${rows.length ? "Another model" : "Model"}</b><small>${p.kind === "local" ? "The model's name, as " + esc(p.name) + " lists it" : "Any model id " + esc(p.name) + " offers"}</small>${other ? `<input id="mdl" spellcheck="false" placeholder="${p.kind === "local" ? "e.g. qwen3-coder" : "Model id"}" value="${other ? esc(model) : ""}">` : ""}</span></div>`;
   $("opts").innerHTML = h;
   $("opts").querySelectorAll(".opt").forEach(o => o.onclick = e => {
     if (e.target.tagName === "INPUT") return;
@@ -294,8 +340,8 @@ function drawProvider() {
   // The key: one line when it's saved; a field when it's missing or being replaced.
   const k = $("keyLine"); k.hidden = !p.needs_key;
   if (p.needs_key) k.innerHTML = p.has_key && !replacing
-    ? `<span>${p.name} key · saved in your Keychain</span><span class="grow"></span><span class="link" role="button" tabindex="0" id="replace">Replace</span>`
-    : `<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your ${p.name} key">${p.key_url ? `<a href="${p.key_url}" target="_blank">Get a key</a>` : ""}`;
+    ? `<span>${esc(p.name)} key · saved in your Keychain</span><span class="grow"></span><span class="link" role="button" tabindex="0" id="replace">Replace</span>`
+    : `<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your ${esc(p.name)} key">${/^https:\/\//.test(p.key_url || "") ? `<a href="${esc(p.key_url)}" target="_blank">Get a key</a>` : ""}`;
   if ($("replace")) $("replace").onclick = () => { replacing = true; drawProvider(); $("key").focus(); };
   $("hint").textContent = p.kind === "local" ? "Start " + p.name + " first. Building an app takes a capable model that can use tools: a 30B coding model or larger works best." : "";
   $("hint").hidden = !$("hint").textContent;
@@ -322,12 +368,18 @@ async function loadSettings() {
   const p = prov(S.provider);
   $("pillText").textContent = S.ready ? nice(S.build_model) + (p && p.kind !== "claude" ? " · " + p.name : "") : "Choose a model";
   $("pill").classList.toggle("unset", !S.ready);
-  if ($("setup").hidden) $("home").hidden = false;
+  if ($("setup").hidden && $("explore").hidden) $("home").hidden = false;
 }
 // ---- Shared apps someone sent (opened with OpenVaffel) ---------------------------
 let shQueue = [], shFile = null;
 const svgUrl = svg => "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
-window.__shared = async () => { try { shQueue.push(...await oa.shared()); } catch (e) {} if (!shFile) nextShared(); };
+// Links from the website come the same way (`openvaffel://…`).
+window.__shared = async () => {
+  let got = []; try { got = await oa.shared(); } catch (e) {}
+  for (const x of got) (/^openvaffel:/i.test(x) ? links : shQueue).push(x);
+  if (!shFile) nextShared();
+  nextLink();
+};
 async function nextShared() {
   shFile = shQueue.shift() || null; $("shareVeil").hidden = !shFile; if (!shFile) return;
   $("shMsg").textContent = ""; $("shCode").hidden = true; $("shInstall").disabled = false; $("shShow").textContent = "Show code";
@@ -348,5 +400,128 @@ $("shInstall").onclick = async () => {
   load(); nextShared();
 };
 $("shName").addEventListener("keydown", e => { if (e.key === "Enter") $("shInstall").click(); });
+// ---- Explore: apps anyone can get -----------------------------------------
+const ASKS = { internet: "the internet", folder: "a folder you choose", notifications: "notifications", "menu-bar": "the menu bar", shortcuts: "keyboard shortcuts", overlay: "drawing over other windows" };
+const and = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+const plain = e => /couldn't reach Explore/.test(e) ? "Explore can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
+const say = (el, text, bad) => { el.className = "msg" + (bad ? " bad" : ""); el.textContent = text; };
+let explore = [], shown = null;
+const getting = new Set();
+// Each picture is asked for once, when it first comes into view, then kept.
+const pics = new Map(), got = new Map(), wants = new WeakMap();
+const picKey = (e, shot) => e.id + "@" + e.version + (shot ? ".png" : ".svg");
+function pic(e, shot) {
+  const k = picKey(e, shot);
+  if (!pics.has(k)) pics.set(k, run({ op: "explore_image", id: e.id, screenshot: shot }).then(r => {
+    if (r.ok) got.set(k, r.ok.src); else pics.delete(k);
+    return r.ok ? r.ok.src : "";
+  }));
+  return pics.get(k);
+}
+const seen = new IntersectionObserver(xs => xs.forEach(x => {
+  if (!x.isIntersecting) return;
+  seen.unobserve(x.target);
+  const [k, e, shot] = wants.get(x.target);
+  pic(e, shot).then(src => { if (src && wants.get(x.target)[0] === k) x.target.src = src; });
+}));
+// An <img> shows `e`'s icon (or screenshot): at once if it's been got, else
+// once it's on screen.
+function lazy(img, e, shot) {
+  const k = picKey(e, shot);
+  if (wants.has(img) && wants.get(img)[0] === k) return;
+  wants.set(img, [k, e, shot]);
+  if (got.has(k)) { seen.unobserve(img); img.src = got.get(k); return; }
+  img.removeAttribute("src"); seen.observe(img);
+}
+const by = e => "By " + e.maker + (e.app ? " · Installed" : "");
+function drawExplore() {
+  const [top, ...rest] = explore;
+  $("feat").hidden = !top; $("pAll").hidden = !rest.length;
+  if (top) {
+    lazy($("fShot"), top, true); lazy($("fIcon"), top, false);
+    $("fName").textContent = top.name; $("fTag").textContent = top.tagline; $("fBy").textContent = by(top);
+    $("feat").onclick = () => detail(top);
+  }
+  $("pgrid").replaceChildren(...rest.map(e => {
+    const d = document.createElement("div"); d.className = "pcard"; d.setAttribute("role", "button"); d.tabIndex = 0;
+    d.innerHTML = "<img alt=\"\"><div><b></b><p></p><small></small></div>";
+    d.querySelector("b").textContent = e.name; d.querySelector("p").textContent = e.tagline; d.querySelector("small").textContent = by(e);
+    lazy(d.querySelector("img"), e, false);
+    d.onclick = () => detail(e);
+    return d;
+  }));
+}
+async function openExplore() {
+  $("home").hidden = true; $("explore").hidden = false; $("pBack").hidden = false; scrollTo(0, 0);
+  if (!explore.length) say($("pMsg"), "Opening Explore…");
+  const r = await run({ op: "explore_list" });
+  if (r.error) return say($("pMsg"), plain(r.error), true);
+  explore = r.ok.apps;
+  say($("pMsg"), explore.length ? "" : "Nothing in Explore yet.");
+  drawExplore();
+}
+function detail(e) {
+  shown = e;
+  lazy($("pdIcon"), e, false); lazy($("pdShot"), e, true);
+  $("pdName").textContent = e.name; $("pdTag").textContent = e.tagline;
+  $("pdText").textContent = e.description; $("pdText").hidden = !e.description;
+  $("pdFacts").textContent = ["By " + e.maker, e.category, e.licence + " licence", "Version " + e.version].filter(Boolean).join(" · ");
+  $("pdAsks").textContent = "Asks for: " + (e.powers.length ? and(e.powers.map(p => ASKS[p] || p)) : "nothing");
+  if (held && held.id !== e.id) held = null;
+  say($("pdMsg"), held ? (held.prompt ? "From a link. After Get, it opens with these words in its change box, unsent: \u201c" + held.prompt + "\u201d" : "From a link.") : ""); drawGet();
+  $("exploreVeil").hidden = false;
+}
+// Words a link brought for the app in the sheet, until Get or Close.
+let held = null;
+function drawGet() {
+  const busy = getting.has(shown.id);
+  // A link's words go into a fresh copy: the one here was changed.
+  $("pdGet").disabled = busy; $("pdGet").textContent = busy ? "Getting…" : shown.app && !held ? "Open" : "Get";
+}
+$("pdGet").onclick = async () => {
+  const e = shown;
+  if (e.app && !held) { const r = await run({ op: "open", app: e.app }); if (r.error && shown === e) say($("pdMsg"), plain(r.error), true); return; }
+  if (getting.has(e.id)) return;
+  const prompt = held && held.id === e.id ? held.prompt : "";
+  held = null;
+  getting.add(e.id); drawGet(); say($("pdMsg"), "Downloading it and checking it…");
+  const r = await run({ op: "explore_install", id: e.id, prompt });
+  getting.delete(e.id); handled.set(e.id, Date.now());
+  // The sheet may show the same app by now through another object (a link's
+  // listing): it's matched by id, so its button never stays on Getting….
+  if (!r.error) { for (const x of [e, shown, ...explore]) if (x && x.id === e.id) x.app = r.ok.id; drawExplore(); load(); }
+  if (!shown || shown.id !== e.id) return;
+  drawGet();
+  say($("pdMsg"), r.error ? plain(r.error) : r.ok.opened
+    ? r.ok.name + " is in your Applications. It's opening now." + (prompt ? " The link's words will be in its change box." : "")
+    : r.ok.name + " is in your Applications, but it couldn't be opened. Open it from your apps.", !!r.error);
+};
+// ---- "Make your own" links from the website ---------------------------------
+// A link never installs by itself. With an unchanged copy here, the Helper
+// opens it with the link's words in its change box; otherwise the app's
+// sheet opens, holding the words, and only Get installs it. Nothing is sent:
+// the person reads the words and sends them in the app's own window. A link
+// for an app being got, held in the sheet, or just handled is ignored, so a
+// page firing links can't stack windows or copies.
+let links = [], linking = false;
+const handled = new Map();
+const linkId = l => ((/^openvaffel:\/\/explore\/([^/?#]*)/i.exec(l) || [])[1] || l).toLowerCase();
+async function nextLink() {
+  if (linking || !links.length) return;
+  const link = links.shift(), id = linkId(link);
+  if (getting.has(id) || (held && held.id === id && !$("exploreVeil").hidden) || Date.now() - (handled.get(id) || 0) < 5000) return nextLink();
+  linking = true; handled.set(id, Date.now());
+  const el = $("explore").hidden ? $("s") : $("pMsg");
+  const r = await run({ op: "explore_link", link });
+  if (r.error) say(el, plain(r.error), true);
+  else if (r.ok.opened) { say(el, r.ok.name + " is open." + (r.ok.words ? " The link's words are in its change box: send them when you're ready." : "")); load(); }
+  else if (r.ok.listing) { held = { id: r.ok.listing.id, prompt: r.ok.prompt }; detail(r.ok.listing); }
+  handled.set(id, Date.now());
+  linking = false; nextLink();
+}
+$("toExplore").onclick = openExplore;
+$("pBack").onclick = () => { $("explore").hidden = true; $("pBack").hidden = true; $("home").hidden = false; };
+$("pdClose").onclick = () => { held = null; $("exploreVeil").hidden = true; };
+$("exploreVeil").onclick = e => { if (e.target === $("exploreVeil")) $("pdClose").onclick(); };
 loadSettings().then(load).then(window.__shared); setInterval(load, 5000);
 </script></body></html>

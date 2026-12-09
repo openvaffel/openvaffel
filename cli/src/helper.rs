@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use openvaffel_core::{make, model, paths};
+use openvaffel_core::{explore, make, model, paths};
 use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
@@ -111,22 +111,44 @@ fn allowed(caller: &Caller, op: &str, app: Option<&str>) -> bool {
     }
 }
 
-fn b64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+/// The Explore listing a shared file someone opens is, from the catalog this
+/// Helper fetched lately (for the Explore view), never a new request: opening
+/// a file doesn't contact Explore. A file from Explore opened when no
+/// catalog is at hand installs as a plain shared app (still without full
+/// access), not bound to its listing.
+fn explore_listing(file: &str) -> Option<explore::Entry> {
+    let apps = explore::known()?;
+    explore::listed(&apps, std::path::Path::new(file))
+}
+
+/// Explore's apps as OpenVaffel's Explore view shows them: each listing
+/// with `installed`, and `app`, the id of its newest installed copy here (to
+/// open it), or null. `here` is `make::list`, newest first.
+fn explore_view(apps: Vec<explore::Entry>, here: &[make::AppInfo]) -> Vec<Value> {
+    apps.into_iter()
+        .map(|e| {
+            let app = here
+                .iter()
+                .find(|i| i.installed.is_some() && i.explore.as_ref().is_some_and(|p| p.id == e.id))
+                .map(|i| i.id.clone());
+            let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
+            v["installed"] = json!(app.is_some());
+            v["app"] = json!(app);
+            v
+        })
+        .collect()
+}
+
+/// Opens an installed app with `words` in its change box (none: just
+/// opens it). Words for a window that didn't open are taken back, so they
+/// don't turn up in it some later day.
+fn open_with_words(info: &make::AppInfo, words: &str) -> Result<()> {
+    let app = info
+        .installed
+        .as_ref()
+        .ok_or_else(|| anyhow!("not installed"))?;
+    explore::leave_words(&info.id, words)?;
+    openvaffel_platform::launch(app, false).inspect_err(|_| explore::forget_words(&info.id))
 }
 
 fn yes() -> bool {
@@ -186,6 +208,27 @@ pub enum Request {
         #[serde(default)]
         name: String,
     },
+    /// Explore's apps, each with the id of its copy here, if installed.
+    ExploreList,
+    /// An Explore app's icon (or screenshot) as a `data:` address.
+    ExploreImage {
+        id: String,
+        #[serde(default)]
+        screenshot: bool,
+    },
+    /// Get pressed. `prompt`: words from a link, for the app's change box.
+    ExploreInstall {
+        id: String,
+        #[serde(default)]
+        prompt: String,
+    },
+    /// A "Make your own" link from the website (`explore::Link`). A copy
+    /// here, unchanged, opens with the link's words in its change box,
+    /// unsent; otherwise the answer is the listing, for OpenVaffel to show
+    /// with Get. A link alone never installs anything.
+    ExploreLink {
+        link: String,
+    },
     Models {
         provider: String,
         #[serde(default)]
@@ -227,6 +270,10 @@ impl Request {
             Request::Settings => "settings",
             Request::SharePeek { .. } => "share_peek",
             Request::ShareInstall { .. } => "share_install",
+            Request::ExploreList => "explore_list",
+            Request::ExploreImage { .. } => "explore_image",
+            Request::ExploreInstall { .. } => "explore_install",
+            Request::ExploreLink { .. } => "explore_link",
             Request::Models { .. } => "models",
             Request::Connect { .. } => "connect",
             Request::SettingsSet { .. } => "settings_set",
@@ -302,7 +349,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             let apps: Vec<Value> = make::list()?
                 .into_iter()
                 .map(|i| {
-                    let icon = std::fs::read(paths::apps().join(&i.id).join("icon.png")).ok().map(|b| format!("data:image/png;base64,{}", b64(&b)));
+                    let icon = std::fs::read(paths::apps().join(&i.id).join("icon.png")).ok().map(|b| format!("data:image/png;base64,{}", openvaffel_platform::base64(&b)));
                     json!({ "id": i.id, "name": i.name, "model": i.model, "created": i.created, "installed": i.installed, "icon": icon })
                 })
                 .collect();
@@ -339,17 +386,60 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::SharePeek { file } => {
             let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
+            // A file Explore lists (got from its page) says so, with the
+            // listing's maker and permissions, never the file's own claims.
+            let listed = explore_listing(&file).map(|e| json!({ "id": e.id, "maker": e.maker, "version": e.version, "powers": e.powers }));
             Ok(
-                json!({ "name": r.name, "made_with": r.made_with, "icon": openvaffel_core::share::icon(&r), "files": openvaffel_core::share::code(&r) }),
+                json!({ "name": r.name, "made_with": r.made_with, "icon": openvaffel_core::share::icon(&r), "files": openvaffel_core::share::code(&r), "explore": listed }),
             )
         }
         Request::ShareInstall { file, name } => {
-            let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
-            let info = openvaffel_core::share::install(&r, &name)?;
+            let info = match explore_listing(&file) {
+                Some(entry) => explore::install_verified(&entry, &std::fs::read(&file)?, &name)?,
+                None => {
+                    let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
+                    openvaffel_core::share::install(&r, &name)?
+                }
+            };
             if let Some(app) = &info.installed {
                 let _ = openvaffel_platform::launch(app, false);
             }
             Ok(json!({ "id": info.id, "name": info.name }))
+        }
+        Request::ExploreList => {
+            let (_, apps) = explore::list()?;
+            Ok(json!({ "apps": explore_view(apps, &make::list()?) }))
+        }
+        Request::ExploreImage { id, screenshot } => {
+            let (source, apps) = explore::list()?;
+            let e = apps
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| anyhow!("Explore has no app called {id}"))?;
+            Ok(json!({ "src": explore::image(&source, e, screenshot)? }))
+        }
+        Request::ExploreInstall { id, prompt } => {
+            let words = explore::clean_words(&prompt)?;
+            let info = explore::install(&id)?;
+            // Installed either way; the window may still fail to open.
+            let opened = open_with_words(&info, &words).is_ok();
+            Ok(json!({ "id": info.id, "name": info.name, "opened": opened }))
+        }
+        Request::ExploreLink { link } => {
+            let link = explore::Link::parse(&link)?;
+            match explore::follow(&link)? {
+                explore::Followed::Open(info) => {
+                    open_with_words(&info, &link.prompt)?;
+                    Ok(
+                        json!({ "opened": true, "id": info.id, "name": info.name, "words": !link.prompt.is_empty() }),
+                    )
+                }
+                explore::Followed::Offer(entry) => Ok(json!({
+                    "opened": false,
+                    "listing": explore_view(vec![entry], &make::list()?).pop(),
+                    "prompt": link.prompt,
+                })),
+            }
         }
         Request::Models { provider, key } => {
             // The ids a provider offers, with this key (or the saved one); never the key itself.
@@ -702,11 +792,59 @@ mod tests {
             panic!()
         };
         assert_eq!(typed_key(key), None);
+        // A link from the website is read by the Helper, not the window.
+        let r: Request = serde_json::from_value(
+            json!({ "op": "explore_link", "link": "openvaffel://explore/a" }),
+        )
+        .unwrap();
+        assert_eq!((r.op(), r.app()), ("explore_link", None));
+        assert!(!allowed(&Caller::App("a".into()), r.op(), None));
+        // Get, with or without a link's words.
+        let r: Request =
+            serde_json::from_value(json!({ "op": "explore_install", "id": "a" })).unwrap();
+        assert!(matches!(&r, Request::ExploreInstall { prompt, .. } if prompt.is_empty()));
         // Missing fields and unknown ops are refused before anything runs.
         assert!(
             serde_json::from_value::<Request>(json!({ "op": "restore", "app": "plants" })).is_err()
         );
         assert!(serde_json::from_value::<Request>(json!({ "op": "format_disk" })).is_err());
+    }
+
+    #[test]
+    fn the_explore_view_finds_each_listings_installed_copy() {
+        let entry = |id: &str| -> explore::Entry {
+            serde_json::from_value(json!({ "id": id, "name": id, "tagline": "", "category": "", "maker": "",
+                "licence": "MIT", "version": 1, "published": "", "powers": [], "file": "", "sha256": "",
+                "size": 0, "icon": "", "screenshot": "" }))
+            .unwrap()
+        };
+        let here = |id: &str, from: &str, installed: bool| -> make::AppInfo {
+            serde_json::from_value(
+                json!({ "id": id, "name": id, "provider": "", "model": "", "created": 0,
+                "installed": installed.then_some("/Applications/x.app"),
+                "explore": { "id": from, "version": 1, "sha256": "", "powers": [], "code": "" } }),
+            )
+            .unwrap()
+        };
+        // Newest first: the newest installed copy is the one to open; a copy
+        // not installed (or from another listing) doesn't count.
+        let v = explore_view(
+            vec![entry("tally"), entry("oslo-weather")],
+            &[
+                here("tally-3", "tally", false),
+                here("tally-2", "tally", true),
+                here("tally", "tally", true),
+            ],
+        );
+        assert_eq!(
+            (&v[0]["app"], &v[0]["installed"]),
+            (&json!("tally-2"), &json!(true))
+        );
+        assert_eq!(
+            (&v[1]["app"], &v[1]["installed"]),
+            (&Value::Null, &json!(false))
+        );
+        assert_eq!(v[1]["id"], "oslo-weather");
     }
 
     #[test]
@@ -728,14 +866,5 @@ mod tests {
         }
         assert!(allowed(&Caller::Manager, "make", None));
         assert!(allowed(&Caller::Owner, "settings_set", None));
-    }
-
-    #[test]
-    fn base64_matches_the_standard() {
-        assert_eq!(b64(b""), "");
-        assert_eq!(b64(b"f"), "Zg==");
-        assert_eq!(b64(b"fo"), "Zm8=");
-        assert_eq!(b64(b"foo"), "Zm9v");
-        assert_eq!(b64(b"foobar"), "Zm9vYmFy");
     }
 }

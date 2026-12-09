@@ -154,6 +154,7 @@ pub(super) fn run_tool(
     finished: &mut Option<Finished>,
     ev: &make::Events,
     live: &Live,
+    model_is_local: bool,
 ) -> Result<Value> {
     if input.get("__invalid_json").is_some() {
         bail!("your tool input was cut off or not valid JSON (probably the output limit). Send it again in smaller pieces.");
@@ -315,7 +316,7 @@ pub(super) fn run_tool(
         "check" => {
             live.set_now("phase", json!("checking"));
             live.bump("checks");
-            let r = check_tool(ws, input, ev, live);
+            let r = check_tool(ws, input, ev, live, model_is_local);
             live.set_now("phase", json!("building"));
             r
         }
@@ -405,18 +406,24 @@ pub(super) fn snap_command() -> Command {
     }
 }
 
+/// `model_is_local`: whether the model these results go to runs on this
+/// computer (the client in use, not the setting, which may have changed).
 pub(super) fn check_tool(
     ws: &Path,
     input: &Value,
     ev: &make::Events,
     live: &Live,
+    model_is_local: bool,
 ) -> Result<Value> {
     if !ws.join("app/index.html").exists() {
         bail!("there is no index.html yet");
     }
     (ev.say)("Looking at it…");
+    // What both checks start with in place of the saved data, if they mustn't
+    // show it (`check::seed`).
+    let seed = check::seed(ws, model_is_local)?;
     // The real runtime's load check (its content policy, its app API).
-    let report = check::run(ws)?;
+    let report = check::run(ws, seed.as_deref())?;
     let problems = report.problems();
     // The screenshot and the test script.
     let shot = ws.join(".shot.png");
@@ -451,6 +458,7 @@ pub(super) fn check_tool(
             sf.clone()
         })
         .arg(look)
+        .arg(seed.as_deref().unwrap_or(Path::new("")))
         .stderr(std::process::Stdio::null())
         .output()
         .context("starting the screenshot helper")?;

@@ -184,6 +184,17 @@ fn build_copy(
             "CFBundleDocumentTypes".into(),
             plist::Value::Array(vec![plist::Value::Dictionary(doc)]),
         );
+        // And links from the website (`openvaffel://explore/…`).
+        let mut link = plist::Dictionary::new();
+        link.insert("CFBundleURLName".into(), s("com.openvaffel.link"));
+        link.insert(
+            "CFBundleURLSchemes".into(),
+            plist::Value::Array(vec![s(crate::names::LINK_SCHEME)]),
+        );
+        dict.insert(
+            "CFBundleURLTypes".into(),
+            plist::Value::Array(vec![plist::Value::Dictionary(link)]),
+        );
     }
     plist::Value::Dictionary(dict).to_file_xml(&info)?;
     // The process carries the app's own name (Activity Monitor, Force Quit).

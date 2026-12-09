@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::{install, make, paths};
 
-const MAX_BYTES: u64 = 30 << 20;
+pub(crate) const MAX_BYTES: u64 = 30 << 20;
 const MAX_FILES: usize = 2000;
 /// What a shared file says about itself.
 const MANIFEST: &str = "vaffel.json";

@@ -70,6 +70,21 @@ pub async fn perm_request(
         return Ok(Value::Object(out));
     }
     let folder = me.folder.clone();
+    // An Explore app asks only for what its listing declares; anything else is
+    // refused without asking.
+    let names: Vec<String> = match super::declared(&folder) {
+        Some(allowed) => names
+            .into_iter()
+            .filter(|n| {
+                let ok = allowed.contains(n);
+                if !ok {
+                    out.insert(n.clone(), json!(false));
+                }
+                ok
+            })
+            .collect(),
+        None => names,
+    };
     let why = why
         .unwrap_or_default()
         .chars()
@@ -218,7 +233,13 @@ pub(crate) fn ask_folder(
 ) -> Result<Option<String>, String> {
     let g = load(folder);
     let win = app.get_window("main");
-    let before = g.get("folder").and_then(Value::as_str).map(str::to_string);
+    // A folder that may no longer be chosen (it holds OpenVaffel's own code)
+    // isn't offered again: the person picks another.
+    let before = g
+        .get("folder")
+        .and_then(Value::as_str)
+        .filter(|p| !too_wide(&openvaffel_platform::canonical(Path::new(p)), folder))
+        .map(str::to_string);
     if let (Some(path), Grant::Yes) = (&before, state(folder, "folder")) {
         return Ok(Some(folder_name(path)));
     }
@@ -351,6 +372,9 @@ pub fn too_wide(p: &Path, app_folder: &Path) -> bool {
             .is_some_and(|dir| p.starts_with(dir))
         || data_root.starts_with(p)
         || p.starts_with(&data_root)
+        // OpenVaffel's own code, or a folder holding it.
+        || super::files::is_own_code(p)
+        || super::files::holds_own_code(p)
         || bundle
             .as_ref()
             .is_some_and(|b| b.starts_with(p) || p.starts_with(b))
@@ -400,7 +424,15 @@ pub async fn files_op(
         return file_op(Path::new("/"), &op, &a);
     }
     let root = match (state(&me.folder, "folder"), load(&me.folder).get("folder").and_then(Value::as_str)) {
-        (Grant::Yes, Some(p)) => PathBuf::from(p),
+        (Grant::Yes, Some(p)) => {
+            let p = PathBuf::from(p);
+            // Chosen before such folders were refused.
+            let c = openvaffel_platform::canonical(&p);
+            if super::files::is_own_code(&c) || super::files::holds_own_code(&c) {
+                return Err("ask-again: the chosen folder holds OpenVaffel's own code; call app.permissions.request(['folder']) to choose another".into());
+            }
+            p
+        }
         (Grant::Stale, _) => return Err("ask-again: the app changed since the folder was allowed; call app.permissions.request(['folder'])".into()),
         _ => return Err("no-folder: no folder has been chosen yet; call app.permissions.request(['folder']) from a click".into()),
     };
@@ -411,6 +443,11 @@ pub async fn files_op(
 }
 
 pub(crate) fn need(me: &App, name: &str) -> Result<(), String> {
+    if !super::listed(&me.folder, name) {
+        return Err(format!(
+            "not-allowed: this app's Explore listing doesn't include '{name}'"
+        ));
+    }
     match state(&me.folder, name) {
         Grant::Yes => Ok(()),
         Grant::Stale => Err(format!("ask-again: call app.permissions.request(['{name}']) again; the app changed since it was allowed")),

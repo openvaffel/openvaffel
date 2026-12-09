@@ -4,6 +4,25 @@ use crate::*;
 
 pub(crate) struct Talk {
     pub(crate) open: std::sync::atomic::AtomicBool,
+    /// Words for the column's box, until its page takes them (`talk_state`).
+    pub(crate) prefill: Mutex<Option<String>>,
+}
+
+/// The words a link left for this app's change box (core's
+/// `explore::leave_words`), taken once: the file goes as it is read. None
+/// when there are none, or when they aren't plain words. The Helper checked
+/// them already; a file is still held to the same rules
+/// (`platform::plain_words`, at most 1000 characters).
+pub(crate) fn take_prefill(folder: &Path) -> Option<String> {
+    let file = folder.join(openvaffel_platform::names::PREFILL_FILE);
+    let words = std::fs::read_to_string(&file).ok();
+    if words.is_some() {
+        let _ = std::fs::remove_file(&file);
+    }
+    words
+        .and_then(|w| openvaffel_platform::plain_words(&w))
+        .map(|w| w.chars().take(1000).collect::<String>())
+        .filter(|w| !w.is_empty())
 }
 
 pub(crate) fn only_talk(webview: &tauri::Webview) -> Result<(), String> {
@@ -56,6 +75,13 @@ pub fn talk_state(
         crate::who::settle(&me.folder);
     }
     let making = read_json(&me.folder.join("making.json"));
+    // A link's words, handed over once.
+    let prefill = webview.try_state::<Talk>().and_then(|t| {
+        t.prefill
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    });
     Ok(
         json!({ "mode": if me.making { "making" } else { "app" }, "name": me.name, "making": making, "icon": icon,
                "story": story, "moved": moved.exists().then(|| read_json(&moved)),
@@ -70,7 +96,7 @@ pub fn talk_state(
                // The rounds before this one, shown whole above it; null when
                // the page has them already.
                "rounds": if !rounds_new { Value::Null } else if me.making { Value::from(rounds(&me.folder)) } else { json!([]) },
-               "rounds_size": rounds_size }),
+               "rounds_size": rounds_size, "prefill": prefill }),
     )
 }
 
@@ -495,6 +521,34 @@ mod round_tests {
         let got: Vec<_> = rounds(&dir).iter().map(|r| r["request"].clone()).collect();
         assert_eq!(got, [json!("make a clock"), json!("bigger hands")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod prefill_tests {
+    use super::take_prefill;
+
+    #[test]
+    fn a_links_words_are_taken_once() {
+        let dir = std::env::temp_dir().join(format!("ov-prefill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(openvaffel_platform::names::PREFILL_FILE);
+        assert_eq!(take_prefill(&dir), None);
+        std::fs::write(&file, "Add  the\n moon").unwrap();
+        assert_eq!(take_prefill(&dir), None);
+        assert!(!file.exists());
+        std::fs::write(&file, "Add   the moon").unwrap();
+        assert_eq!(take_prefill(&dir).as_deref(), Some("Add the moon"));
+        assert!(!file.exists());
+        assert_eq!(take_prefill(&dir), None);
+        std::fs::write(&file, "x".repeat(1500)).unwrap();
+        assert_eq!(take_prefill(&dir).map(|w| w.len()), Some(1000));
+        std::fs::write(&file, "a\u{200B}b").unwrap();
+        assert_eq!(take_prefill(&dir), None);
+        std::fs::write(&file, "  ").unwrap();
+        assert_eq!(take_prefill(&dir), None);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

@@ -54,6 +54,25 @@ fn asks_for_internet(dir: &Path) -> bool {
     false
 }
 
+/// What the check's store starts with. A seed the Helper wrote (`--snap`'s
+/// last argument; core's `check::seed`) is used as it is, or an empty store
+/// if it can't be read. Without one, the folder's saved data, unless the
+/// check can go online: real data and the internet never meet in a check.
+pub(crate) fn seed(stage: &Path, network: bool, given: Option<&Path>) -> String {
+    let read = |p: &Path| {
+        std::fs::read_to_string(p)
+            .ok()
+            .filter(|t| serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()))
+    };
+    let real = stage.join("data/store.json");
+    match given {
+        Some(p) => read(p),
+        None if network => None,
+        None => read(&real),
+    }
+    .unwrap_or_else(|| "{}".into())
+}
+
 pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
     let dir = PathBuf::from(arg(0));
@@ -66,19 +85,12 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let dark = arg(5) == "dark";
 
     let parent = dir.parent().map(Path::to_path_buf).unwrap_or_default();
-    // Saved data, if any, seeds the stub store so the app shows real state.
-    let seed = std::fs::read_to_string(parent.join("data/store.json"))
-        .ok()
-        .filter(|t| serde_json::from_str::<Value>(t).is_ok())
-        .unwrap_or_else(|| "{}".into());
     // Offline, like a new app, unless the app being changed was allowed the
     // internet, or its code asks for it.
-    let switched_on = std::fs::read_to_string(parent.join("permissions.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("network").and_then(Value::as_bool))
-        .unwrap_or(false);
+    let switched_on = openvaffel_platform::network_switch(&parent);
     let network = switched_on || asks_for_internet(&dir);
+    let given = Some(arg(6)).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let seed = seed(&parent, network, given.as_deref());
     let csp = policy(network);
     let desk = DESK.replace("__OA_SEED__", &seed).replace(
         "__OA_GRANTS__",
@@ -167,6 +179,8 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
         .position(-30000.0, -30000.0)
         .focused(false)
         .skip_taskbar(true)
+        // Nothing the page stores outlives the check.
+        .incognito(true)
         .theme(Some(if dark {
             tauri::Theme::Dark
         } else {
@@ -332,4 +346,30 @@ pub(crate) fn snapshot(view: &tauri::Webview, tx: std::sync::mpsc::Sender<Option
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn snapshot(_view: &tauri::Webview, tx: std::sync::mpsc::Sender<Option<Vec<u8>>>) {
     let _ = tx.send(None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seed;
+
+    #[test]
+    fn real_data_never_goes_online() {
+        let d = std::env::temp_dir().join(format!("oa-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        std::fs::write(d.join("data/store.json"), r#"{"k":"real"}"#).unwrap();
+        assert_eq!(seed(&d, false, None), r#"{"k":"real"}"#);
+        assert_eq!(seed(&d, true, None), "{}");
+        // A seed the Helper gave is used, online or not, and never the real
+        // data in its place.
+        let s = d.join("seed.json");
+        std::fs::write(&s, r#"{"k":"made up"}"#).unwrap();
+        assert_eq!(seed(&d, true, Some(&s)), r#"{"k":"made up"}"#);
+        std::fs::write(&s, "not json").unwrap();
+        assert_eq!(seed(&d, false, Some(&s)), "{}");
+        assert_eq!(seed(&d, false, Some(&d.join("missing.json"))), "{}");
+        std::fs::write(d.join("data/store.json"), "[1]").unwrap();
+        assert_eq!(seed(&d, false, None), "{}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

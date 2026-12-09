@@ -82,6 +82,11 @@ impl Backend {
         matches!(self, Backend::Open(o) if o.price == (0.0, 0.0))
     }
 
+    /// Whether what the builder sends stays on this Mac.
+    fn is_local(&self) -> bool {
+        matches!(self, Backend::Open(o) if o.is_local())
+    }
+
     fn for_model(m: &str) -> Result<Self> {
         if m.starts_with("claude-") {
             let key = crate::model::key_for("anthropic", "ANTHROPIC_API_KEY").ok_or_else(|| {
@@ -141,6 +146,10 @@ pub(super) fn run_live(
     let client = Backend::for_model(&model())?;
     // A model on this Mac costs nothing, so no limit applies to it.
     let free = client.is_free();
+    // Whether what the checks show goes to a model on this computer, and so
+    // whether they may show the app's saved data (`check::shows_real_data`).
+    let local = client.is_local();
+    let hidden = ws.join("data/store.json").exists() && !crate::check::shows_real_data(ws, local);
     std::fs::create_dir_all(ws.join("app"))?;
     let log_path = ws.join("agent.jsonl");
     let log = |v: &Value| {
@@ -155,7 +164,7 @@ pub(super) fn run_live(
     };
     let existing = ws.join("app/index.html").exists();
     let first = if existing {
-        format!("This app already exists (use `list` and `view` to see it). The person asks for this change:\n\n{request}\n\nMake the change carefully, keep everything else working and keep the person's saved data (same store keys). Check it, then call finish (keep the name unless the person asked otherwise).")
+        format!("This app already exists (use `list` and `view` to see it). The person asks for this change:\n\n{request}\n\nMake the change carefully, keep everything else working and keep the person's saved data (same store keys). Check it, then call finish (keep the name unless the person asked otherwise).{}", if hidden { "\n\nThe saved data in your checks is a stand-in: the same keys and shape as the person's, with made-up values (their real data stays on their computer). Don't change how data is stored to suit it." } else { "" })
     } else {
         format!("The person describes the app they want:\n\n{request}")
     };
@@ -305,7 +314,7 @@ pub(super) fn run_live(
             let id = c.get("id").cloned().unwrap_or(Value::Null);
             let name = c.get("name").and_then(Value::as_str).unwrap_or("");
             let input = c.get("input").cloned().unwrap_or(json!({}));
-            let r = run_tool(ws, name, &input, &mut finished, ev, live);
+            let r = run_tool(ws, name, &input, &mut finished, ev, live, local);
             if r.is_ok() && matches!(name, "create" | "replace" | "insert") {
                 changed = true;
                 let part = input

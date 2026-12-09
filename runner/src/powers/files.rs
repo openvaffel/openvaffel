@@ -2,6 +2,81 @@ use super::*;
 
 // ---- Paths ---------------------------------------------------------------------
 
+/// OpenVaffel's own code: the source checkout the Helper and the Runner every
+/// app is copied from are built in. No app may reach it through its folder:
+/// a folder inside it, or one that holds it (like ~/Developer), can't be
+/// chosen, since moving a folder above the checkout, or adding build settings
+/// beside it, would get around any rule on the paths inside. File calls
+/// refuse paths inside it under full access too, but full access can run
+/// programs, so it isn't a boundary there; shared apps never get it.
+static OWN_CODE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// Called once at start with the Helper this app talks to.
+pub fn close_own_code(helper: Option<&Path>) {
+    let home = openvaffel_platform::canonical(&dirs::home_dir().unwrap_or_default());
+    let own = own_code(helper, &home);
+    if own.is_empty() {
+        eprintln!("OpenVaffel's own code wasn't found: folders holding it aren't refused");
+    }
+    let _ = OWN_CODE.set(own);
+}
+
+/// The folders to close: the checkout this Runner was built from (saved apps'
+/// copies carry the same path), and the one holding the Helper (the nearest
+/// folder above it with a Cargo.toml, else the Helper's own folder). Never
+/// home or a folder above it, which a stray Cargo.toml could otherwise make.
+pub(crate) fn own_code(helper: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+    let built_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let helper_checkout = helper.map(|h| {
+        let h = openvaffel_platform::canonical(h);
+        h.ancestors()
+            .skip(1)
+            .take_while(|d| !home.starts_with(d))
+            .find(|d| d.join("Cargo.toml").is_file())
+            .or_else(|| h.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or(h)
+    });
+    let mut out: Vec<PathBuf> = vec![];
+    for d in std::iter::once(built_in).chain(helper_checkout) {
+        let d = openvaffel_platform::canonical(&d);
+        if !d.exists() || home.starts_with(&d) || d.parent().is_none() {
+            continue;
+        }
+        // Windows: paths resolved by std keep a \\?\ prefix; match both.
+        for form in [d.canonicalize().ok(), Some(d)].into_iter().flatten() {
+            if !out.contains(&form) {
+                out.push(form);
+            }
+        }
+    }
+    out
+}
+
+fn own() -> &'static [PathBuf] {
+    OWN_CODE.get().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// Whether `p` (already resolved) is inside OpenVaffel's own code.
+pub fn is_own_code(p: &Path) -> bool {
+    own().iter().any(|d| p.starts_with(d))
+}
+
+/// Whether `p` (already resolved) holds OpenVaffel's own code.
+pub fn holds_own_code(p: &Path) -> bool {
+    own().iter().any(|d| d.starts_with(p))
+}
+
+fn not_own_code(p: PathBuf, rel: &str) -> Result<PathBuf, String> {
+    if is_own_code(&p) {
+        Err(format!(
+            "“{rel}” is part of OpenVaffel itself, so apps can't open it"
+        ))
+    } else {
+        Ok(p)
+    }
+}
+
 /// Resolves a page's relative path inside `root`. `must_exist` paths are
 /// resolved fully; a new path's parent must exist and be inside.
 pub fn resolve(root: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, String> {
@@ -31,14 +106,14 @@ pub fn resolve(root: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, Stri
             .canonicalize()
             .map_err(|_| format!("“{rel}” doesn't exist"))?;
         inside(&c)?;
-        return Ok(c);
+        return not_own_code(c, rel);
     }
     let parent = p.parent().ok_or("bad path")?;
     let pc = parent
         .canonicalize()
         .map_err(|_| format!("the folder for “{rel}” doesn't exist"))?;
     inside(&pc)?;
-    Ok(pc.join(p.file_name().ok_or("bad path")?))
+    not_own_code(pc.join(p.file_name().ok_or("bad path")?), rel)
 }
 
 pub(crate) fn entry(root: &Path, p: &Path) -> Value {
@@ -152,10 +227,11 @@ pub fn file_op(root: &Path, op: &str, a: &Value) -> Result<Value, String> {
                     continue;
                 }
                 // A link that leads outside the folder isn't shown at all.
+                // Nor is OpenVaffel's own code.
                 if !e
                     .path()
                     .canonicalize()
-                    .is_ok_and(|c| c.starts_with(&root_c))
+                    .is_ok_and(|c| c.starts_with(&root_c) && !is_own_code(&c))
                 {
                     continue;
                 }

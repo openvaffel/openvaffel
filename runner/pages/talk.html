@@ -116,6 +116,10 @@ body:not(.inhome) .hint:empty{display:none}
 .bad{color:var(--bad)}
 .empty{color:var(--faint);font-size:12.5px;text-align:center;padding:30px 10px}
 .box{margin:0 14px 14px;border:1px solid var(--line);border-radius:20px;background:var(--card);padding:10px 10px 8px 12px;box-shadow:var(--shadow);flex:none}
+.fromlink[hidden]{display:none}
+.fromlink{display:flex;gap:6px;align-items:center;font-size:11.5px;line-height:16px;color:var(--faint);margin:0 0 6px}
+.fromlink .grow{flex:1}
+.fromlink #fromLinkX{cursor:pointer;text-decoration:underline}
 .box:focus-within{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
 textarea{display:block;width:100%;border:0;outline:0;resize:none;background:transparent;color:var(--fg);font:15px/22px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;min-height:38px;max-height:160px;padding:0}
 textarea::placeholder{color:var(--faint)}
@@ -153,6 +157,7 @@ body.inhome .code{inset:var(--bar,52px) 8px 8px calc(var(--tw) + 8px);border:1px
 <div class="menu" id="menu" hidden><div class="mi" data-act="code">Show code</div><div class="msep"></div><div class="mi" data-act="ask-discard">Discard…</div></div>
 <div class="thread" id="thread"></div>
 <div class="box">
+  <div class="fromlink" id="fromLink" hidden>From a link · nothing is sent until you send it<span class="grow"></span><span id="fromLinkX" role="button" tabindex="0">Clear</span></div>
   <textarea id="t" rows="1" placeholder="Ask for a change…"></textarea>
   <div class="row"><span class="grow"></span><button class="btn send" id="send" disabled>↑</button></div>
 </div>
@@ -444,7 +449,11 @@ async function tick() {
   try {
     const n = await oa.state(R.size);
     if (n.rounds == null) n.rounds = R.list; else R.list = n.rounds;
-    R.size = n.rounds_size; S = n; render();
+    // Kept before drawing, so a drawing error can't lose them.
+    if (n.prefill) linkWords = n.prefill;
+    R.size = n.rounds_size; S = n;
+    placeLink();
+    render();
   } catch (e) {}
   setTimeout(tick, 400);
 }
@@ -456,11 +465,30 @@ async function loadVersions() {
 }
 
 $("thread").addEventListener("scroll", () => { const th = $("thread"); follow = th.scrollHeight - th.scrollTop - th.clientHeight < 24; }, { passive: true });
+// A link's words (from the website): they go in the box, marked as from
+// a link, without focus. Enter doesn't send them until the person has
+// typed in the box or clicked into it; while a change is under way they
+// wait, so they never join it as a note.
+let linkWords = null, fromLink = false, linkUntouched = false;
+const busyNow = () => { const m = S && S.making; return !!m && WORKING.includes(m.phase) && (S.mode === "making" || active(m)); };
+// They're placed only in an empty box nobody is typing in; otherwise they
+// keep waiting, so they never replace the person's own words.
+function placeLink() {
+  const t = $("t");
+  if (linkWords == null || !S || S.mode === "making" || busyNow() || t.value.trim() || document.activeElement === t) return;
+  t.value = linkWords; linkWords = null;
+  fromLink = linkUntouched = true; $("fromLink").hidden = false;
+  t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px";
+}
+function dropLink() { fromLink = linkUntouched = false; $("fromLink").hidden = true; }
+$("fromLinkX").onclick = () => { const t = $("t"); t.value = ""; t.style.height = "auto"; dropLink(); render(); };
+$("t").addEventListener("pointerdown", () => { linkUntouched = false; });
+$("t").addEventListener("input", e => { if (e.isTrusted) linkUntouched = false; if (fromLink && !$("t").value.trim()) dropLink(); });
 // The app's error chip: its error, written in the box for the person to send.
-window.__oaPrefill = text => { const t = $("t"); t.value = t.value.trim() ? t.value.trimEnd() + "\n" + text : text; t.dispatchEvent(new Event("input")); t.focus(); };
+window.__oaPrefill = text => { const t = $("t"); if (fromLink) { t.value = ""; dropLink(); } t.value = t.value.trim() ? t.value.trimEnd() + "\n" + text : text; t.dispatchEvent(new Event("input")); t.focus(); };
 $("t").addEventListener("input", () => { const t = $("t"); t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; if (S) render(); });
 $("t").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("send").click(); }
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!linkUntouched) $("send").click(); }
   if (e.key === "Escape" && S && S.mode !== "making") oa.hide();
 });
 $("send").onclick = async () => {
@@ -472,7 +500,9 @@ $("send").onclick = async () => {
   // does the same for a stopped one).
   const carry = S.mode === "making" && m && (m.phase === "stopped" || m.phase === "failed" || readyForChange(m));
   if (!text && !(carry && readyForChange(m) && m.unfinished)) return;
-  t.value = ""; t.style.height = "auto";
+  // A link's words start a change of their own, never a note to one running.
+  if (fromLink && busy) return;
+  t.value = ""; t.style.height = "auto"; dropLink();
   follow = true; // what you just sent, and the answer, come into view
   if (busy) { pending.push(text); await oa.note(text); render(); return; }
   if (carry) { await carryOn(text); return; }

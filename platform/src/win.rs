@@ -8,7 +8,7 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
-use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::core::{Interface, HSTRING};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -110,7 +110,7 @@ pub fn make_copy(
     if crate::names::env("INSTALL_DIR").is_none() {
         shortcut(&exe_in(dest), &ico, &who.name, &who.id)?;
         if who.manager {
-            let _ = register_shared_files(&exe_in(dest), &ico);
+            let _ = register_handlers(&exe_in(dest), &ico);
         }
     }
     Ok(())
@@ -236,19 +236,21 @@ fn shortcut(exe: &Path, ico: &Path, name: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// `.vaffel` files open with OpenVaffel (per user, no admin rights).
-fn register_shared_files(exe: &Path, ico: &Path) -> Result<()> {
+/// `.vaffel` files and `openvaffel://` links open with OpenVaffel (per
+/// user, no admin rights).
+fn register_handlers(exe: &Path, ico: &Path) -> Result<()> {
     use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
     use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-    let set = |key: &str, value: &str| -> Result<()> {
+    // A named value under `key`; the name "" is the key's default value.
+    let set_named = |key: &str, name: &str, value: &str| -> Result<()> {
         let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
-        // SAFETY: the key and value are NUL-terminated UTF-16 buffers that
-        // outlive the call; the byte count matches the buffer.
+        // SAFETY: the key, name and value are NUL-terminated UTF-16 buffers
+        // that outlive the call; the byte count matches the buffer.
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 &HSTRING::from(key),
-                PCWSTR::null(),
+                &HSTRING::from(name),
                 REG_SZ.0,
                 Some(v.as_ptr() as *const _),
                 (v.len() * 2) as u32,
@@ -257,6 +259,7 @@ fn register_shared_files(exe: &Path, ico: &Path) -> Result<()> {
         }
         Ok(())
     };
+    let set = |key: &str, value: &str| set_named(key, "", value);
     set(r"Software\Classes\.vaffel", "OpenVaffel.Shared")?;
     // Files shared before the rename open here too.
     set(r"Software\Classes\.openas", "OpenVaffel.Shared")?;
@@ -270,6 +273,14 @@ fn register_shared_files(exe: &Path, ico: &Path) -> Result<()> {
     )?;
     set(
         r"Software\Classes\OpenVaffel.Shared\shell\open\command",
+        &format!("\"{}\" \"%1\"", exe.display()),
+    )?;
+    let scheme = format!(r"Software\Classes\{}", crate::names::LINK_SCHEME);
+    set(&scheme, "URL:OpenVaffel link")?;
+    set_named(&scheme, "URL Protocol", "")?;
+    set(&format!(r"{scheme}\DefaultIcon"), &ico.to_string_lossy())?;
+    set(
+        &format!(r"{scheme}\shell\open\command"),
         &format!("\"{}\" \"%1\"", exe.display()),
     )?;
     // SAFETY: no item pointers are passed with SHCNE_ASSOCCHANGED.
