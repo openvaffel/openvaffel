@@ -12,7 +12,7 @@ echo "Building OpenVaffel (the first build takes a few minutes)…"
 cargo build --release
 runner/scripts/bundle_mac.sh >/dev/null 2>&1
 
-target/release/openvaffel setup
+"${CARGO_TARGET_DIR:-target}/release/openvaffel" setup
 echo
 echo "Done. OpenVaffel is opening now: choose a model, then describe an app."
 echo

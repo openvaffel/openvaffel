@@ -418,7 +418,7 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
 /// show that rather than "Runner" while an app is being made. It sits beside
 /// the draft and old ones are cleared on the next make. Falls back to the
 /// plain Runner if anything fails.
-pub(super) fn making_window(ws: &Path) -> PathBuf {
+pub(super) fn making_window(ws: &Path) -> Result<PathBuf> {
     let Some(apps) = ws.parent() else {
         return paths::runner_exe();
     };
@@ -442,8 +442,9 @@ pub(super) fn making_window(ws: &Path) -> PathBuf {
         ".window-{}",
         ws.file_name().unwrap_or_default().to_string_lossy()
     ));
-    openvaffel_platform::making_copy(&paths::runner_bundle(), &dir)
-        .unwrap_or_else(|_| paths::runner_exe())
+    let runner = paths::runner_bundle()?;
+    Ok(openvaffel_platform::making_copy(&runner, &dir)
+        .unwrap_or_else(|_| openvaffel_platform::exe_in(&runner)))
 }
 
 /// The lock a running build holds in its draft folder (runner/src/who.rs
@@ -467,7 +468,7 @@ pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<Path
     if !window {
         return Ok(ws);
     }
-    Command::new(making_window(&ws))
+    Command::new(making_window(&ws)?)
         .arg("--app")
         .arg(&ws)
         .arg("--making")

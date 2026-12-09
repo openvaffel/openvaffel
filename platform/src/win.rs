@@ -306,6 +306,27 @@ pub fn making_copy(runner: &Path, dir: &Path) -> Result<PathBuf> {
     Ok(exe_in(&copy))
 }
 
+/// Downloads are Mac-only for now: on Windows OpenVaffel is built from source.
+pub fn shipped_in(_app: &Path) -> Option<crate::Shipped> {
+    None
+}
+
+pub fn temporary_place(_app: &Path) -> bool {
+    false
+}
+
+pub fn only_mine(path: &Path) -> bool {
+    path.exists()
+}
+
+pub fn signing_team(_path: &Path) -> Option<String> {
+    None
+}
+
+pub fn app_with_id(_id: &str) -> Option<PathBuf> {
+    None
+}
+
 pub fn read_identity(install: &Path) -> Option<Identity> {
     let bytes = std::fs::read(install.join(IDENTITY_FILE))
         .or_else(|_| std::fs::read(install.join(OLD_IDENTITY_FILE)))

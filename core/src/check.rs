@@ -101,7 +101,7 @@ pub fn seed(folder: &Path, model_is_local: bool) -> Result<Option<PathBuf>> {
 pub fn run(folder: &Path, seed: Option<&Path>) -> Result<Report> {
     let report = folder.join(".check.json");
     let _ = std::fs::remove_file(&report);
-    let mut child = Command::new(paths::runner_exe())
+    let mut child = Command::new(paths::runner_exe()?)
         .arg("--check")
         .arg(folder)
         .arg("--report")

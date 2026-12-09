@@ -194,6 +194,71 @@ pub fn own_identity() -> Option<Identity> {
     read_identity(&bundle_of(&exe)?)
 }
 
+/// A downloaded OpenVaffel, as opposed to one built from source: the app
+/// and the Helper and Runner it carries. It is sealed (signed and
+/// notarized), so nothing is ever written into it: wherever the person puts
+/// it, it is the manager of their own setup (see `read_identity`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shipped {
+    pub app: PathBuf,
+    pub helper: PathBuf,
+    pub runner: PathBuf,
+}
+
+/// The downloaded OpenVaffel this program is part of (its window or its
+/// Helper), if it is one.
+pub fn shipped() -> Option<Shipped> {
+    let exe = canonical(&std::env::current_exe().ok()?);
+    shipped_in(&bundle_of(&exe)?)
+}
+
+/// `app` as a downloaded OpenVaffel, if it is one.
+pub fn shipped_in(app: &Path) -> Option<Shipped> {
+    os::shipped_in(app)
+}
+
+/// Whether `app` runs from a place it can't stay: the disk image, or the
+/// random read-only copy macOS runs a downloaded app from until it's moved
+/// (App Translocation). The Helper's place would change from one open to
+/// the next, and apps made then would point at nothing.
+pub fn temporary_place(app: &Path) -> bool {
+    os::temporary_place(app)
+}
+
+/// Whether `path` exists, belongs to this user and no one else may change
+/// it (a program OpenVaffel runs or copies from must be).
+pub fn only_mine(path: &Path) -> bool {
+    os::only_mine(path)
+}
+
+/// The signing team of a program or app whose signature is intact; None
+/// for one signed only on this Mac (or not at all), or broken.
+pub fn signing_team(path: &Path) -> Option<String> {
+    os::signing_team(path)
+}
+
+/// Where the app with bundle id `id` is, as Launch Services knows it (Mac).
+pub fn app_with_id(id: &str) -> Option<PathBuf> {
+    os::app_with_id(id)
+}
+
+/// What a downloaded OpenVaffel says when it runs from the disk image, or
+/// from where macOS put it to open it straight after the download.
+pub const MOVE_TO_APPLICATIONS: &str =
+    "Move OpenVaffel to your Applications folder, then open it again.";
+
+/// The settings of a non-default setup (`CARRIED_ENV`) as this process has
+/// them.
+pub fn carried_env() -> Vec<(String, String)> {
+    CARRIED_ENV
+        .iter()
+        .filter_map(|var| {
+            let name = var.strip_prefix("OPENVAFFEL_")?;
+            Some((var.to_string(), names::env(name)?))
+        })
+        .collect()
+}
+
 /// A fingerprint of an installed copy, taken at install: the code-directory
 /// hash on a Mac, a SHA-256 of every file in the folder on Windows. The
 /// Helper trusts a caller only while its copy still matches.

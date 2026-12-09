@@ -77,6 +77,12 @@ pub fn data_root() -> PathBuf {
     .clone()
 }
 
+/// The manager's own folder in the setup (`<root>/manager`): the OpenVaffel
+/// window is an app like the others, kept apart from them.
+pub fn manager_folder() -> PathBuf {
+    data_root().join("manager")
+}
+
 /// Moves the data folder from before the rename (`old`) to `new`, once, and
 /// returns the folder to use:
 /// - `new` exists (moved before, or both exist): `new`, nothing touched;

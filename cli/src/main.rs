@@ -3,9 +3,10 @@
 //! openvaffel undo <app>                put back the version before the last change
 //! openvaffel list                      your apps
 //! openvaffel reinstall [app]           copy the current Runner into your apps again
-//! openvaffel setup                     install the OpenVaffel window (list + New App)
+//! openvaffel setup [--force]           install the OpenVaffel window (list + New App)
 //! openvaffel serve                     the Helper (apps start it when needed)
 //! openvaffel mcp                       an MCP server on stdio, for any MCP client
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -13,7 +14,6 @@ use openvaffel_core::make::Refreshed;
 use openvaffel_core::{install, make, paths};
 use openvaffel_platform::handover::{self, Outcome};
 use openvaffel_platform::Quit;
-use serde_json::json;
 
 mod helper;
 mod mcp;
@@ -87,13 +87,101 @@ fn apps_summary(results: &[(String, Refreshed)]) -> Vec<String> {
     lines
 }
 
+/// A downloaded OpenVaffel is the manager itself, wherever the person put
+/// it: recorded (with its code hash) so the Helper trusts it. Nothing is
+/// installed or written into it. Refused when it runs from a place it can't
+/// stay, or isn't signed by the developer its Helper is. Another downloaded
+/// OpenVaffel already recorded keeps the job unless `take_over` (setup run
+/// by hand), so two copies never take it from each other in turn. A copy
+/// built from source gives the job up and stays where it is: the person is
+/// told once that it can go.
+pub(crate) fn own_shipped(
+    root: &Path,
+    shipped: &openvaffel_platform::Shipped,
+    take_over: bool,
+) -> Result<()> {
+    use openvaffel_platform::canonical;
+    if openvaffel_platform::temporary_place(&shipped.app) {
+        bail!(openvaffel_platform::MOVE_TO_APPLICATIONS);
+    }
+    let folder = root.join("manager");
+    std::fs::create_dir_all(folder.join("app"))?;
+    if !folder.join("icon.png").exists() {
+        let _ = install::render_png(MANAGER_ICON, &folder.join("icon.png"));
+    }
+    let cdhash = install::cdhash(&shipped.app);
+    let record = helper::manager_record_in(root);
+    let field = |k: &str| record.as_ref()?.get(k)?.as_str().map(str::to_owned);
+    let recorded = field("installed").map(PathBuf::from);
+    let this_one = |p: &Path| canonical(p) == canonical(&shipped.app);
+    if recorded.as_deref().is_some_and(this_one) && field("cdhash") == cdhash {
+        return Ok(());
+    }
+    if let Some(team) = openvaffel_platform::signing_team(&shipped.helper) {
+        if openvaffel_platform::signing_team(&shipped.app).as_deref() != Some(team.as_str()) {
+            bail!(
+                "{} isn't signed by OpenVaffel's developer, or it was changed",
+                shipped.app.display()
+            );
+        }
+    }
+    if let Some(other) = recorded.filter(|p| p.exists() && !this_one(p)) {
+        if openvaffel_platform::shipped_in(&other).is_some() {
+            if !take_over {
+                bail!(
+                    "The OpenVaffel at {} looks after your apps. Open that one, or delete it \
+                     and open this one again.",
+                    other.display()
+                );
+            }
+        } else {
+            let place = other.parent().unwrap_or(&other);
+            eprintln!(
+                "An older OpenVaffel is in {}; you can move it to the Trash.",
+                place.display()
+            );
+        }
+    }
+    helper::record_manager(root, &shipped.app, cdhash.as_deref())
+}
+
+/// Setup for a downloaded OpenVaffel: nothing to install, only to record it
+/// (its window does this too when it opens) and bring the saved apps up to
+/// date with its Runner and its Helper's place.
+fn setup_shipped(shipped: &openvaffel_platform::Shipped) -> Result<()> {
+    own_shipped(&paths::root(), shipped, true)?;
+    let helper = handover::retire_running(&paths::root(), Duration::from_secs(10));
+    if let Some(line) = finish(None, &helper).helper {
+        say(&line);
+    }
+    for line in apps_summary(&make::refresh_all()) {
+        say(&line);
+    }
+    eprintln!("Ready: {}", shipped.app.display());
+    Ok(())
+}
+
 /// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
 /// so the Helper trusts exactly this copy to make apps. The running window
 /// and Helper are the old code, so the window is quit and the Helper steps
 /// aside first; the new window then starts the new Helper.
-fn setup() -> Result<()> {
-    let recorded = helper::manager_record()
-        .and_then(|m| m.get("installed")?.as_str().map(std::path::PathBuf::from));
+/// `force`: even over a downloaded OpenVaffel that looks after the apps now.
+fn setup(force: bool) -> Result<()> {
+    if let Some(shipped) = openvaffel_platform::shipped() {
+        return setup_shipped(&shipped);
+    }
+    let recorded =
+        helper::manager_record().and_then(|m| m.get("installed")?.as_str().map(PathBuf::from));
+    if let Some(downloaded) = recorded
+        .as_deref()
+        .filter(|p| !force && openvaffel_platform::shipped_in(p).is_some())
+    {
+        bail!(
+            "The downloaded OpenVaffel at {} looks after your apps. To use this build \
+             instead, run: openvaffel setup --force",
+            downloaded.display()
+        );
+    }
     let quit = recorded
         .as_deref()
         .map(|p| openvaffel_platform::quit_app(p, Duration::from_secs(10)));
@@ -103,7 +191,7 @@ fn setup() -> Result<()> {
         say(line);
     }
 
-    let folder = paths::root().join("manager");
+    let folder = openvaffel_platform::names::manager_folder();
     std::fs::create_dir_all(folder.join("app"))?;
     // A second copy (the proof of concept) takes its own name, so it never replaces the first.
     let name =
@@ -125,11 +213,7 @@ fn setup() -> Result<()> {
         openvaffel_platform::remove_install(&old);
         eprintln!("Removed {}", old.display());
     }
-    let record = json!({ "installed": app, "cdhash": install::cdhash(&app) });
-    std::fs::write(
-        paths::root().join("manager.json"),
-        serde_json::to_string_pretty(&record)?,
-    )?;
+    helper::record_manager(&paths::root(), &app, install::cdhash(&app).as_deref())?;
     eprintln!("Installed {}", app.display());
     // Saved apps are copies of the Runner too: the closed ones get the new
     // one now, the open ones from the Helper once they're closed.
@@ -146,6 +230,13 @@ fn setup() -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Release: OpenVaffel.app before its Helper and Runner go in (see
+    // scripts/release_mac.sh). It touches no setup, so it comes first.
+    if let [ship, runner, app] = args.as_slice() {
+        if ship == "ship" {
+            return install::ship(runner.as_ref(), app.as_ref(), MANAGER_ICON);
+        }
+    }
     // Before anything can make an app under the new rule.
     if let Err(e) = make::migrate_internet() {
         eprintln!("couldn't carry the apps' internet setting over: {e}");
@@ -276,7 +367,7 @@ summary: {}", f.summary);
                 }
             }
             if paths::root().join("manager.json").exists() {
-                setup()?;
+                setup(false)?;
             }
         }
         ["reinstall", app] => {
@@ -294,11 +385,12 @@ summary: {}", f.summary);
                 }
             }
         }
-        ["setup"] => setup()?,
+        ["setup"] => setup(false)?,
+        ["setup", "--force"] => setup(true)?,
         ["serve"] => helper::serve()?,
         ["mcp"] => mcp::serve()?,
         _ => bail!(
-            "usage:\n  openvaffel new \"<what you want>\"\n  openvaffel change <app> \"<change>\"\n  openvaffel undo <app>\n  openvaffel list\n  openvaffel share <app>\n  openvaffel import <file.vaffel>\n  openvaffel reinstall [<app>]\n  openvaffel setup\n  openvaffel serve\n  openvaffel mcp"
+            "usage:\n  openvaffel new \"<what you want>\"\n  openvaffel change <app> \"<change>\"\n  openvaffel undo <app>\n  openvaffel list\n  openvaffel share <app>\n  openvaffel import <file.vaffel>\n  openvaffel reinstall [<app>]\n  openvaffel setup [--force]\n  openvaffel serve\n  openvaffel mcp"
         ),
     }
     Ok(())
@@ -307,6 +399,84 @@ summary: {}", f.summary);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in downloaded OpenVaffel at `app` (unsigned, so as a build
+    /// signed only on this Mac).
+    #[cfg(target_os = "macos")]
+    fn downloaded(app: &Path) -> openvaffel_platform::Shipped {
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        openvaffel_platform::shipped_in(app).unwrap()
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_downloaded_openvaffel_records_itself_once() {
+        let tmp = std::env::temp_dir().join(format!("ov-own-{}", std::process::id()));
+        let root = tmp.join("root");
+        let me = downloaded(&tmp.join("Applications/OpenVaffel.app"));
+        own_shipped(&root, &me, false).unwrap();
+        let record = helper::manager_record_in(&root).unwrap();
+        assert_eq!(record["installed"], json_path(&me.app));
+        assert!(root.join("manager/app").is_dir() && root.join("manager/icon.png").is_file());
+        // Recorded already: the record isn't written again, but a missing
+        // manager folder comes back.
+        let marked = serde_json::json!({ "installed": me.app, "cdhash": null, "mark": 1 });
+        std::fs::write(root.join("manager.json"), marked.to_string()).unwrap();
+        std::fs::remove_dir_all(root.join("manager")).unwrap();
+        own_shipped(&root, &me, false).unwrap();
+        assert_eq!(helper::manager_record_in(&root).unwrap()["mark"], 1);
+        assert!(root.join("manager/app").is_dir() && root.join("manager/icon.png").is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_downloaded_openvaffel_in_a_temporary_place_records_nothing() {
+        let tmp = std::env::temp_dir().join(format!("ov-moved-{}", std::process::id()));
+        let root = tmp.join("root");
+        let me = downloaded(&tmp.join("AppTranslocation/0A1B/d/OpenVaffel.app"));
+        let e = own_shipped(&root, &me, false).unwrap_err();
+        assert_eq!(e.to_string(), openvaffel_platform::MOVE_TO_APPLICATIONS);
+        assert!(helper::manager_record_in(&root).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Two downloaded copies never take the job from each other in turn:
+    /// only setup run by hand moves it to the second.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_second_downloaded_openvaffel_takes_over_only_by_hand() {
+        let tmp = std::env::temp_dir().join(format!("ov-two-{}", std::process::id()));
+        let root = tmp.join("root");
+        let first = downloaded(&tmp.join("Applications/OpenVaffel.app"));
+        let second = downloaded(&tmp.join("Desktop/OpenVaffel.app"));
+        own_shipped(&root, &first, false).unwrap();
+        assert!(own_shipped(&root, &second, false).is_err());
+        assert_eq!(
+            helper::manager_record_in(&root).unwrap()["installed"],
+            json_path(&first.app)
+        );
+        own_shipped(&root, &second, true).unwrap();
+        assert_eq!(
+            helper::manager_record_in(&root).unwrap()["installed"],
+            json_path(&second.app)
+        );
+        // The first, gone, gives the job up to whichever opens next.
+        std::fs::remove_dir_all(&second.app).unwrap();
+        own_shipped(&root, &first, false).unwrap();
+        assert_eq!(
+            helper::manager_record_in(&root).unwrap()["installed"],
+            json_path(&first.app)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn json_path(p: &Path) -> serde_json::Value {
+        serde_json::json!(p)
+    }
 
     #[test]
     fn setup_says_what_happened_to_the_saved_apps() {
