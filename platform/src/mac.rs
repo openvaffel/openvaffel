@@ -120,6 +120,27 @@ fn build_copy(
     let mut dict = plist::Value::from_file(&info)?
         .into_dictionary()
         .ok_or_else(|| anyhow!("Runner Info.plist"))?;
+    write_identity(&mut dict, who);
+    plist::Value::Dictionary(dict).to_file_xml(&info)?;
+    // The process carries the app's own name (Activity Monitor, Force Quit).
+    let macos = app.join("Contents/MacOS");
+    std::fs::rename(macos.join("Runner"), macos.join(name))?;
+    make_icns(icon, &app.join("Contents/Resources/AppIcon.icns"))?;
+    unquarantine(app)?;
+    run(Command::new("codesign")
+        .arg("--force")
+        .arg("--sign")
+        .arg("-")
+        .arg(app))?;
+    Ok(())
+}
+
+/// What makes a Runner copy this app, written into its Info.plist: its
+/// names, its folder and setup, and for the manager the shared files
+/// and `openvaffel://` links it opens (a downloaded OpenVaffel too:
+/// `openvaffel ship` makes it with this).
+fn write_identity(dict: &mut plist::Dictionary, who: &Identity) {
+    let name = &who.name;
     let s = |v: &str| plist::Value::String(v.to_string());
     dict.insert("CFBundleName".into(), s(name));
     dict.insert("CFBundleDisplayName".into(), s(name));
@@ -196,18 +217,6 @@ fn build_copy(
             plist::Value::Array(vec![plist::Value::Dictionary(link)]),
         );
     }
-    plist::Value::Dictionary(dict).to_file_xml(&info)?;
-    // The process carries the app's own name (Activity Monitor, Force Quit).
-    let macos = app.join("Contents/MacOS");
-    std::fs::rename(macos.join("Runner"), macos.join(name))?;
-    make_icns(icon, &app.join("Contents/Resources/AppIcon.icns"))?;
-    unquarantine(app)?;
-    run(Command::new("codesign")
-        .arg("--force")
-        .arg("--sign")
-        .arg("-")
-        .arg(app))?;
-    Ok(())
 }
 
 fn plist_key(var: &str) -> Option<&'static str> {
@@ -653,6 +662,59 @@ mod tests {
         assert_eq!(who.helper, Some(helpers.join("openvaffel")));
         assert_eq!(shipped_in(&app).unwrap().runner, helpers.join("Runner.app"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The schemes a written Info.plist opens links for.
+    fn link_schemes(d: &plist::Dictionary) -> Vec<String> {
+        d.get("CFBundleURLTypes")
+            .and_then(plist::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_dictionary()?.get("CFBundleURLSchemes")?.as_array())
+            .flatten()
+            .filter_map(|s| s.as_string().map(str::to_owned))
+            .collect()
+    }
+
+    /// `openvaffel ship` makes the downloaded OpenVaffel as the manager with
+    /// no setup written in (core's `install::ship`): its Info.plist opens
+    /// `openvaffel://` links, and it still reads as the manager of the setup
+    /// it runs in. An app's copy opens none.
+    #[test]
+    fn the_downloaded_openvaffel_opens_links() {
+        let shipped = Identity {
+            name: "OpenVaffel".into(),
+            id: "com.openvaffel.manager".into(),
+            manager: true,
+            ..Default::default()
+        };
+        let mut d = plist::Dictionary::new();
+        write_identity(&mut d, &shipped);
+        assert_eq!(link_schemes(&d), [crate::names::LINK_SCHEME]);
+        let tmp = std::env::temp_dir().join(format!("ov-links-{}", std::process::id()));
+        let app = tmp.join("OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        let who = read_identity(&app).unwrap();
+        assert!(who.manager);
+        assert_eq!(who.helper, Some(helpers.join("openvaffel")));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let mut d = plist::Dictionary::new();
+        write_identity(
+            &mut d,
+            &Identity {
+                name: "Tea".into(),
+                id: "com.openvaffel.tea".into(),
+                folder: "/x/apps/tea".into(),
+                ..Default::default()
+            },
+        );
+        assert!(link_schemes(&d).is_empty());
     }
 
     #[test]

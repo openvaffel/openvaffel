@@ -63,6 +63,14 @@ for plist in "$app/Contents/Info.plist" "$app/Contents/Helpers/Runner.app/Conten
   plutil -replace CFBundleShortVersionString -string "$version" "$plist"
   plutil -replace CFBundleVersion -string "$version" "$plist"
 done
+# The window opens openvaffel:// links from the website (`ship` writes them
+# in); the Runner every app is copied from opens none.
+scheme="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$app/Contents/Info.plist" 2>/dev/null || true)"
+[ "$scheme" = openvaffel ] || { echo "OpenVaffel.app doesn't open openvaffel:// links" >&2; exit 1; }
+if /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$app/Contents/Helpers/Runner.app/Contents/Info.plist" >/dev/null 2>&1; then
+  echo "Runner.app mustn't open openvaffel:// links" >&2
+  exit 1
+fi
 # `ship` registered the staged app with Launch Services; it isn't an install.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" 2>/dev/null || true
 
