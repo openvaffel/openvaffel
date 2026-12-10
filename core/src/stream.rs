@@ -50,12 +50,15 @@ pub(crate) fn agent(idle: Duration, https_only: bool, redirects: u32) -> ureq::A
 
 /// A call that didn't get through but may on another try: the same request
 /// sent again. `words` say what happened; `after` is how long the server
-/// asked to wait (Retry-After); `tries` how many more tries it is worth.
+/// asked to wait (Retry-After); `tries` how many more tries it is worth;
+/// `usage` what the try that didn't get through cost, in the shape a whole
+/// turn's usage has, when it may have cost anything (null when not).
 #[derive(Debug)]
 pub struct Retry {
     pub words: String,
     pub after: Option<Duration>,
     pub tries: u32,
+    pub usage: serde_json::Value,
 }
 
 impl std::fmt::Display for Retry {
@@ -74,6 +77,15 @@ impl Retry {
             words,
             after: None,
             tries: 2,
+            usage: serde_json::Value::Null,
+        }
+    }
+
+    /// A call that went silent part way: not sent again by itself.
+    pub fn silent(words: String) -> Self {
+        Retry {
+            tries: 0,
+            ..Retry::cut(words)
         }
     }
 
@@ -83,8 +95,38 @@ impl Retry {
             words,
             after,
             tries: 3,
+            usage: serde_json::Value::Null,
         }
     }
+
+    /// The same, with what the try cost (it was answered part way, and the
+    /// model's server bills what it read and wrote even so).
+    pub fn spent(self, usage: serde_json::Value) -> Self {
+        Retry { usage, ..self }
+    }
+}
+
+/// The text in a request or conversation, in bytes, leaving out pictures.
+pub(crate) fn text_size(v: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    match v {
+        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => 0,
+        Value::Object(o) => o.iter().map(|(k, x)| k.len() + text_size(x)).sum(),
+        Value::Array(a) => a.iter().map(text_size).sum(),
+        Value::String(t) => t.len(),
+        _ => 8,
+    }
+}
+
+/// A guess at what a request cut off before its server said what it used
+/// cost: its input only, at about four bytes of text a token (pictures left
+/// out), marked `estimated` in the ledger. A guess, so that a cut try counts
+/// for something rather than nothing.
+pub(crate) fn estimated_usage(request: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "input_tokens": text_size(request).div_ceil(4),
+        "estimated": true,
+    })
 }
 
 /// What the worker thread sends: the answer's status (with its body when it
@@ -264,14 +306,11 @@ pub(crate) fn send(
             body,
             any: false,
         }),
-        Some(Msg::Failed { silent: true, .. }) => Err(Retry {
-            words: format!("{who} didn't answer. Try again."),
-            after: None,
-            // The request went out and may still be running (and billed):
-            // not sent again.
-            tries: 0,
+        // The request went out and may still be running (and billed): not
+        // sent again.
+        Some(Msg::Failed { silent: true, .. }) => {
+            Err(Retry::silent(format!("{who} didn't answer. Try again.")).into())
         }
-        .into()),
         Some(Msg::Failed {
             error,
             unsent: true,
@@ -283,13 +322,9 @@ pub(crate) fn send(
         .into()),
         // The connection went after the request went out: it may be running
         // (and billed) still, so it isn't sent again by itself.
-        Some(Msg::Failed { error, .. }) => Err(Retry {
-            words: format!(
-                "The connection to {who} dropped before it answered ({error}). Try again."
-            ),
-            after: None,
-            tries: 0,
-        }
+        Some(Msg::Failed { error, .. }) => Err(Retry::silent(format!(
+            "The connection to {who} dropped before it answered ({error}). Try again."
+        ))
         .into()),
         Some(Msg::Line(_)) | None => {
             Err(Retry::soon(format!("Couldn't reach {who}."), None).into())
@@ -373,6 +408,18 @@ pub(crate) mod tests {
 
     fn call(base: &str, idle: Duration) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
         agent(idle, false, 0).post(&format!("{base}/x"))
+    }
+
+    #[test]
+    fn a_guess_at_a_cut_tries_input_leaves_pictures_out() {
+        let text =
+            serde_json::json!({ "messages": [{ "role": "user", "content": "x".repeat(4000) }] });
+        let n = estimated_usage(&text)["input_tokens"].as_u64().unwrap();
+        assert!((1000..1100).contains(&n), "{n}");
+        let picture = serde_json::json!({ "messages": [{ "role": "user", "content": [
+            { "type": "image", "source": { "type": "base64", "data": "A".repeat(4_000_000) } },
+        ] }] });
+        assert!(estimated_usage(&picture)["input_tokens"].as_u64().unwrap() < 100);
     }
 
     #[test]

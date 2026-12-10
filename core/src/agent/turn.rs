@@ -317,9 +317,20 @@ pub(super) fn run_live(
                 },
                 &stopped,
             );
+            // A try cut off part way was billed even so: it counts, whether
+            // or not it goes again.
+            if let Some((dollars, usage)) = got
+                .as_ref()
+                .err()
+                .and_then(|e| cut_cost(&client, &model(), e))
+            {
+                add_spend(job, dollars, usage)?;
+                run_spent += dollars;
+                usd += dollars;
+            }
             // A call refused for a moment (busy, rate-limited, no connection)
             // goes again, the same request, after a wait. Nothing of it was
-            // shown or counted yet.
+            // shown yet.
             let retry = match &got {
                 Err(e) => e.downcast_ref::<crate::stream::Retry>(),
                 Ok(_) => None,
@@ -327,6 +338,13 @@ pub(super) fn run_live(
             let Some(r) = retry.filter(|r| tries < r.tries) else {
                 break got?;
             };
+            // The limits hold for the next try as for any call.
+            if !free && spent_this_month() >= cap {
+                return Err(LimitReached::month(spent_this_month(), cap).into());
+            }
+            if !free && run_spent >= build_cap {
+                return Err(LimitReached::build(build_cap).into());
+            }
             tries += 1;
             // A reply cut off part way is asked again from the start: what
             // it showed so far goes.
@@ -522,17 +540,21 @@ const LOGGED: usize = 4000;
 /// The messages at the end that are always sent whole (the last two turns).
 const KEPT_WHOLE: usize = 4;
 
+/// What a call that didn't get through cost, and its usage, when it may
+/// have cost anything (a reply cut off part way).
+fn cut_cost<'a>(client: &Backend, m: &str, e: &'a anyhow::Error) -> Option<(f64, &'a Value)> {
+    let r = e.downcast_ref::<crate::stream::Retry>()?;
+    if r.usage.is_null() {
+        return None;
+    }
+    Some((client.cost(m, &r.usage), &r.usage))
+}
+
 /// About how many bytes of text `v` holds, pictures left out: what a
 /// model that sees no pictures is sent (OpenVaffel's server takes up to 4
 /// MiB), and what any model's context fills with.
 pub(super) fn text_size(v: &Value) -> usize {
-    match v {
-        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => 0,
-        Value::Object(o) => o.iter().map(|(k, x)| k.len() + text_size(x)).sum(),
-        Value::Array(a) => a.iter().map(text_size).sum(),
-        Value::String(t) => t.len(),
-        _ => 8,
-    }
+    crate::stream::text_size(v)
 }
 
 /// `v` with every string longer than `max` cut, saying how long it was.
@@ -658,6 +680,30 @@ mod cost_tests {
             "m",
         ));
         assert!(!mine.is_account());
+    }
+
+    #[test]
+    fn a_cut_off_try_counts_and_a_refused_one_does_not() {
+        use crate::stream::Retry;
+        let mine = Backend::Open(crate::oai::Oai::new(
+            "http://example.invalid/v1".into(),
+            String::new(),
+            "m",
+        ));
+        let (i, _) = match &mine {
+            Backend::Open(o) => o.price,
+            _ => unreachable!(),
+        };
+        let cut: anyhow::Error = Retry::cut("cut".into())
+            .spent(json!({ "input_tokens": 100_000 }))
+            .into();
+        let (usd, usage) = super::cut_cost(&mine, "m", &cut).unwrap();
+        assert!((usd - 0.1 * i).abs() < 1e-9, "{usd}");
+        assert_eq!(usage["input_tokens"], 100_000);
+        // Busy, or no connection: nothing was used.
+        let busy: anyhow::Error = Retry::soon("busy".into(), None).into();
+        assert!(super::cut_cost(&mine, "m", &busy).is_none());
+        assert!(super::cut_cost(&mine, "m", &anyhow::anyhow!("no")).is_none());
     }
 }
 

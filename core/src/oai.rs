@@ -306,6 +306,11 @@ impl Oai {
             call = call.header("OpenVaffel-Build", b);
         }
         let mut answer = crate::stream::send(call, serde_json::to_vec(&req)?, &who, stopped)?;
+        // A reply cut off part way is billed even so, but such servers say
+        // what a call used only at its end: a guess from what was sent.
+        // (From the request as the loop wrote it, where pictures are marked
+        // as such and left out.)
+        let guess = || crate::stream::estimated_usage(body);
         let status = answer.status;
         if status != 200 {
             let t = std::mem::take(&mut answer.body);
@@ -322,9 +327,9 @@ impl Oai {
                 // Its other calls (two at once per account) end in moments.
                 if v.pointer("/error/code").and_then(Value::as_str) == Some("busy") {
                     return Err(crate::stream::Retry {
-                        words,
                         after: Some(after.unwrap_or(Duration::from_secs(10))),
                         tries: 18,
+                        ..crate::stream::Retry::soon(words, None)
                     }
                     .into());
                 }
@@ -359,13 +364,12 @@ impl Oai {
                 Ok(l) => l,
                 Err(crate::stream::End::Done) => break,
                 Err(crate::stream::End::Cut { silent: true }) => {
-                    bail!("{}", crate::stream::cut_words(true, self.idle))
+                    let words = crate::stream::cut_words(true, self.idle);
+                    return Err(crate::stream::Retry::silent(words).spent(guess()).into());
                 }
                 Err(crate::stream::End::Cut { silent: false }) => {
-                    return Err(crate::stream::Retry::cut(crate::stream::cut_words(
-                        false, self.idle,
-                    ))
-                    .into())
+                    let words = crate::stream::cut_words(false, self.idle);
+                    return Err(crate::stream::Retry::cut(words).spent(guess()).into());
                 }
             };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
@@ -381,7 +385,11 @@ impl Oai {
             events = true;
             if let Some(e) = v.get("error") {
                 let m = e.get("message").and_then(Value::as_str).unwrap_or("error");
-                return Err(crate::stream::Retry::cut(format!("The model stopped: {m}.")).into());
+                return Err(
+                    crate::stream::Retry::cut(format!("The model stopped: {m}."))
+                        .spent(guess())
+                        .into(),
+                );
             }
             if v.get("usage").is_some_and(|u| !u.is_null()) {
                 usage = v["usage"].clone();
@@ -453,9 +461,8 @@ impl Oai {
                 bail!("{who} sent something OpenVaffel can't read, not the model's answer. Try again, or choose another model.");
             }
             if !done {
-                return Err(
-                    crate::stream::Retry::cut(crate::stream::cut_words(false, self.idle)).into(),
-                );
+                let words = crate::stream::cut_words(false, self.idle);
+                return Err(crate::stream::Retry::cut(words).spent(guess()).into());
             }
             bail!("{who} didn't say how much the answer cost, so OpenVaffel stopped rather than count it as free.");
         }
@@ -754,6 +761,10 @@ mod tests {
             cut.downcast_ref::<crate::stream::Retry>().map(|r| r.tries),
             Some(2)
         );
+        // Billed even so: a guess from what was sent.
+        let used = &cut.downcast_ref::<crate::stream::Retry>().unwrap().usage;
+        assert_eq!(used["estimated"], true);
+        assert!(used["input_tokens"].as_u64().unwrap() > 0);
         assert!(words().to_string().contains("can't read"));
         assert!(words()
             .to_string()

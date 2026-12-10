@@ -86,6 +86,16 @@ impl Claude {
             .header("anthropic-version", VERSION);
         let mut answer =
             crate::stream::send(call, serde_json::to_vec(&body)?, "Anthropic", stopped)?;
+        // A reply cut off part way is billed even so: what it used as far as
+        // Claude said (its input comes with message_start), else a guess.
+        let guess = crate::stream::estimated_usage(&body);
+        let spent = |usage: &Map<String, Value>| {
+            if usage.is_empty() {
+                guess.clone()
+            } else {
+                Value::Object(usage.clone())
+            }
+        };
         drop(body);
         let status = answer.status;
         if status != 200 {
@@ -114,13 +124,14 @@ impl Claude {
                 Ok(l) => l,
                 Err(crate::stream::End::Done) => break,
                 Err(crate::stream::End::Cut { silent: true }) => {
-                    bail!("{}", crate::stream::cut_words(true, self.idle))
+                    let words = crate::stream::cut_words(true, self.idle);
+                    return Err(crate::stream::Retry::silent(words)
+                        .spent(spent(&usage))
+                        .into());
                 }
                 Err(crate::stream::End::Cut { silent: false }) => {
-                    return Err(crate::stream::Retry::cut(crate::stream::cut_words(
-                        false, self.idle,
-                    ))
-                    .into())
+                    let words = crate::stream::cut_words(false, self.idle);
+                    return Err(crate::stream::Retry::cut(words).spent(spent(&usage)).into());
                 }
             };
             if let Some(e) = line.strip_prefix("event:") {
@@ -234,16 +245,17 @@ impl Claude {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or("error");
-                    return Err(crate::stream::Retry::cut(format!("Claude stopped: {m}.")).into());
+                    return Err(crate::stream::Retry::cut(format!("Claude stopped: {m}."))
+                        .spent(spent(&usage))
+                        .into());
                 }
                 _ => {}
             }
         }
         // Closed before the end of the message: cut off, not finished.
         if !ended {
-            return Err(
-                crate::stream::Retry::cut(crate::stream::cut_words(false, self.idle)).into(),
-            );
+            let words = crate::stream::cut_words(false, self.idle);
+            return Err(crate::stream::Retry::cut(words).spent(spent(&usage)).into());
         }
         // A tool_use whose input never closed (cut off) still needs an input.
         for (i, b) in blocks.iter_mut().enumerate() {
@@ -338,5 +350,33 @@ mod tests {
         );
         let busy = c.turn(body, &mut |_| Ok(())).err().unwrap();
         assert!(busy.downcast_ref::<crate::stream::Retry>().is_some());
+    }
+
+    #[test]
+    fn a_cut_off_reply_carries_what_it_used() {
+        let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900}}}\n\n";
+        let (base, _seen) = serve(vec![
+            (200, "text/event-stream", start.into()),
+            (200, "text/event-stream", "event: ping\ndata: {}\n\n".into()),
+            (
+                529,
+                "application/json",
+                "{\"error\":{\"message\":\"Overloaded\"}}".into(),
+            ),
+        ]);
+        let c = Claude::at(format!("{base}/v1/messages"));
+        let body = json!({ "model": "claude-opus-5-5", "messages": [{ "role": "user", "content": "x".repeat(4000) }] });
+        let retry = |e: anyhow::Error| e.downcast::<crate::stream::Retry>().unwrap();
+        // What Claude said it read, as it said it.
+        let r = retry(c.turn(body.clone(), &mut |_| Ok(())).err().unwrap());
+        assert_eq!(r.usage["input_tokens"], 10);
+        assert_eq!(r.usage["cache_read_input_tokens"], 900);
+        // Cut before it said: a guess from the request, marked so.
+        let r = retry(c.turn(body.clone(), &mut |_| Ok(())).err().unwrap());
+        assert_eq!(r.usage["estimated"], true);
+        assert!(r.usage["input_tokens"].as_u64().unwrap() >= 1000);
+        // Refused: nothing used.
+        let r = retry(c.turn(body, &mut |_| Ok(())).err().unwrap());
+        assert!(r.usage.is_null());
     }
 }
