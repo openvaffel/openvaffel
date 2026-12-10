@@ -11,24 +11,27 @@ pub fn run(
     job: &str,
     ev: &make::Events,
 ) -> Result<Finished> {
-    run_shown(ws, state_dir, request, request, job, ev)
+    let new_app = !ws.join("app/index.html").exists();
+    run_shown(ws, state_dir, request, request, job, new_app, ev)
 }
 
 /// `run`, with `shown` as what the person asked, in the conversation, when
-/// the model is told more than that (carrying on after a stop).
+/// the model is told more than that (carrying on after a stop). `new_app`:
+/// it makes a new app (carried on after a stop or not), not a change to a
+/// finished one, whatever files it has already written.
 pub fn run_shown(
     ws: &Path,
     state_dir: &Path,
     request: &str,
     shown: &str,
     job: &str,
+    new_app: bool,
     ev: &make::Events,
 ) -> Result<Finished> {
-    let existing = ws.join("app/index.html").exists();
-    let live = Live::new(state_dir, shown, if existing { "change" } else { "new" });
+    let live = Live::new(state_dir, shown, if new_app { "new" } else { "change" });
     // Which model really builds it, shown in the column.
     live.set("model", json!(model()));
-    let r = run_live(ws, request, job, ev, &live);
+    let r = run_live(ws, request, job, new_app, ev, &live);
     match &r {
         Ok(f) => {
             let st = live
@@ -135,10 +138,15 @@ impl Backend {
             m,
         )))
     }
-    fn turn(&self, body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<claude::Turn> {
+    fn turn(
+        &self,
+        body: &Value,
+        on: &mut dyn FnMut(Ev) -> Result<()>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<claude::Turn> {
         match self {
-            Backend::Claude(c) => c.turn(body, on),
-            Backend::Open(o) => o.turn(body, on),
+            Backend::Claude(c) => c.turn_until(body, on, stopped),
+            Backend::Open(o) => o.turn_until(body, on, stopped),
         }
     }
     fn cost(&self, m: &str, u: &Value) -> f64 {
@@ -159,6 +167,7 @@ pub(super) fn run_live(
     ws: &Path,
     request: &str,
     job: &str,
+    new_app: bool,
     ev: &make::Events,
     live: &Live,
 ) -> Result<Finished> {
@@ -185,7 +194,9 @@ pub(super) fn run_live(
         }
     };
     let existing = ws.join("app/index.html").exists();
-    let first = if existing {
+    let first = if new_app && existing {
+        format!("You started building this app before and stopped (use `list` and `view` to see what is there).\n\n{request}")
+    } else if existing {
         format!("This app already exists (use `list` and `view` to see it). The person asks for this change:\n\n{request}\n\nMake the change carefully, keep everything else working and keep the person's saved data (same store keys). Check it, then call finish (keep the name unless the person asked otherwise).{}", if hidden { "\n\nThe saved data in your checks is a stand-in: the same keys and shape as the person's, with made-up values (their real data stays on their computer). Don't change how data is stored to suit it." } else { "" })
     } else {
         format!("The person describes the app they want:\n\n{request}")
@@ -194,13 +205,16 @@ pub(super) fn run_live(
         vec![json!({ "role": "user", "content": [{ "type": "text", "text": first }] })];
     log(&json!({ "request": request, "model": model() }));
     let mut finished: Option<Finished> = None;
-    let mut job_spent = 0.0;
+    // What this build has spent: each build (a new app, or one change) has
+    // the per-app limit to itself, checked before every call.
+    let mut run_spent = 0.0;
+    // Turns in a row with words but no tool call.
+    let mut talked = 0usize;
     let stopped = || (ev.stopped)() || live.stopped();
     let mut usd = 0.0;
     // Progress: the last failing call and how often it repeated, and steps
     // since a file last changed.
     let (mut last_fail, mut same_fail, mut idle) = (String::new(), 0usize, 0usize);
-    let new_app = !ws.join("app/index.html").exists();
     let mut think = super::live::ThinkClock::default();
     for turn in 1..=MAX_TURNS {
         if stopped() {
@@ -211,8 +225,17 @@ pub(super) fn run_live(
         if !free && month >= cap {
             return Err(LimitReached::month(month, cap).into());
         }
-        if !free && job_spent >= app_cap {
-            return Err(LimitReached::app(job_spent, app_cap).into());
+        if !free && run_spent >= app_cap {
+            return Err(LimitReached::app(run_spent, app_cap).into());
+        }
+        // The whole conversation goes with every call: old file bodies and
+        // pictures are cut down once it grows large, and a build whose
+        // conversation is still too large to send stops.
+        if serde_json::to_string(&messages).map_or(0, |t| t.len()) > HISTORY_SOFT {
+            compact(&mut messages);
+            if text_size(&json!(messages)) > HISTORY_HARD {
+                bail!("This build's conversation grew too large to send to the model. Continue starts afresh from what it has made so far.");
+            }
         }
         let mut tools = tool_schemas();
         // Big file contents stream as they're written, not in one burst at the end.
@@ -233,67 +256,116 @@ pub(super) fn run_live(
         let mut last_say = std::time::Instant::now() - std::time::Duration::from_secs(5);
         let doing_re = &*DOING_RE;
         let mut said = String::new();
-        let t = client.turn(body, &mut |e| {
-            let at = std::time::Instant::now();
-            match e {
-                Ev::Thinking(_) => think.thinking(at),
-                _ => think.other(at),
-            }
-            match e {
-                Ev::Thinking(t) => {
-                    thought.push_str(t);
-                    let tail: String = thought
-                        .chars()
-                        .rev()
-                        .take(1500)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect();
-                    (ev.thought)(
-                        &tail
-                            .chars()
-                            .rev()
-                            .take(400)
-                            .collect::<String>()
-                            .chars()
-                            .rev()
-                            .collect::<String>(),
-                    );
-                    live.set("think_ms", json!(think.ms(at)));
-                    live.set("thinking", json!(tail));
-                }
-                Ev::Text(t) => {
-                    said.push_str(t);
-                    live.set("said", json!(said));
-                }
-                Ev::Tool(n) => {
-                    (ev.say)(&format!("Step {turn}: {n}"));
-                    live.set_now("tool", json!(n));
-                    live.set("kb", json!(0));
-                }
-                Ev::Writing(n, head) => {
-                    if let Some(c) = doing_re.captures(head) {
-                        live.set("doing", json!(c[1].replace("\\\"", "\"")));
+        let mut tries = 0;
+        let t = loop {
+            let got = client.turn(
+                &body,
+                &mut |e| {
+                    let at = std::time::Instant::now();
+                    match e {
+                        Ev::Thinking(_) => think.thinking(at),
+                        _ => think.other(at),
                     }
-                    live.set("kb", json!(n / 1024));
-                    if last_say.elapsed().as_millis() > 1500 {
-                        (ev.say)(&format!("Step {turn}: writing… {} KB", n / 1024));
-                        last_say = std::time::Instant::now();
+                    match e {
+                        Ev::Thinking(t) => {
+                            thought.push_str(t);
+                            let tail: String = thought
+                                .chars()
+                                .rev()
+                                .take(1500)
+                                .collect::<String>()
+                                .chars()
+                                .rev()
+                                .collect();
+                            (ev.thought)(
+                                &tail
+                                    .chars()
+                                    .rev()
+                                    .take(400)
+                                    .collect::<String>()
+                                    .chars()
+                                    .rev()
+                                    .collect::<String>(),
+                            );
+                            live.set("think_ms", json!(think.ms(at)));
+                            live.set("thinking", json!(tail));
+                        }
+                        Ev::Text(t) => {
+                            said.push_str(t);
+                            live.set("said", json!(said));
+                        }
+                        Ev::Tool(n) => {
+                            (ev.say)(&format!("Step {turn}: {n}"));
+                            live.set_now("tool", json!(n));
+                            live.set("kb", json!(0));
+                        }
+                        Ev::Writing(n, head) => {
+                            if let Some(c) = doing_re.captures(head) {
+                                live.set("doing", json!(c[1].replace("\\\"", "\"")));
+                            }
+                            live.set("kb", json!(n / 1024));
+                            if last_say.elapsed().as_millis() > 1500 {
+                                (ev.say)(&format!("Step {turn}: writing… {} KB", n / 1024));
+                                last_say = std::time::Instant::now();
+                            }
+                        }
                     }
+                    if stopped() {
+                        bail!("Stopped.");
+                    }
+                    Ok(())
+                },
+                &stopped,
+            );
+            // A call refused for a moment (busy, rate-limited, no connection)
+            // goes again, the same request, after a wait. Nothing of it was
+            // shown or counted yet.
+            let retry = match &got {
+                Err(e) => e.downcast_ref::<crate::stream::Retry>(),
+                Ok(_) => None,
+            };
+            let Some(r) = retry.filter(|r| tries < r.tries) else {
+                break got?;
+            };
+            tries += 1;
+            // A reply cut off part way is asked again from the start: what
+            // it showed so far goes.
+            said.clear();
+            thought.clear();
+            live.set("said", json!(""));
+            let wait = r
+                .after
+                .unwrap_or(std::time::Duration::from_secs(2 << tries.min(4)))
+                .min(std::time::Duration::from_secs(60));
+            // What happened, without the advice to try again: it does.
+            let what = r
+                .words
+                .split_inclusive(". ")
+                .next()
+                .unwrap_or(&r.words)
+                .trim();
+            (ev.say)(&format!(
+                "Step {turn}: {what} Trying again in {} s.",
+                wait.as_secs()
+            ));
+            live.set_now("waiting", json!(r.words));
+            log(&json!({ "retry": r.words, "turn": turn, "wait_s": wait.as_secs() }));
+            let until = std::time::Instant::now() + wait;
+            while std::time::Instant::now() < until {
+                if stopped() {
+                    bail!("Stopped.");
                 }
+                std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            if stopped() {
-                bail!("Stopped.");
-            }
-            Ok(())
-        })?;
+            live.set("waiting", Value::Null);
+        };
         let at = std::time::Instant::now();
         think.other(at);
         live.set("think_ms", json!(think.ms(at)));
         live.ack_notes(&said);
         let dollars = client.cost(&model(), &t.usage);
-        job_spent = add_spend(job, dollars, &t.usage)?;
+        add_spend(job, dollars, &t.usage)?;
+        run_spent += dollars;
         usd += dollars;
         // OpenVaffel's model costs the person nothing here: no "$0.00".
         if client.is_account() {
@@ -301,16 +373,16 @@ pub(super) fn run_live(
         } else {
             live.set("usd", json!((usd * 100.0).round() / 100.0));
             (ev.say)(&format!(
-                "Step {turn} done · this app ${job_spent:.2} · this month ${:.2}",
+                "Step {turn} done · this build ${run_spent:.2} · this month ${:.2}",
                 spent_this_month()
             ));
         }
         log(
             &json!({ "turn": turn, "stop": t.stop_reason, "usd": dollars, "usage": t.usage,
-                     "content": t.content.iter().map(|b| { let mut b = b.clone(); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
+                     "content": t.content.iter().map(|b| { let mut b = cut_strings(b, LOGGED); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
         );
         match t.stop_reason.as_str() {
-            "refusal" => bail!("the model declined this request"),
+            "refusal" => bail!("The model declined this request. Try asking in other words, or choose another model."),
             "pause_turn" => {
                 messages.push(json!({ "role": "assistant", "content": t.content }));
                 continue;
@@ -328,6 +400,19 @@ pub(super) fn run_live(
             if finished.is_some() {
                 break;
             }
+            // Words without building (a refusal in words, chat, answers cut
+            // off at the output limit) don't get 200 more turns.
+            talked += 1;
+            idle += 1;
+            if talked >= TALK_STOP {
+                let why = if t.stop_reason == "max_tokens" {
+                    "The model's answers kept getting cut off at its output limit."
+                } else {
+                    "The model kept answering in words instead of building."
+                };
+                log(&json!({ "stuck": why, "turn": turn }));
+                return keep_what_was_made(ws, new_app, why);
+            }
             if t.stop_reason == "max_tokens" {
                 messages.push(json!({ "role": "user", "content": [{ "type": "text", "text": "You reached the output limit. Continue, in smaller pieces." }] }));
             } else {
@@ -335,6 +420,7 @@ pub(super) fn run_live(
             }
             continue;
         }
+        talked = 0;
         let mut results = vec![];
         let mut changed = false;
         for c in &calls {
@@ -425,13 +511,116 @@ pub(super) fn run_live(
     }
 }
 
+/// How large (as JSON) the conversation may grow before old file bodies
+/// and pictures in it are cut down (well before a model's context fills),
+/// and how much text it may hold after that. OpenVaffel's server takes
+/// requests up to 4 MiB.
+const HISTORY_SOFT: usize = 600_000;
+const HISTORY_HARD: usize = 3_500_000;
+/// The longest text kept whole in agent.jsonl.
+const LOGGED: usize = 4000;
+/// The messages at the end that are always sent whole (the last two turns).
+const KEPT_WHOLE: usize = 4;
+
+/// About how many bytes of text `v` holds, pictures left out: what a
+/// model that sees no pictures is sent (OpenVaffel's server takes up to 4
+/// MiB), and what any model's context fills with.
+pub(super) fn text_size(v: &Value) -> usize {
+    match v {
+        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => 0,
+        Value::Object(o) => o.iter().map(|(k, x)| k.len() + text_size(x)).sum(),
+        Value::Array(a) => a.iter().map(text_size).sum(),
+        Value::String(t) => t.len(),
+        _ => 8,
+    }
+}
+
+/// `v` with every string longer than `max` cut, saying how long it was.
+pub(super) fn cut_strings(v: &Value, max: usize) -> Value {
+    match v {
+        // Cut short enough that, with its note, it is within `max`: cutting
+        // again leaves it as it is (and the history the model saw before).
+        Value::String(t) if t.len() > max => {
+            let mut end = max.saturating_sub(40);
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            json!(format!("{}… ({} KB in all)", &t[..end], t.len() / 1024))
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|x| cut_strings(x, max)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), cut_strings(x, max)))
+                .collect(),
+        ),
+        _ => v.clone(),
+    }
+}
+
+/// Cuts down what earlier turns sent and got back: the bodies of files
+/// written, long tool results, and screenshots. The model can `view` any
+/// file again. The last turns stay whole (but for a write too large to be
+/// made), and thinking is never touched (Claude's carries a signature).
+pub(super) fn compact(messages: &mut [Value]) {
+    let old = messages.len().saturating_sub(KEPT_WHOLE);
+    for (i, m) in messages.iter_mut().enumerate() {
+        // A write too large to be made is never sent back whole, however new.
+        let (written, results) = if i < old {
+            (2000, true)
+        } else {
+            (MAX_WRITE, false)
+        };
+        let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for b in blocks {
+            match b.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    if let Some(input) = b.get_mut("input").and_then(Value::as_object_mut) {
+                        for k in ["content", "new", "old", "text"] {
+                            if let Some(t) = input.get(k).and_then(Value::as_str) {
+                                if t.len() > written {
+                                    let said = format!(
+                                        "(written, {} KB; view the file to see it)",
+                                        t.len() / 1024
+                                    );
+                                    input.insert(k.into(), json!(said));
+                                }
+                            }
+                        }
+                    }
+                }
+                Some("tool_result") if results => {
+                    let c = b.get("content").cloned().unwrap_or(Value::Null);
+                    b["content"] = match c {
+                        Value::Array(parts) => Value::Array(
+                            parts
+                                .into_iter()
+                                .map(|p| {
+                                    if p.get("type").and_then(Value::as_str) == Some("image") {
+                                        json!({ "type": "text", "text": "(a screenshot, no longer shown)" })
+                                    } else {
+                                        cut_strings(&p, 8000)
+                                    }
+                                })
+                                .collect(),
+                        ),
+                        other => cut_strings(&other, 8000),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The builder stopped without calling finish. A new app that has its page
 /// is still offered, marked as unfinished, so the work isn't lost; a change
 /// to an existing app is never applied half done.
 pub(super) fn keep_what_was_made(ws: &Path, new_app: bool, why: &str) -> Result<Finished> {
     let page = std::fs::read_to_string(ws.join("app/index.html")).unwrap_or_default();
     if !new_app || page.trim().is_empty() {
-        bail!("{why} It stopped before finishing.");
+        bail!("{why}");
     }
     // The page's own title is the best name it gave the app.
     let title = page
@@ -473,23 +662,95 @@ mod cost_tests {
 }
 
 #[cfg(test)]
+mod size_tests {
+    use super::{compact, cut_strings, text_size};
+    use serde_json::json;
+
+    #[test]
+    fn old_turns_are_cut_down_and_the_last_ones_kept_whole() {
+        let big = "x".repeat(50_000);
+        let turn = || {
+            vec![
+                json!({ "role": "assistant", "content": [
+                    { "type": "thinking", "thinking": big.clone(), "signature": "s" },
+                    { "type": "tool_use", "id": "1", "name": "create", "input": { "path": "a.js", "content": big.clone(), "part": 1 } }] }),
+                json!({ "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "1", "content": [
+                        { "type": "text", "text": big.clone() },
+                        { "type": "image", "source": { "type": "base64", "data": big.clone() } }] }] }),
+            ]
+        };
+        let mut m: Vec<_> = (0..4).flat_map(|_| turn()).collect();
+        let before = serde_json::to_string(&m).unwrap().len();
+        compact(&mut m);
+        let after = serde_json::to_string(&m).unwrap().len();
+        // Four bodies of 50 KB gone from the two old turns (thinking stays).
+        assert!(after < before - 190_000, "{before} -> {after}");
+        // An old turn: the file body and picture gone, thinking as it was.
+        assert_eq!(
+            m[0]["content"][0]["thinking"].as_str().unwrap().len(),
+            50_000
+        );
+        assert!(m[0]["content"][1]["input"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("(written, 48 KB"));
+        assert_eq!(m[0]["content"][1]["input"]["path"], "a.js");
+        assert_eq!(m[1]["content"][0]["content"][1]["type"], "text");
+        // The last two turns whole.
+        assert_eq!(
+            m[6]["content"][1]["input"]["content"]
+                .as_str()
+                .unwrap()
+                .len(),
+            50_000
+        );
+        assert_eq!(m[7]["content"][0]["content"][1]["type"], "image");
+        assert!(cut_strings(&json!(big), 10)
+            .as_str()
+            .unwrap()
+            .ends_with("(48 KB in all)"));
+        // Cutting again changes nothing, multi-byte text too.
+        let once = cut_strings(&json!("é".repeat(6000)), 8000);
+        assert!(once.as_str().unwrap().len() <= 8000);
+        assert_eq!(cut_strings(&once, 8000), once);
+        // Pictures don't count towards what a blind model is sent.
+        let with_picture = json!([{ "type": "text", "text": "ab" }, { "type": "image", "source": { "data": big } }]);
+        assert!(text_size(&with_picture) < 100);
+    }
+}
+
+#[cfg(test)]
 mod keep_tests {
     use super::keep_what_was_made;
 
-    fn draft(page: Option<&str>) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "oa-keep-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    /// A folder of its own for each test (the clock alone can repeat when
+    /// tests start together), removed when the test is done with it.
+    struct Draft(std::path::PathBuf);
+
+    impl Drop for Draft {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Draft {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    fn draft(page: Option<&str>) -> Draft {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("oa-keep-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("app")).unwrap();
         if let Some(p) = page {
             std::fs::write(d.join("app/index.html"), p).unwrap();
         }
-        d
+        Draft(d)
     }
 
     #[test]

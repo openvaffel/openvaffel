@@ -14,7 +14,7 @@ pub fn new_draft(request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)
     std::fs::write(ws.join("prompt.txt"), request)?;
     std::fs::write(
         ws.join("draft.json"),
-        json!({ "provider": "anthropic", "model": model() }).to_string(),
+        json!({ "provider": provider_now(), "model": model() }).to_string(),
     )?;
     let f = run(&ws, &ws, request, &id, ev)?;
     Ok((ws, f))
@@ -26,6 +26,19 @@ pub fn new_draft(request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)
 /// saved ones, until Save as App moves them in or Discard throws them away.
 pub fn pending_dir(folder: &Path) -> PathBuf {
     folder.join(".pending")
+}
+
+/// Who serves the model that builds now, as `Backend::for_model` picks it:
+/// for app.json's `provider`.
+fn provider_now() -> String {
+    if model().starts_with("claude-") {
+        return "anthropic".into();
+    }
+    if openvaffel_platform::names::var("AGENT_BASE").is_ok() {
+        return openvaffel_platform::names::var("AGENT_KEY")
+            .unwrap_or_else(|_| "huggingface".into());
+    }
+    crate::model::settings().provider
 }
 
 /// Makes a change as a try-out. The app shows it, but nothing is kept until
@@ -102,6 +115,7 @@ pub fn change(app: &str, request: &str, ev: &make::Events) -> Result<(PathBuf, F
 /// version before it is kept, so Undo and Versions can go back.
 pub fn save_change(app: &str) -> Result<()> {
     let folder = make::find(app)?;
+    let _held = make::lock_to_edit(&folder)?;
     let pending = pending_dir(&folder);
     if !pending.join("app/index.html").exists() {
         bail!("there are no edits to save");
@@ -130,7 +144,9 @@ pub fn save_change(app: &str) -> Result<()> {
 
 /// Discard after edits: back to the saved app, as if they never happened.
 pub fn discard_change(app: &str) -> Result<()> {
-    let pending = pending_dir(&make::find(app)?);
+    let folder = make::find(app)?;
+    let _held = make::lock_to_edit(&folder)?;
+    let pending = pending_dir(&folder);
     if pending.exists() {
         std::fs::remove_dir_all(&pending)?;
     }
@@ -163,7 +179,7 @@ pub fn prepare_draft(request: &str) -> Result<PathBuf> {
     std::fs::write(ws.join("prompt.txt"), request)?;
     std::fs::write(
         ws.join("draft.json"),
-        json!({ "provider": "anthropic", "model": model() }).to_string(),
+        json!({ "provider": provider_now(), "model": model() }).to_string(),
     )?;
     let _ = Live::new(&ws, request, "new");
     Ok(ws)
@@ -253,12 +269,13 @@ pub fn make_run(ws: &Path) -> Result<()> {
     // Held for as long as this build runs. The system lets go of it however
     // the process ends (crash, kill, restart), so OpenVaffel can tell a build
     // that's working from one that died without saying so.
-    let _alive = std::fs::OpenOptions::new()
+    let alive = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(ws.join(BUILD_LOCK))?;
-    _alive.lock()?;
+    alive.lock()?;
+    let mut alive = Some(alive);
     let _takes_changes = TakesChanges::new(ws);
     let id = ws
         .file_name()
@@ -279,19 +296,21 @@ pub fn make_run(ws: &Path) -> Result<()> {
         // unless a change was asked for meanwhile.
         let name = made["name"].as_str().unwrap_or("New App").to_string();
         if ws.join(CONTINUE).exists() {
-            change_draft(ws, name, |ws| Ok(build_once(ws, &id)?.name))?
+            change_draft(ws, name, |ws| Ok(build_once(ws, &id, false)?.name))?
         } else {
             name
         }
     } else {
-        build_once(ws, &id)?.name
+        // The first build, or one carried on after a stop: a new app.
+        build_once(ws, &id, true)?.name
     };
-    keep_or_discard(ws, &id, name)
+    keep_or_discard(ws, &id, name, &mut alive)
 }
 
 /// One run of the builder in the draft: the request in `continue.json` when
-/// carrying on, otherwise the first one.
-fn build_once(ws: &Path, id: &str) -> Result<Finished> {
+/// carrying on, otherwise the first one. `new_app`: still making it, not
+/// changing it once finished.
+fn build_once(ws: &Path, id: &str, new_app: bool) -> Result<Finished> {
     let cont = ws.join(CONTINUE);
     let (request, shown) = match std::fs::read_to_string(&cont) {
         Ok(t) => {
@@ -307,7 +326,15 @@ fn build_once(ws: &Path, id: &str) -> Result<Finished> {
         }
     };
     let say = |s: &str| eprintln!("{s}");
-    super::turn::run_shown(ws, ws, &request, &shown, id, &make::Events::lines(&say))
+    super::turn::run_shown(
+        ws,
+        ws,
+        &request,
+        &shown,
+        id,
+        new_app,
+        &make::Events::lines(&say),
+    )
 }
 
 /// A change to a finished draft, asked for before saving. The draft builds in
@@ -379,14 +406,23 @@ fn restore_before(ws: &Path, why: &str) -> Result<()> {
 /// Waits for the person's choice on a finished draft, then installs it (and
 /// opens it) or throws it away. A change asked for meanwhile is made first,
 /// and then it waits again.
-fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
-    let name = if openvaffel_platform::names::var("AUTO_KEEP").is_ok() {
-        name
-    } else {
-        loop {
+fn keep_or_discard(
+    ws: &Path,
+    id: &str,
+    mut name: String,
+    alive: &mut Option<std::fs::File>,
+) -> Result<()> {
+    let auto = openvaffel_platform::names::var("AUTO_KEEP").is_ok();
+    let info = loop {
+        let chosen = if auto {
+            name.clone()
+        } else {
             match wait_for_choice(ws, &name) {
-                Choice::Save(n) => break n,
-                Choice::Change => name = change_draft(ws, name, |ws| Ok(build_once(ws, id)?.name))?,
+                Choice::Save(n) => n,
+                Choice::Change => {
+                    name = change_draft(ws, name, |ws| Ok(build_once(ws, id, false)?.name))?;
+                    continue;
+                }
                 Choice::Discard => {
                     std::fs::write(
                         ws.with_extension("moved"),
@@ -396,11 +432,40 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
                     return Ok(());
                 }
             }
+        };
+        // The draft becomes the app's folder: the mark doesn't go with it.
+        let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
+        save_failed(ws, None);
+        // Windows won't move a folder with a file open in it: the build's
+        // lock lets go for the move, and is taken again if it fails.
+        if cfg!(windows) {
+            alive.take();
+        }
+        let installed = make::install_draft(ws, &chosen);
+        if installed.is_err() && alive.is_none() {
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(ws.join(BUILD_LOCK))
+            {
+                if f.lock().is_ok() {
+                    *alive = Some(f);
+                }
+            }
+        }
+        match installed {
+            Ok(info) => break info,
+            // Nothing moved: the draft waits, as it was, for another try,
+            // and the window says what went wrong.
+            Err(e) if !auto && ws.join("app").is_dir() => {
+                let _ = std::fs::write(ws.join(TAKES_CHANGES), "");
+                save_failed(ws, Some(&e.to_string()));
+                eprintln!("{e}");
+            }
+            Err(e) => return Err(e),
         }
     };
-    // The draft becomes the app's folder: the mark doesn't go with it.
-    let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
-    let info = make::install_draft(ws, &name)?;
     let app = info.installed.clone().unwrap_or_default();
     std::fs::write(
         ws.with_extension("moved"),
@@ -412,6 +477,37 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
         let _ = openvaffel_platform::launch(&app, quiet);
     }
     Ok(())
+}
+
+/// Tells the making window that Save as App didn't work, and why
+/// (`save_error` in making.json, with the time it happened), or with None
+/// that a new try has started.
+fn save_failed(ws: &Path, why: Option<&str>) {
+    let path = ws.join("making.json");
+    let Some(mut m) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+    else {
+        return;
+    };
+    match why {
+        Some(why) => {
+            let ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            m["save_error"] = json!({ "text": why, "t": now(), "ms": ms });
+        }
+        None if m.get("save_error").is_none() => return,
+        None => {
+            m.as_object_mut().map(|o| o.remove("save_error"));
+        }
+    }
+    // The window reads making.json as it changes: swap it in whole.
+    let tmp = ws.join(".making.tmp");
+    if std::fs::write(&tmp, m.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 /// A copy of the Runner named "New app", so the Dock and the app switcher
@@ -483,7 +579,8 @@ pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<Path
 #[cfg(test)]
 mod choice_tests {
     use super::{
-        change_draft, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE, TAKES_CHANGES,
+        change_draft, save_failed, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE,
+        TAKES_CHANGES,
     };
 
     /// A folder of its own for each test (the clock alone can repeat when
@@ -524,6 +621,28 @@ mod choice_tests {
             assert!(mark.exists());
         }
         assert!(!mark.exists());
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_is_told_to_the_window_until_the_next_try() {
+        let ws = draft();
+        std::fs::write(ws.join("making.json"), r#"{"phase":"done","name":"Clock"}"#).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(ws.join("making.json")).unwrap()).unwrap()
+        };
+        save_failed(&ws, Some("Couldn't add the app"));
+        let m = read();
+        assert_eq!(m["save_error"]["text"], "Couldn't add the app");
+        assert!(m["save_error"]["t"].as_u64().is_some());
+        assert!(m["save_error"]["ms"].as_u64().is_some());
+        assert_eq!(
+            (m["phase"].as_str(), m["name"].as_str()),
+            (Some("done"), Some("Clock"))
+        );
+        save_failed(&ws, None);
+        assert!(read().get("save_error").is_none());
+        assert_eq!(read()["phase"], "done");
         std::fs::remove_dir_all(&ws).unwrap();
     }
 

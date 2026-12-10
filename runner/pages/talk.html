@@ -254,6 +254,9 @@ const sumHtml = (key, text) => {
 
 const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || String(id).split(":")[0].split("/").pop();
 let chosenName = null;
+// When Save as App was chosen (ms), so a save that failed after it
+// (making.json's `save_error`) gives the choice back.
+let chosenAt = 0;
 // What the model has thought so far in this build, folded under one line.
 // The words are gathered here as they stream; how long it thought is the
 // builder's own count (`think_ms`), so it survives reopening the window.
@@ -347,6 +350,7 @@ function makingHtml(m) {
     const nm = esc(chosenName || m.name || "The app");
     if (S.mode === "making" && S.moved) h += `<div class="ready"><div><b>${S.moved.discarded ? "Discarded" : nm + " is in your Applications"}</b><span>${S.moved.discarded ? "Nothing was added to your Applications." : "It's opening now, in its own window."}</span></div></div>`;
     else if (S.mode === "making" && chosenName != null) h += `<div class="ready"><div><b>Saving ${nm}…</b><span>Adding it to your Applications</span></div></div>`;
+    else if (S.mode === "making" && m.save_error && !discarding) h += `<div class="ready"><div><b>It wasn't saved</b><span>${esc(m.save_error.text)}</span></div></div>`;
     else if (S.mode === "making" && discarding) h += `<div class="ready"><div><b>Discarding…</b></div></div>`;
     h += `<div class="meta">${costLine(m.model, m.minutes, m.usd)}<span class="grow"></span>${S.home ? "" : '<span class="link" role="button" tabindex="0" data-act="code">Show code</span>'}</div>`;
   } else if (m.phase === "failed") {
@@ -407,6 +411,8 @@ function storyHtml() {
 
 function render() {
   const m = S.making && S.making.phase ? S.making : null;
+  // Save as App didn't work: the draft is still here, ready to save again.
+  if (m && chosenName != null && !S.moved && m.save_error && m.save_error.ms >= chosenAt) chosenName = null;
   // The window's shape first (OpenVaffel's window narrows the column, Fill
   // the window hides it), so the thread below is laid out at its real width.
   $("head").className = S.home ? "head" : "head plain";
@@ -595,7 +601,7 @@ window.__oaChose = async (save, name) => {
   if (chosenName != null || discarding || (S && S.moved)) return;
   follow = true; lastSig = "";
   if (save) {
-    chosenName = name || (S && S.making && S.making.name) || ""; render();
+    chosenName = name || (S && S.making && S.making.name) || ""; chosenAt = Date.now(); render();
     try { await oa.choose(true, chosenName); } catch (e) { chosenName = null; lastSig = ""; render(); }
   } else {
     discarding = true; render();

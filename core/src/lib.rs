@@ -15,4 +15,5 @@ pub mod oai;
 pub mod paths;
 mod sample;
 pub mod share;
+pub mod stream;
 pub mod update;

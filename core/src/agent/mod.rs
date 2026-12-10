@@ -36,8 +36,7 @@ impl std::fmt::Display for LimitReached {
 impl std::error::Error for LimitReached {}
 
 impl LimitReached {
-    const RAISE: &'static str =
-        "Raise it in OpenVaffel: click the model name under the text box, then Spending.";
+    const RAISE: &'static str = "Raise it in OpenVaffel's settings, under Advanced, then Spending.";
 
     /// This month's spending, across every app, reached its limit.
     pub fn month(spent: f64, cap: f64) -> Self {
@@ -47,11 +46,11 @@ impl LimitReached {
         ))
     }
 
-    /// One app's spending reached its own limit.
+    /// One build (a new app, or one change) reached its own limit. Each
+    /// build has the whole limit: carrying on is a new build.
     pub fn app(spent: f64, cap: f64) -> Self {
         Self(format!(
-            "This app used its spending limit (${spent:.2} of ${cap:.2}). {}",
-            Self::RAISE
+            "This build reached its spending limit (${spent:.2} of ${cap:.2}). Each try may spend up to ${cap:.2}; to let one spend more, raise the limit in OpenVaffel's settings, under Advanced, then Spending."
         ))
     }
 }
@@ -97,6 +96,9 @@ pub(super) const MAX_TURNS: usize = 200;
 /// The same failing tool call this many times in a row: a nudge, then stop.
 pub(super) const SAME_FAIL_NUDGE: usize = 3;
 pub(super) const SAME_FAIL_STOP: usize = 6;
+/// Turns in a row where the model only wrote words (no tool call): it is
+/// told to use the tools, then stopped.
+pub(super) const TALK_STOP: usize = 3;
 /// Steps in a row without a file changing: a nudge, then stop.
 pub(super) const IDLE_NUDGE: usize = 20;
 pub(super) const IDLE_STOP: usize = 32;

@@ -481,6 +481,10 @@ fn hold(app: &AppHandle, folder: &Path, d: Duration) -> bool {
 /// nothing if it failed, was called off or took too long.
 fn installed(app: &AppHandle, folder: &Path) -> Option<(String, String)> {
     let start = std::time::Instant::now();
+    // When the save was asked for, in the build's clock (making.json's `ms`).
+    let asked = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     let moved = folder.with_extension("moved");
     // When the build process last answered; a save whose build is gone
     // doesn't keep the screen dim for the whole limit.
@@ -502,8 +506,15 @@ fn installed(app: &AppHandle, folder: &Path) -> Option<(String, String)> {
             return Some((id.to_string(), name));
         }
         let making = read_json(&folder.join("making.json"));
-        // The draft folder is renamed into place before it's installed: once
-        // it's gone, the install is under way and `MOVED_LIMIT` is the limit.
+        // The install didn't work: the draft stays, and its window says why.
+        if making["save_error"]["ms"]
+            .as_u64()
+            .is_some_and(|t| t >= asked)
+        {
+            return None;
+        }
+        // The draft folder is renamed into place once it's installed: when
+        // it's gone, the install is all but done and `MOVED_LIMIT` is the limit.
         if !folder.exists() || crate::who::build_alive(folder, &making) {
             alive_at = std::time::Instant::now();
         }
