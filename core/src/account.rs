@@ -51,6 +51,11 @@ pub const PRO_ONLY: &str = "The best model comes with Pro.";
 const UNAVAILABLE: &str =
     "OpenVaffel's model isn't answering right now. Try again in a moment, or use your own key.";
 const UNREACHABLE: &str = "Couldn't reach OpenVaffel. Check your connection and try again.";
+const SLOW: &str = "OpenVaffel's server is slow to answer right now. Try again in a moment.";
+/// How long a look (a GET: the account, the models, the sign-in choices)
+/// may take: someone is waiting at Build. Sending (sign-in, publish) keeps
+/// the minute.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(15);
 const UNREADABLE: &str = "OpenVaffel's server sent an answer that couldn't be read.";
 
 /// The account server's address: `OPENVAFFEL_ACCOUNT_URL` if set (checked
@@ -196,6 +201,7 @@ fn valid_session(s: &str) -> bool {
 pub struct Server {
     base: String,
     agent: ureq::Agent,
+    look_timeout: Duration,
 }
 
 impl Server {
@@ -214,7 +220,11 @@ impl Server {
             .max_redirects(0)
             .build()
             .into();
-        Ok(Server { base, agent })
+        Ok(Server {
+            base,
+            agent,
+            look_timeout: LOOK_TIMEOUT,
+        })
     }
 
     /// Where OpenVaffel's model answers (OpenAI-compatible).
@@ -234,7 +244,12 @@ impl Server {
         let auth = session.map(|s| format!("Bearer {s}"));
         let sent = match body {
             None => {
-                let mut r = self.agent.get(&url);
+                let mut r = self
+                    .agent
+                    .get(&url)
+                    .config()
+                    .timeout_global(Some(self.look_timeout))
+                    .build();
                 if let Some(a) = &auth {
                     r = r.header("authorization", a);
                 }
@@ -252,7 +267,10 @@ impl Server {
                 r.send_json(body)
             }
         };
-        let mut res = sent.map_err(|_| Refusal::new("unreachable", UNREACHABLE))?;
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::Timeout(_) => Refusal::new("unreachable", SLOW),
+            _ => Refusal::new("unreachable", UNREACHABLE),
+        })?;
         let status = res.status().as_u16();
         let answer: Value = res.body_mut().read_json().unwrap_or(Value::Null);
         if status == 200 {
@@ -413,7 +431,7 @@ pub fn set_profile(
 }
 
 /// What signing out says when the server couldn't be told.
-pub const SIGNED_OUT_HERE: &str = "Signed out here. We couldn't reach the server, so other sessions stay signed in until it ends.";
+pub const SIGNED_OUT_HERE: &str = "Signed out on this computer. We couldn't reach OpenVaffel, so this sign-in stays valid there until it ends.";
 
 /// Ends the session on the server and forgets it here, either way.
 /// Returns whether the server ended it (false: it couldn't be reached, or
@@ -597,12 +615,18 @@ pub const OAUTH_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// A sign-in waiting for the browser to come back.
 pub struct OAuthPending {
+    provider: &'static str,
     verifier: String,
     state: String,
     started: std::time::Instant,
 }
 
 impl OAuthPending {
+    /// "google" or "apple".
+    pub fn provider(&self) -> &'static str {
+        self.provider
+    }
+
     /// Whether `link_state` is this sign-in's, and it hasn't run out.
     pub fn expects(&self, link_state: &str) -> bool {
         !self.expired() && same(self.state.as_bytes(), link_state.as_bytes())
@@ -660,9 +684,9 @@ pub fn oauth_providers(server: &Server) -> Vec<String> {
 
 /// A new sign-in with `provider`: what to keep, and the address for the browser.
 pub fn oauth_begin(server: &Server, provider: &str) -> Result<(OAuthPending, String)> {
-    if !OAUTH_PROVIDERS.contains(&provider) {
+    let Some(provider) = OAUTH_PROVIDERS.iter().copied().find(|p| *p == provider) else {
         return Err(anyhow!("OpenVaffel can't sign in with {provider}."));
-    }
+    };
     let verifier = random_token(32)?;
     let state = random_token(24)?;
     let url = format!(
@@ -671,6 +695,7 @@ pub fn oauth_begin(server: &Server, provider: &str) -> Result<(OAuthPending, Str
         s256(&verifier)
     );
     let pending = OAuthPending {
+        provider,
         verifier,
         state,
         started: std::time::Instant::now(),
@@ -762,10 +787,11 @@ pub fn parse_signin_link(link: &str) -> Result<Returned> {
     }
 }
 
-/// A stopped sign-in in words.
-pub fn oauth_stopped(error: &str) -> &'static str {
+/// A stopped sign-in with `provider` ("google" or "apple") in words.
+pub fn oauth_stopped(provider: &str, error: &str) -> &'static str {
     match error {
         "cancelled" => "Sign-in was cancelled.",
+        "no_email" if provider == "google" => "Google didn't share an email address. Try again, or continue with email.",
         "no_email" => "Apple didn't share an email address. In your Apple Account settings, stop using Sign in with Apple for OpenVaffel, then try again. Or continue with email.",
         "unverified_email" => "Google hasn't verified that email address. Verify it with Google, or continue with email.",
         "use_email" => "This email already has an account. Continue with email to sign in to it.",
@@ -1296,6 +1322,32 @@ mod tests {
         assert_eq!(a.left_words(), "About 40-50 builds left this month");
     }
 
+    /// A server that takes the connection and never answers: a look gives
+    /// up with plain words instead of a minute's silence.
+    #[test]
+    fn a_slow_server_is_said_plainly_and_soon() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let held = std::thread::spawn(move || {
+            let held: Vec<_> = (0..2).filter_map(|_| listener.accept().ok()).collect();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(held);
+        });
+        let mut server = Server::at(&base).unwrap();
+        assert_eq!(server.look_timeout, LOOK_TIMEOUT);
+        assert!(LOOK_TIMEOUT <= Duration::from_secs(15));
+        server.look_timeout = Duration::from_millis(300);
+        let vault = signed_in_vault();
+        let t = std::time::Instant::now();
+        let e = summary(&server, &vault).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(e.to_string(), SLOW);
+        // Still signed in: slow is not signed out.
+        assert!(vault.get().is_some());
+        assert!(oauth_providers(&server).is_empty());
+        held.join().unwrap();
+    }
+
     #[test]
     fn pro_builds_are_read_whole_partly_or_not_at_all() {
         // Free, and a server from before Pro counted builds: none.
@@ -1506,8 +1558,14 @@ mod tests {
             assert!(
                 parse_signin_link(&format!("openvaffel://signin?error={e}&state={state}")).is_ok()
             );
-            assert!(!oauth_stopped(e).contains('—'));
+            for p in OAUTH_PROVIDERS {
+                assert!(!oauth_stopped(p, e).contains('—'));
+            }
         }
+        // Each provider is named only for its own sign-in.
+        assert!(oauth_stopped("google", "no_email").starts_with("Google "));
+        assert!(!oauth_stopped("google", "no_email").contains("Apple"));
+        assert!(oauth_stopped("apple", "no_email").starts_with("Apple "));
         for bad in [
             format!("openvaffel://signin?code={code}"),
             format!("openvaffel://signin?state={state}"),

@@ -23,6 +23,14 @@ const OPENAS_SERVICE: &str = "OpenAs";
 #[cfg(target_os = "macos")]
 const OLD_SERVICE: &str = "Open Apps";
 
+/// A key as typed or pasted, without the spaces and line breaks that come
+/// with copying (a key never has any inside): "" when nothing is left.
+pub fn clean(key: &str) -> String {
+    key.chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect()
+}
+
 fn service() -> String {
     use openvaffel_platform::names::{ID_PREFIX, OLD_ID_PREFIX};
     // A test setup keeps its keys apart from the real ones.

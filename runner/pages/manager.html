@@ -535,13 +535,15 @@ function drawChip() {
 $("pill").onclick = () => showSetup();
 $("toOwn").onclick = () => openOwn("choose");
 $("all").onclick = () => { $("list").classList.toggle("one"); $("all").textContent = $("list").classList.contains("one") ? "Show all " + $("list").children.length : "Show less"; };
-// Tries a source and keeps it only if it answers: "" if it did, else why not.
-async function connect(provider, model, key) {
+// Tries a source and keeps it only if it answers: "" if it did, else why not
+// (`badKey`: the service refused the key itself).
+async function tryConnect(provider, model, key) {
   const r = await run({ op: "connect", provider, model, key: key || "" });
   const why = r.error || (r.ok && r.ok.connected ? "" : (r.ok && r.ok.message) || "It didn't answer.");
   await loadSettings();
-  return why;
+  return { why, badKey: !!(r.ok && r.ok.bad_key) };
 }
+const connect = async (provider, model, key) => (await tryConnect(provider, model, key)).why;
 // OpenVaffel's model: the best one this account may use.
 async function connectOv() {
   const pro = !!(buildsLeft() || {}).pro;
@@ -562,19 +564,20 @@ async function build() {
     const src = source(), p = prov(src);
     if (src === OV) {
       if (!S.signed_in) { pending = true; return openSign(resume); }
+      // Something shows at once, even while the account server is slow.
+      say($("s"), "Getting ready…");
       const r = await run({ op: "account_summary" });
       if (r.error) return sayRetry($("s"), r.error, build);
       A = r.ok; AErr = ""; drawAccount(); drawChip();
-      if (!A.signed_in) { await loadSettings(); pending = true; return openSign(resume); }
+      if (!A.signed_in) { say($("s"), ""); await loadSettings(); pending = true; return openSign(resume); }
       const b = buildsLeft();
-      if (b && !b.high) { pending = true; return openOut(); }
+      if (b && !b.high) { say($("s"), ""); pending = true; return openOut(); }
       const want = b && b.pro ? BEST : STANDARD;
       if (S.first_run || !S.ready || S.provider !== OV || S.build_model !== want) {
-        say($("s"), "Getting ready…");
         const why = await connectOv();
-        if (why) { if (!S.signed_in) { pending = true; return openSign(resume); } return say($("s"), why, true); }
-        say($("s"), "");
+        if (why) { if (!S.signed_in) { say($("s"), ""); pending = true; return openSign(resume); } return sayRetry($("s"), why, build); }
       }
+      say($("s"), "");
     } else if (!S.ready) {
       // The key or local model went away: set it up again, then build.
       pending = true; return openOwn(kindOf(p) === "local" ? "local" : "key", src);
@@ -706,9 +709,10 @@ $("okUse").onclick = async () => {
   if (!p) { msg.textContent = "Choose the service this key is for."; return; }
   if (!okModel) { msg.textContent = "Type the model to use."; return; }
   $("okUse").disabled = true; msg.className = "hint"; msg.textContent = "Checking…";
-  const why = await connect(p.id, okModel, key);
+  const { why, badKey } = await tryConnect(p.id, okModel, key);
   $("okUse").disabled = false;
-  if (why) { msg.className = "hint bad"; msg.textContent = "This key didn't work. Check for extra spaces, or make a new one. (" + why + ")"; return; }
+  // The key's fault only when the service said so; else what happened, as it is.
+  if (why) { msg.className = "hint bad"; msg.textContent = badKey ? why + " Check that it's all there, or make a new one." : why; return; }
   shut("ownVeil"); $("okKey").value = "";
   say($("setup").hidden ? $("s") : $("cs"), p.name + " key works. Builds are billed to your " + p.name + " account.");
   afterSwitch("");
@@ -778,7 +782,8 @@ function drawCards() {
   if (!S.signed_in || !b) d.append(el("span", "", FREE));
   else if (b.pro) d.append(el("span", "", "Pro · " + proLeft(b)));
   else {
-    d.append(el("span", "", (b.high ? builds(count(b)) + " left today" : "No free builds left today") + " · next one at " + nextFree()));
+    // When the next one comes only matters once none are left.
+    d.append(el("span", "", b.high ? builds(count(b)) + " left today" : "No free builds left today · next one at " + nextFree()));
     d.append(linkEl("Get Pro", e => getPro(e.target, $("cs"))));
   }
   ov.append(d); cards.push(ov);
@@ -1090,7 +1095,7 @@ $("shInstall").onclick = async () => {
 };
 $("shName").addEventListener("keydown", e => { if (e.key === "Enter") $("shInstall").click(); });
 // ---- Explore: apps anyone can get -----------------------------------------
-const plain = e => /couldn't reach (Explore|Gallery)/.test(e) ? "The Gallery can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
+const plain = e => /couldn't reach (the )?(Explore|Gallery)/i.test(e) ? "The Gallery can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
 const say = (el, text, bad) => { el.className = "msg" + (bad ? " bad" : ""); el.textContent = text; };
 let explore = [], shown = null;
 const getting = new Set();

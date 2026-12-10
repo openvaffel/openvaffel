@@ -153,6 +153,9 @@ fn legacy_files(
 /// What a connection test found, in words the person can act on.
 pub enum Test {
     Ok,
+    /// The service refused the key itself (401 or 403).
+    BadKey(String),
+    /// Anything else: no credit, no such model, busy, unreachable.
     Refused(String),
 }
 
@@ -275,7 +278,7 @@ impl Client {
             .collect::<String>();
         match status {
             200 => Test::Ok,
-            401 | 403 => Test::Refused(format!("{name} didn't accept that key.")),
+            401 | 403 => Test::BadKey(format!("{name} didn't accept that key.")),
             402 => Test::Refused(format!("{name} says the account has no credit left.")),
             404 => Test::Refused(format!("{name} doesn't have a model called {model}.")),
             429 => Test::Refused(format!(
@@ -349,6 +352,39 @@ mod provider_tests {
         assert!(ours.key_env.is_none() && !ours.base_url.contains("evil"));
         assert!(!all.contains_key("account session"));
         assert_eq!(all["mine"].name, "Mine");
+    }
+
+    /// Only a 401 or 403 blames the key; a missing model, no credit or a
+    /// busy service say what they are.
+    #[test]
+    fn only_a_refused_key_is_the_keys_fault() {
+        use super::{Client, Provider, Test};
+        let err = |m: &str| format!(r#"{{"error":{{"message":"{m}"}}}}"#);
+        let answers = [401, 403, 402, 404, 429, 500]
+            .map(|s| (s, "application/json", err("no")))
+            .to_vec();
+        let (base, _seen) = crate::account::test_server::serve(answers);
+        let p = Provider {
+            name: "Groq".into(),
+            base_url: base,
+            key_env: Some("GROQ_API_KEY".into()),
+            api: None,
+            kind: None,
+            key_url: None,
+        };
+        let c = Client::with_key(p, Some("gsk_test".into()));
+        let got: Vec<(bool, String)> = (0..6)
+            .map(|_| match c.test("m") {
+                Test::BadKey(w) => (true, w),
+                Test::Refused(w) => (false, w),
+                Test::Ok => panic!("no 200 was sent"),
+            })
+            .collect();
+        assert_eq!(got[0], (true, "Groq didn't accept that key.".into()));
+        assert!(got[1].0);
+        for (bad, why) in &got[2..] {
+            assert!(!bad && !why.contains("key"), "{why}");
+        }
     }
 }
 
