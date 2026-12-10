@@ -83,7 +83,7 @@ To update: close OpenVaffel, `git pull`, then run the install line again.
    code, not what it has saved, and a change never rewrites your app's data.
 
 Building stops at two limits you set under **Spending** (click the model name
-under the text box): $50 a month and $10 per app by default. They're there so a
+under the text box, then **Advanced**): $50 a month and $10 per app by default. They're there so a
 build that goes wrong can't keep spending. Models on your own computer have no limit.
 
 ## What apps may do
