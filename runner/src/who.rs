@@ -310,6 +310,11 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
             #[cfg(windows)]
             let tb = tb.additional_browser_args(&crate::powers::browser_args());
+            #[cfg(windows)]
+            let tb = match crate::powers::profile() {
+                Some(d) => tb.data_directory(d),
+                None => tb,
+            };
             win.add_child(
                 tb,
                 tauri::LogicalPosition::new(0.0, 0.0),
@@ -333,6 +338,11 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
         };
     #[cfg(windows)]
     let ab = ab.additional_browser_args(&crate::powers::browser_args());
+    #[cfg(windows)]
+    let ab = match crate::powers::profile() {
+        Some(d) => ab.data_directory(d),
+        None => ab,
+    };
     let ab = ab
         .incognito(true)
         .initialization_script(bridge())

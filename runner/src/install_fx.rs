@@ -606,6 +606,11 @@ fn stage(app: &AppHandle, scene: &Scene) -> Option<tauri::WebviewWindow> {
             let w = WebviewWindowBuilder::new(app, STAGE, url("/__oa/stage.html"));
             #[cfg(windows)]
             let w = w.additional_browser_args(&crate::powers::browser_args());
+            #[cfg(windows)]
+            let w = match crate::powers::profile() {
+                Some(d) => w.data_directory(d),
+                None => w,
+            };
             let w = w
                 .title("")
                 .transparent(true)

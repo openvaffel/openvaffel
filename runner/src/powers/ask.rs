@@ -135,9 +135,6 @@ pub async fn perm_request(
             .unwrap_or(false);
         let yes =
             !shared && (state(&folder, "full") == Grant::Yes || ask_full(&app, &me, &folder, &why));
-        if !yes {
-            refuse(&folder, "full");
-        }
         out.insert("full".into(), json!(yes));
     }
     if names.iter().any(|n| n == "folder") {
@@ -186,14 +183,14 @@ pub async fn perm_request(
             MessageDialogResult::Custom(s) => s == "Allow",
             _ => false,
         };
+        if !yes {
+            for n in &plain {
+                refuse(&folder, &asked, n);
+            }
+        }
         // The answer is about the code that asked: a change saved or tried
         // while the dialog was open asks for itself.
         let yes = yes && version_key(&folder) == asked;
-        if !yes {
-            for n in &plain {
-                refuse(&folder, n);
-            }
-        }
         let set: Vec<(&str, Value)> = plain
             .iter()
             .filter(|n| *n != "internet")
@@ -235,8 +232,11 @@ pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> b
     }
     let r = d.blocking_show_with_result();
     eprintln!("full access dialog: {r:?}");
-    let yes = matches!(r, MessageDialogResult::Custom(ref s) if s == "Allow Full Access")
-        && version_key(folder) == asked;
+    let allowed = matches!(r, MessageDialogResult::Custom(ref s) if s == "Allow Full Access");
+    if !allowed {
+        refuse(folder, &asked, "full");
+    }
+    let yes = allowed && version_key(folder) == asked;
     if yes {
         let _ = grant(folder, &[("full", json!(true))]);
     }
@@ -247,20 +247,18 @@ pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> b
 /// (folder, version, power).
 static REFUSED: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
 
-fn refused_key(folder: &Path, name: &str) -> (PathBuf, String, String) {
-    (folder.to_path_buf(), version_key(folder), name.to_string())
-}
-
 pub(crate) fn refused(folder: &Path, name: &str) -> bool {
-    let k = refused_key(folder, name);
+    let k = (folder.to_path_buf(), version_key(folder), name.to_string());
     REFUSED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains(&k)
 }
 
-pub(crate) fn refuse(folder: &Path, name: &str) {
-    let k = refused_key(folder, name);
+/// The person declined `name` for the code at version `asked` (the
+/// version when the question was put).
+pub(crate) fn refuse(folder: &Path, asked: &str, name: &str) {
+    let k = (folder.to_path_buf(), asked.to_string(), name.to_string());
     let mut r = REFUSED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -320,6 +318,7 @@ pub(crate) fn ask_folder(
     folder: &Path,
     why: &str,
 ) -> Result<Option<String>, String> {
+    let asked = version_key(folder);
     // A change being tried offers the saved version's folder again.
     let g = match load(folder) {
         g if g.get("folder").is_some() => g,
@@ -371,7 +370,7 @@ pub(crate) fn ask_folder(
             _ => {
                 // Declined (not a picker closed or a folder too wide): not
                 // asked again this launch.
-                refuse(folder, "folder");
+                refuse(folder, &asked, "folder");
                 return Ok(None);
             }
         }
@@ -397,7 +396,7 @@ pub(crate) fn ask_folder(
             _ => {
                 // Declined (not a picker closed or a folder too wide): not
                 // asked again this launch.
-                refuse(folder, "folder");
+                refuse(folder, &asked, "folder");
                 return Ok(None);
             }
         }

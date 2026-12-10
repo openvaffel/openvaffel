@@ -161,6 +161,12 @@ fn main() {
     let checking = me.check.clone();
     // Before any webview: the page's own requests go through it.
     powers::start_gate(powers::app_gate());
+    // A check or a draft being made can run beside the app, or beside
+    // another, each with its own gate: its webviews keep their own data.
+    #[cfg(windows)]
+    if checking.is_some() || me.making {
+        powers::own_profile();
+    }
     let manager = me.manager;
     let store = if checking.is_some() {
         // The Helper names the data to check with when the saved data
@@ -349,6 +355,11 @@ fn main() {
                     let b = $b;
                     #[cfg(windows)]
                     let b = b.additional_browser_args(&crate::powers::browser_args());
+                    #[cfg(windows)]
+                    let b = match crate::powers::profile() {
+                        Some(d) => b.data_directory(d),
+                        None => b,
+                    };
                     b
                 // Links to the web open in the user's browser, never in the app window.
                 .on_navigation(move |u| {
@@ -449,6 +460,11 @@ fn main() {
                 // the app's page leaves there (a service worker) reaches it.
                 #[cfg(windows)]
                 let tb = tb.additional_browser_args(&crate::powers::browser_args()).incognito(true);
+                #[cfg(windows)]
+                let tb = match crate::powers::profile() {
+                    Some(d) => tb.data_directory(d),
+                    None => tb,
+                };
                 win.add_child(tb, tauri::LogicalPosition::new(start_w, 0.0), tauri::LogicalSize::new(TALK_W, start_h))?;
                 app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk), prefill: Mutex::default() });
                 win
@@ -739,7 +755,10 @@ mod tests {
         assert_eq!(serve::file_path("b%C3%B8lge.js").as_deref(), Some("bølge.js"));
         assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
         assert_eq!(serve::file_path("").as_deref(), Some(""));
-        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%zz", "a%2", "%ff"] {
+        assert_eq!(serve::file_path("100%.png").as_deref(), Some("100%.png"));
+        assert_eq!(serve::file_path("a%2").as_deref(), Some("a%2"));
+        assert_eq!(serve::file_path("%zz").as_deref(), Some("%zz"));
+        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%ff"] {
             assert_eq!(serve::file_path(bad), None, "{bad}");
         }
         let d = std::env::temp_dir().join(format!("oa-serve-{}", std::process::id()));

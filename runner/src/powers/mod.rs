@@ -802,13 +802,17 @@ mod tests {
         let f = tmp("refused").join("root");
         std::fs::write(f.join("version.json"), r#"{"t":1}"#).unwrap();
         assert!(!refused(&f, "full"));
-        refuse(&f, "full");
-        refuse(&f, "full");
+        let v = version_key(&f);
+        refuse(&f, &v, "full");
+        refuse(&f, &v, "full");
         assert!(refused(&f, "full"));
         assert!(!refused(&f, "folder"));
         // A new version asks for itself.
         std::fs::write(f.join("version.json"), r#"{"t":2}"#).unwrap();
         assert!(!refused(&f, "full"));
+        // A "no" to the old code, given after a change landed, is the old code's.
+        refuse(&f, &v, "folder");
+        assert!(!refused(&f, "folder"));
     }
 
     #[test]
