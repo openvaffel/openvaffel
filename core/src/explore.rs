@@ -17,7 +17,7 @@ use crate::{make, share};
 /// Where the catalog lives. `OPENVAFFEL_EXPLORE` may name another `https://`
 /// address or a local folder holding an `index.json` (to try a catalog
 /// before it is published).
-pub const CATALOG: &str = "https://openvaffel.com/explore/index.json";
+pub const CATALOG: &str = "https://openvaffel.com/gallery/index.json";
 
 /// The newest catalog format this version understands.
 pub const FORMAT: u64 = 1;
@@ -121,13 +121,13 @@ fn relative(p: &str) -> bool {
 
 /// The catalog's listings: those well formed, the first of any repeated id.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
-    let v: Value = serde_json::from_slice(bytes).context("Explore's list isn't readable")?;
+    let v: Value = serde_json::from_slice(bytes).context("The Gallery's list isn't readable")?;
     let format = v.get("format").and_then(Value::as_u64).unwrap_or(0);
     if format == 0 {
-        bail!("Explore's list isn't readable");
+        bail!("The Gallery's list isn't readable");
     }
     if format > FORMAT {
-        bail!("Explore needs a newer OpenVaffel: update it to see what's there");
+        bail!("The Gallery needs a newer OpenVaffel: update it to see what's there");
     }
     let mut out: Vec<Entry> = vec![];
     for a in v
@@ -158,7 +158,7 @@ impl Source {
     pub fn current() -> Result<Self> {
         match openvaffel_platform::names::var("EXPLORE") {
             Ok(s) if s.starts_with("https://") => Ok(Source::Web(s)),
-            Ok(s) if s.contains("://") => bail!("Explore's address must start with https://"),
+            Ok(s) if s.contains("://") => bail!("The Gallery's address must start with https://"),
             Ok(s) => Ok(Source::Folder(PathBuf::from(s))),
             Err(_) => Ok(Source::Web(CATALOG.into())),
         }
@@ -167,7 +167,7 @@ impl Source {
     /// The address or path of a file the catalog names (`rel` is checked).
     pub fn locate(&self, rel: &str) -> Result<String> {
         if rel != "index.json" && !relative(rel) {
-            bail!("Explore named a file outside itself");
+            bail!("The Gallery named a file outside itself");
         }
         Ok(match self {
             Source::Web(index) => {
@@ -193,7 +193,7 @@ impl Source {
                 let mut res = agent
                     .get(&at)
                     .call()
-                    .map_err(|e| anyhow!("couldn't reach Explore ({e})"))?;
+                    .map_err(|e| anyhow!("couldn't reach the Gallery ({e})"))?;
                 res.body_mut()
                     .as_reader()
                     .take(max + 1)
@@ -201,13 +201,13 @@ impl Source {
             }
             Source::Folder(_) => {
                 std::fs::File::open(&at)
-                    .with_context(|| format!("Explore has no {rel}"))?
+                    .with_context(|| format!("The Gallery has no {rel}"))?
                     .take(max + 1)
                     .read_to_end(&mut out)?;
             }
         }
         if out.len() as u64 > max {
-            bail!("a file in Explore is too big");
+            bail!("a file in the Gallery is too big");
         }
         Ok(out)
     }
@@ -225,7 +225,7 @@ pub fn list() -> Result<(Source, Vec<Entry>)> {
     let source = Source::current()?;
     if let Some((at, s, apps)) = LAST
         .lock()
-        .map_err(|_| anyhow!("Explore is busy"))?
+        .map_err(|_| anyhow!("The Gallery is busy"))?
         .as_ref()
     {
         if *s == source && at.elapsed() < FRESH {
@@ -265,7 +265,7 @@ pub fn image(source: &Source, entry: &Entry, screenshot: bool) -> Result<String>
             .is_ok_and(|t| t.contains("<svg"))
             .then_some("image/svg+xml")
     }
-    .ok_or_else(|| anyhow!("Explore sent a picture that isn't one"))?;
+    .ok_or_else(|| anyhow!("The Gallery sent a picture that isn't one"))?;
     Ok(format!(
         "data:{mime};base64,{}",
         openvaffel_platform::base64(&bytes)
@@ -275,7 +275,7 @@ pub fn image(source: &Source, entry: &Entry, screenshot: bool) -> Result<String>
 /// Checks a downloaded file against its listing.
 fn verify(entry: &Entry, bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 != entry.size || openvaffel_platform::sha256(bytes) != entry.sha256 {
-        bail!("this download doesn't match Explore's listing, so it wasn't installed");
+        bail!("this download doesn't match the Gallery's listing, so it wasn't installed");
     }
     Ok(())
 }
@@ -332,7 +332,9 @@ pub const MAX_PROMPT: usize = 1000;
 const MAX_LINK: usize = 16 << 10;
 
 /// A "Make your own" link from the website:
-/// `openvaffel://explore/<id>?prompt=<words, percent-encoded>`. It names a
+/// `openvaffel://explore/<id>?prompt=<words, percent-encoded>` (or
+/// `openvaffel://gallery/<id>…`, Explore's new name; the site still sends
+/// `explore/` so older versions can open its links). It names a
 /// listing and some words, nothing else: the app comes from the catalog,
 /// and the words are only written into its change box, never sent.
 #[derive(Debug, Clone, PartialEq)]
@@ -344,17 +346,21 @@ pub struct Link {
 impl Link {
     pub fn parse(link: &str) -> Result<Link> {
         let not_ours = || anyhow!("this link isn't one OpenVaffel can open");
-        let prefix = format!("{}://explore/", openvaffel_platform::names::LINK_SCHEME);
-        let rest = link
-            .get(..prefix.len())
-            .filter(|p| p.eq_ignore_ascii_case(&prefix) && link.len() <= MAX_LINK)
-            .map(|_| &link[prefix.len()..])
-            .filter(|r| !r.contains('#'))
+        let scheme = openvaffel_platform::names::LINK_SCHEME;
+        let rest = ["explore", "gallery"]
+            .iter()
+            .map(|place| format!("{scheme}://{place}/"))
+            .find_map(|prefix| {
+                link.get(..prefix.len())
+                    .filter(|p| p.eq_ignore_ascii_case(&prefix))
+                    .map(|_| &link[prefix.len()..])
+            })
+            .filter(|r| link.len() <= MAX_LINK && !r.contains('#'))
             .ok_or_else(not_ours)?;
         let (id, query) = rest.split_once('?').unwrap_or((rest, ""));
         let id = id.strip_suffix('/').unwrap_or(id);
         if !valid_id(id) {
-            bail!("this link doesn't name an app in Explore");
+            bail!("this link doesn't name an app in the Gallery");
         }
         let mut prompt = None;
         for pair in query.split('&').filter(|p| !p.is_empty()) {
@@ -458,7 +464,7 @@ fn decide(
         .into_iter()
         .find(|e| e.id == link.id)
         .map(Followed::Offer)
-        .ok_or_else(|| anyhow!("Explore has no app called {}", link.id))
+        .ok_or_else(|| anyhow!("The Gallery has no app called {}", link.id))
 }
 
 /// Puts `words` in app `app_id`'s change box: they wait in its folder
@@ -596,7 +602,7 @@ pub fn publish(folder: &Path, catalog: &Path, l: &Listing, shot: Option<&Path>) 
     let bytes = std::fs::read(&file)?;
     if bytes.len() as u64 > MAX_FILE {
         bail!(
-            "this app's file is {} MB; Explore takes at most 25 MB",
+            "this app's file is {} MB; the Gallery takes at most 25 MB",
             bytes.len() >> 20
         );
     }
@@ -630,7 +636,7 @@ pub fn publish(folder: &Path, catalog: &Path, l: &Listing, shot: Option<&Path>) 
     };
     if !icon_is_inert(&icon) {
         bail!(
-            "the app's icon has scripts or outside links in it; Explore takes plain drawings only"
+            "the app's icon has scripts or outside links in it; the Gallery takes plain drawings only"
         );
     }
     if !entry.valid() {
@@ -1105,10 +1111,10 @@ mod tests {
 
     #[test]
     fn files_stay_beside_the_catalog() {
-        let web = Source::Web("https://openvaffel.com/explore/index.json".into());
+        let web = Source::Web(CATALOG.into());
         assert_eq!(
             web.locate("apps/a/1.vaffel").unwrap(),
-            "https://openvaffel.com/explore/apps/a/1.vaffel"
+            "https://openvaffel.com/gallery/apps/a/1.vaffel"
         );
         assert!(web.locate("../x").is_err());
         assert!(web.locate("apps/../../x").is_err());
@@ -1237,6 +1243,12 @@ mod tests {
         );
         // No words, a trailing slash, a capitalised scheme: still the app.
         assert_eq!(ok("openvaffel://explore/tide-clock").prompt, "");
+        // Explore's new name, Gallery, opens the same.
+        assert_eq!(
+            ok("openvaffel://gallery/tide-clock?prompt=Hi"),
+            ok("openvaffel://explore/tide-clock?prompt=Hi")
+        );
+        assert_eq!(ok("OpenVaffel://Gallery/tide-clock").id, "tide-clock");
         assert_eq!(
             ok("openvaffel://explore/tide-clock/?prompt=").id,
             "tide-clock"

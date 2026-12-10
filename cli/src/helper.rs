@@ -298,6 +298,19 @@ pub enum Request {
         email: String,
         code: String,
     },
+    /// Which of Google and Apple the server has set up (none if it can't say).
+    OauthProviders,
+    /// Sign in with Google or Apple: the browser opens; the verifier stays here.
+    OauthStart {
+        provider: String,
+    },
+    /// The person gave up waiting for the browser.
+    OauthCancel,
+    /// An `openvaffel://signin?…` link came: taken only for the sign-in
+    /// waiting here, with its state. The session is kept, never answered.
+    OauthFinish {
+        link: String,
+    },
     SetProfile {
         name: String,
         handle: String,
@@ -337,6 +350,10 @@ impl Request {
             Request::AccountStatus => "account_status",
             Request::SignInStart { .. } => "sign_in_start",
             Request::SignInVerify { .. } => "sign_in_verify",
+            Request::OauthProviders => "oauth_providers",
+            Request::OauthStart { .. } => "oauth_start",
+            Request::OauthCancel => "oauth_cancel",
+            Request::OauthFinish { .. } => "oauth_finish",
             Request::SetProfile { .. } => "set_profile",
             Request::SignOut => "sign_out",
             Request::AccountSummary => "account_summary",
@@ -484,7 +501,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             let e = apps
                 .iter()
                 .find(|e| e.id == id)
-                .ok_or_else(|| anyhow!("Explore has no app called {id}"))?;
+                .ok_or_else(|| anyhow!("The Gallery has no app called {id}"))?;
             Ok(json!({ "src": explore::image(&source, e, screenshot)? }))
         }
         Request::ExploreInstall { id, shown, prompt } => {
@@ -653,6 +670,57 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             v["created"] = json!(created);
             Ok(v)
         }
+        Request::OauthProviders => Ok(json!({
+            "providers": account::oauth_providers(&account::Server::current()?)
+        })),
+        Request::OauthStart { provider } => {
+            let (pending, url) = account::oauth_begin(&account::Server::current()?, &provider)?;
+            // One at a time: a new one replaces any still waiting.
+            *oauth_waiting() = Some(pending);
+            openvaffel_platform::open_url(&url);
+            Ok(json!({ "waiting": true }))
+        }
+        Request::OauthCancel => {
+            *oauth_waiting() = None;
+            Ok(json!({ "waiting": false }))
+        }
+        Request::OauthFinish { link } => {
+            // A link that isn't one the server makes is ignored like one for
+            // another sign-in: any page could fire it, and it must not end
+            // the sign-in that is waiting.
+            let Ok(back) = account::parse_signin_link(&link) else {
+                return Ok(json!({ "ignored": true }));
+            };
+            let pending = {
+                let mut waiting = oauth_waiting();
+                match waiting.as_ref() {
+                    // None here (this Helper started since, or it ran out): try again.
+                    None => return Ok(json!({ "waiting": false })),
+                    Some(p) if p.expired() => {
+                        *waiting = None;
+                        return Ok(json!({ "waiting": false }));
+                    }
+                    // Some other sign-in's link (any page can fire one): the
+                    // one waiting goes on waiting.
+                    Some(p) if !p.expects(back.state()) => return Ok(json!({ "ignored": true })),
+                    Some(_) => waiting.take().expect("checked above"),
+                }
+            };
+            match back {
+                account::Returned::Stopped { error, .. } => Ok(json!({
+                    "stopped": error,
+                    "message": account::oauth_stopped(&error),
+                })),
+                account::Returned::Code { code, .. } => {
+                    let server = account::Server::current()?;
+                    let (a, created) =
+                        account::oauth_redeem(&server, &account::Keychain, pending, &code)?;
+                    let mut v = a.view();
+                    v["created"] = json!(created);
+                    Ok(v)
+                }
+            }
+        }
         Request::SetProfile { name, handle } => {
             let server = account::Server::current()?;
             Ok(account::set_profile(&server, &account::Keychain, &name, &handle)?.view())
@@ -681,6 +749,16 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(json!({ "url": url }))
         }
     }
+}
+
+/// The Google or Apple sign-in waiting for the browser, if any: its
+/// verifier lives only here, in the Helper's memory.
+static OAUTH: Mutex<Option<account::OAuthPending>> = Mutex::new(None);
+
+fn oauth_waiting() -> std::sync::MutexGuard<'static, Option<account::OAuthPending>> {
+    OAUTH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What every connection of one running Helper shares.
@@ -1070,12 +1148,62 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_link_is_taken_only_by_the_sign_in_waiting_for_it() {
+        let say = |_: &str| {};
+        let finish = |link: String| {
+            handle(
+                &Caller::Manager,
+                &json!({ "op": "oauth_finish", "link": link }),
+                &make::Events::lines(&say),
+            )
+            .unwrap()
+        };
+        let stopped = |state: &str| format!("openvaffel://signin?error=cancelled&state={state}");
+        *oauth_waiting() = None;
+        // Nothing waiting: the window is told so.
+        assert_eq!(
+            finish(stopped("0123456789abcdef")),
+            json!({ "waiting": false })
+        );
+        let server = account::Server::at("https://api.openvaffel.com").unwrap();
+        let (pending, url) = account::oauth_begin(&server, "google").unwrap();
+        let state = url.rsplit_once("state=").unwrap().1.to_string();
+        *oauth_waiting() = Some(pending);
+        // Another sign-in's link is ignored, and this one goes on waiting.
+        assert_eq!(
+            finish(stopped("0123456789abcdef")),
+            json!({ "ignored": true })
+        );
+        assert!(oauth_waiting().is_some());
+        // A link that isn't a sign-in link the server makes: ignored too.
+        for bad in [
+            "openvaffel://explore/x",
+            "openvaffel://signin#x",
+            "openvaffel://signin?state=short",
+        ] {
+            assert_eq!(finish(bad.into()), json!({ "ignored": true }), "{bad}");
+        }
+        assert!(oauth_waiting().is_some());
+        // Its own link ends it.
+        let v = finish(stopped(&state));
+        assert_eq!(v["stopped"], "cancelled");
+        assert_eq!(v["message"], "Sign-in was cancelled.");
+        assert!(oauth_waiting().is_none());
+        // And only once.
+        assert_eq!(finish(stopped(&state)), json!({ "waiting": false }));
+    }
+
+    #[test]
     fn only_openvaffels_window_may_use_the_account() {
         let ops = [
             json!({ "op": "account_status" }),
             json!({ "op": "sign_in_start", "email": "a@b.co" }),
             json!({ "op": "sign_in_verify", "email": "a@b.co", "code": "123456" }),
             json!({ "op": "set_profile", "name": "Ada", "handle": "ada" }),
+            json!({ "op": "oauth_providers" }),
+            json!({ "op": "oauth_start", "provider": "google" }),
+            json!({ "op": "oauth_cancel" }),
+            json!({ "op": "oauth_finish", "link": "openvaffel://signin?error=cancelled&state=0123456789abcdef" }),
             json!({ "op": "sign_out" }),
             json!({ "op": "account_summary" }),
             json!({ "op": "pro_checkout" }),

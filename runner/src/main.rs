@@ -737,4 +737,13 @@ mod tests {
         .is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn the_manager_page_keeps_its_hooks_and_plain_dashes() {
+        // The window calls these by name; and UI copy uses "-" or "·", never an em dash.
+        for hook in ["window.__home", "window.__shared", "id=\"pdGet\"", "id=\"exploreVeil\"", "id=\"pill\""] {
+            assert!(MANAGER_PAGE.contains(hook), "manager.html lost {hook}");
+        }
+        assert!(!MANAGER_PAGE.contains('\u{2014}'), "manager.html has an em dash");
+    }
 }

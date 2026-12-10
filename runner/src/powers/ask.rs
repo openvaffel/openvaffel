@@ -445,7 +445,7 @@ pub async fn files_op(
 pub(crate) fn need(me: &App, name: &str) -> Result<(), String> {
     if !super::listed(&me.folder, name) {
         return Err(format!(
-            "not-allowed: this app's Explore listing doesn't include '{name}'"
+            "not-allowed: this app's Gallery listing doesn't include '{name}'"
         ));
     }
     match state(&me.folder, name) {
