@@ -121,24 +121,35 @@ body.updbar main{padding-bottom:var(--updh,84px)}
 .buttons{display:flex;gap:8px;flex-wrap:wrap}
 .btn2{display:inline-flex;align-items:center;text-decoration:none!important;min-height:32px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:transparent;color:var(--fg);font:500 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:default}
 .btn2:hover{background:var(--line2)}
-/* Settings: three cards, the one in use marked */
+/* Settings: one list, one choice. Each source is a row; the chosen one is in use. */
 #setup h1{margin-bottom:28px}
 .pick{width:min(520px,100%)}
-.cards{display:grid;gap:10px}
-.card2{background:var(--card);border:1px solid var(--line2);border-radius:14px;padding:16px 18px}
-.card2.on{border-color:var(--faint)}
-.card2 .head{display:flex;align-items:center;gap:10px}
-.card2 .head b{font-weight:600;font-size:14px;flex:1}
-.badge{font-size:12px;color:var(--mute);display:inline-flex;align-items:center;gap:6px}
-.badge::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--signal)}
-.card2 .go.sm{min-height:28px;padding:0 12px;border-radius:8px;font-size:12.5px}
-.card2 .det{margin-top:4px;color:var(--mute);font-size:13px;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
-.card2 .sub2{margin-top:10px;padding-top:10px;border-top:1px solid var(--line2);display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:13px;color:var(--mute)}
-.card2 .sub2 .name{color:var(--fg);flex:1;min-width:0}
-.card2 .chips{margin-top:10px}
-.card2 .add{margin-top:10px;font-size:13px}
-.card2 select.field{flex:none;max-width:260px}
-.rows{margin-top:22px}
+.srcs{background:var(--card);border:1px solid var(--line2);border-radius:14px}
+.src{display:flex;align-items:center;gap:10px;padding-right:12px;border-top:1px solid var(--line2)}
+.src:first-child{border-top:0;border-radius:13px 13px 0 0}.src:last-child{border-radius:0 0 13px 13px}.src:only-child{border-radius:13px}
+.src .rad{flex:1;min-width:0;display:flex;align-items:center;gap:14px;padding:14px 0 14px 18px;outline:none}
+.src .ring{width:18px;height:18px;flex:none;border-radius:50%;border:1.5px solid var(--faint)}
+.src .rad[aria-checked="true"] .ring{border:5px solid var(--accent);background:var(--on-accent)}
+.src .rad:focus-visible .ring{outline:2px solid var(--accent);outline-offset:3px}
+.src .tx{min-width:0;display:flex;flex-direction:column}
+.src .tx b{font-weight:600;font-size:14px;line-height:20px}
+.src .tx span{color:var(--mute);font-size:13px;line-height:18px}
+.src select.field{flex:none;max-width:200px;padding:5px 8px;border-radius:8px;background:var(--card)}
+.src .more{width:30px;height:30px;border:0;border-radius:8px;color:var(--mute);flex:none}
+.src .more:hover,.src .more[aria-expanded="true"],.src .more:focus-visible{color:var(--fg);background:var(--line2);outline:none}
+.src .menu{flex:none}
+.src>.act{padding:4px 6px}
+.pop a{display:flex;align-items:center;height:32px;padding:0 10px;border-radius:8px;color:var(--fg);font:500 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;text-decoration:none;white-space:nowrap;cursor:default}
+.pop a:hover,.pop button:focus-visible,.pop a:focus-visible{background:var(--line2);outline:none}
+/* Quiet text actions: no underline, the colour says it can be pressed */
+.act{color:var(--mute);font-size:13px;cursor:default;flex:none;border-radius:6px}
+.act:hover,.act:focus-visible{color:var(--fg)}
+.act:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.addsrc{display:inline-block;margin:12px 2px 0}
+.rows{margin-top:28px}
+.acct{display:flex;align-items:center;gap:14px;padding:8px 2px;font-size:13px;color:var(--mute)}
+.acct #acNow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows #acBody,.rows #acHint,.rows #acBody .keyline,.rows #acBody .hint{margin-left:0}
 .line{display:flex;align-items:center;gap:14px;padding:12px 2px;font-size:13px}
 .line>b{font-weight:400;color:var(--faint);width:76px;flex:none}
 .line .val{flex:1;min-width:0;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -157,7 +168,13 @@ details.adv .line{padding-top:6px}
 .rows label{display:flex;align-items:center;gap:8px}
 /* Explore: apps anyone can get, big pictures first */
 .under .go-explore svg{opacity:.7}
-.topbar .back{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+/* Back: a square arrow button centred on the traffic lights (macOS puts them 21-37 pt down, ending 73 pt in). */
+.topbar{align-items:flex-start}
+.topbar .back{display:inline-grid;place-items:center;width:28px;height:28px;margin-top:15px;margin-left:2px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--mute)}
+.topbar .back:hover{color:var(--fg);background:var(--line2)}
+.topbar .back:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.topbar .back svg{width:12px;height:12px}
+html.win .topbar{align-items:center}html.win .topbar .back{margin-top:0}
 .pan{width:min(820px,100%)}
 #explore{padding-top:72px}
 #explore h1{text-align:left;font-size:32px;margin:0 0 20px}
@@ -244,14 +261,15 @@ svg.av{border-radius:0}
 .spin{width:14px;height:14px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite}
 .sheet.sm .svmark{width:44px;height:44px;display:block;margin:0 0 14px}
 </style></head><body>
-<div class="topbar" data-tauri-drag-region><span class="back" id="pBack" role="button" tabindex="0" hidden><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 2l-3 3 3 3"/></svg>Back</span></div>
+<div class="topbar" data-tauri-drag-region><span class="back" id="pBack" role="button" tabindex="0" aria-label="Back" title="Back" hidden><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 1.75L3 5l3.25 3.25"/></svg></span></div>
 <main id="setup" hidden>
 <h1>Who builds your apps</h1>
 <div class="pick">
-  <div class="cards" id="cards"></div>
+  <div class="srcs" id="cards" role="radiogroup" aria-label="Who builds your apps"></div>
+  <span class="act addsrc" id="addSrc" role="button" tabindex="0">+ Add a key or a model on this computer</span>
   <div class="msg" id="cs"></div>
   <div class="rows">
-    <div class="line" id="acLine"><b>Account</b><span class="val" id="acNow"></span><span class="link" id="acIn" role="button" tabindex="0" hidden>Sign in</span><span class="link" id="acOut" role="button" tabindex="0" hidden>Sign out</span><span class="link" id="acRetry" role="button" tabindex="0" hidden>Try again</span></div>
+    <div class="acct" id="acLine"><span id="acNow"></span><span class="act" id="acIn" role="button" tabindex="0" hidden>Sign in</span><span class="act" id="acOut" role="button" tabindex="0" hidden>Sign out</span><span class="act" id="acRetry" role="button" tabindex="0" hidden>Try again</span></div>
     <div class="keyline" id="acBody"></div>
     <div class="hint" id="acHint"></div>
     <details class="adv" id="adv"><summary>Advanced</summary>
@@ -730,6 +748,8 @@ async function findLocal() {
     const models = ((r.ok && r.ok.models) || []).filter(m => !/[:-]cloud$/i.test(m));
     return { p, models, up: !!(r.ok && !r.ok.message) };
   }))).filter(f => f.up);
+  // The settings list shows what was found, even if the sheet closes without a choice.
+  if (!$("setup").hidden) drawCards();
   if ($("owLocal").hidden) return;
   const withModels = found.filter(f => f.models.length);
   if (!withModels.length) {
@@ -764,63 +784,121 @@ function showSetup() {
   say($("cs"), ""); $("acHint").textContent = ""; spClose();
   drawCards(); drawSpend();
   loadAccount();
-  findLocal().then(() => { if (!$("setup").hidden) drawCards(); });
+  findLocal();
 }
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const linkEl = (text, onclick) => { const l = el("span", "link", text); l.setAttribute("role", "button"); l.tabIndex = 0; l.onclick = onclick; return l; };
-const aEl = (text, href) => { const a = el("a", "link", text); a.href = href; a.target = "_blank"; return a; };
-function cardHead(title, inUse, use) {
-  const c = el("div", "card2" + (inUse ? " on" : "")), h = el("div", "head");
-  h.append(el("b", "", title));
-  if (inUse) h.append(el("span", "badge", "In use"));
-  else if (use) { const b = el("button", "go sm", "Use"); b.onclick = use; h.append(b); }
-  c.append(h); return c;
+// One row of the list: a round mark and two lines, then (when chosen) its
+// model, then its menu or action. Choosing a row switches only once the new
+// source answers; until then the mark stays where it was.
+function srcRow(key, name, detail, on, choose) {
+  const r = el("div", "src"), rad = el("div", "rad"), tx = el("div", "tx");
+  r.dataset.key = key;
+  rad.setAttribute("role", "radio"); rad.setAttribute("aria-checked", on); rad.tabIndex = -1;
+  rad.append(el("i", "ring"), tx);
+  tx.append(el("b", "", name));
+  // Separate text nodes, so a part can change without the rest.
+  const d = el("span"); [].concat(detail).forEach(t => d.append(t)); tx.append(d);
+  rad.onclick = () => { if (!on) choose(); };
+  rad.onkeydown = e => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!on) choose(); }
+    // Arrows move between the rows; choosing stays with Space, since a switch
+    // can ask to sign in or try a key.
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (step) {
+      e.preventDefault();
+      const all = [...$("cards").querySelectorAll(".rad")], i = all.indexOf(rad);
+      all[(i + step + all.length) % all.length].focus();
+    }
+  };
+  r.append(rad);
+  return r;
 }
+// The model, for the row in use: `models` are [id, name]; the one set is always there.
+function modelSel(models, now, change) {
+  const s = el("select", "field"); s.setAttribute("aria-label", "Model");
+  if (now && !models.some(m => m[0] === now)) models = [[now, nice(now)], ...models];
+  for (const [id, name] of models) { const o = el("option", "", name); o.value = id; o.selected = id === now; s.append(o); }
+  s.onchange = () => change(s.value);
+  return s;
+}
+// The ··· menu of a row: `items` are [text, onclick] or [text, href].
+function rowMenu(label, items) {
+  const m = el("div", "menu"), b = el("button", "more"), pop = el("div", "pop");
+  b.setAttribute("aria-label", label); b.setAttribute("aria-haspopup", "menu"); b.setAttribute("aria-expanded", "false");
+  b.innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><circle cx="2.5" cy="7" r="1.3"/><circle cx="7" cy="7" r="1.3"/><circle cx="11.5" cy="7" r="1.3"/></svg>';
+  pop.setAttribute("role", "menu"); pop.hidden = true;
+  for (const [text, act] of items) {
+    const i = typeof act === "string" ? el("a", "", text) : el("button", "", text);
+    i.setAttribute("role", "menuitem"); i.tabIndex = -1;
+    if (typeof act === "string") { i.href = act; i.target = "_blank"; i.onclick = () => rowMenuClose(); }
+    else i.onclick = () => { rowMenuClose(); act(); };
+    pop.append(i);
+  }
+  b.onclick = e => { e.stopPropagation(); const open = pop.hidden; rowMenuClose(); if (open) { pop.hidden = false; b.setAttribute("aria-expanded", "true"); pop.firstChild.focus(); } };
+  b.onkeydown = e => { if (e.key === "ArrowDown" && pop.hidden) { e.preventDefault(); b.click(); } };
+  pop.onkeydown = e => {
+    const all = [...pop.children], i = all.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); rowMenuClose(); b.focus(); }
+    else if (e.key === "Tab") rowMenuClose();
+    else if (e.key === " " && i >= 0) { e.preventDefault(); all[i].click(); }
+  };
+  m.append(b, pop);
+  return m;
+}
+// Closes an open row menu; a redraw held back while it was open happens now.
+let cardsStale = false;
+function rowMenuClose() {
+  const pop = $("cards").querySelector(".pop:not([hidden])");
+  if (pop) { pop.hidden = true; pop.previousSibling.setAttribute("aria-expanded", "false"); }
+  if (cardsStale) { cardsStale = false; setTimeout(drawCards); }
+}
+document.addEventListener("click", ev => { if (!ev.target.closest("#cards .menu")) rowMenuClose(); });
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && $("cards").querySelector(".pop:not([hidden])")) { rowMenuClose(); } });
 function drawCards() {
   if (!S) return;
-  const src = source(), cards = [];
+  // Not under an open menu: it's drawn again once the menu closes.
+  if ($("cards").querySelector(".pop:not([hidden])")) { cardsStale = true; return; }
+  const src = source(), rows = [];
   // OpenVaffel
-  const b = buildsLeft(), ov = cardHead("OpenVaffel", src === OV && (S.ready || S.first_run), () => { say($("cs"), ""); useOv(); });
-  const d = el("div", "det");
-  if (!S.signed_in || !b) d.append(el("span", "", FREE));
-  else if (b.pro) d.append(el("span", "", "Pro · " + proLeft(b)));
+  const b = buildsLeft(), ov = srcRow(OV, "OpenVaffel", [], src === OV && (S.ready || S.first_run), () => { say($("cs"), ""); useOv(); });
+  const d = ov.querySelector(".tx span");
+  if (!S.signed_in || !b) d.append(FREE);
+  else if (b.pro) d.append("Pro · " + proLeft(b));
   else {
     // When the next one comes only matters once none are left.
-    d.append(el("span", "", b.high ? builds(count(b)) + " left today" : "No free builds left today · next one at " + nextFree()));
-    d.append(linkEl("Get Pro", e => getPro(e.target, $("cs"))));
+    d.append(b.high ? builds(count(b)) + " left today" : "No free builds left today · next one at " + nextFree());
+    const g = el("span", "act", "Get Pro"); g.setAttribute("role", "button"); g.tabIndex = 0;
+    g.onclick = () => getPro(g, $("cs"));
+    ov.append(g);
   }
-  ov.append(d); cards.push(ov);
-  // Your own key: each one saved, with where to see what it spent.
-  const mine = keyed().filter(p => p.has_key), kc = cardHead("Your own key", src !== OV && kindOf(prov(src)) !== "local");
-  if (!mine.length) kc.append(el("div", "det", "Claude, OpenRouter and others. Billed by them."));
-  for (const p of mine) {
-    const s = el("div", "sub2"), on = src === p.id;
-    s.append(el("span", "name", p.name + " · billed by " + p.name));
-    if (USAGE[p.id]) s.append(aEl("See usage", USAGE[p.id]));
-    s.append(linkEl("Replace", () => openOwn("key", p.id)));
-    if (!on) s.append(linkEl("Use", () => useKey(p)));
-    kc.append(s);
-    // The model, for the key in use.
-    if (on && SUGGEST[p.id]) {
-      const ch = el("div", "chips");
-      for (const [id, name] of SUGGEST[p.id]) {
-        const c = el("button", "chip" + (id === S.build_model ? " on" : ""), name);
-        c.onclick = () => setModel(p, id);
-        ch.append(c);
-      }
-      kc.append(ch);
-    } else if (on) kc.append(el("div", "det", "Model: " + S.build_model));
+  rows.push(ov);
+  // Each saved key, with its model when it's the one in use.
+  for (const p of keyed().filter(p => p.has_key)) {
+    const on = src === p.id, r = srcRow(p.id, "Your " + p.name + " key", "Billed by " + p.name, on, () => useKey(p));
+    if (on && SUGGEST[p.id]) r.append(modelSel(SUGGEST[p.id].map(([id, name]) => [id, name]), S.build_model, id => setModel(p, id)));
+    else if (on) r.querySelector(".tx span").append(" · " + S.build_model);
+    const items = [];
+    if (USAGE[p.id]) items.push(["See usage", USAGE[p.id]]);
+    items.push(["Replace key", () => openOwn("key", p.id)]);
+    r.append(rowMenu("More for your " + p.name + " key", items));
+    rows.push(r);
   }
-  const add = el("div", "add"); add.append(linkEl(mine.length ? "Add another key" : "Add a key", () => openOwn("key"))); kc.append(add);
-  cards.push(kc);
-  // On this computer
-  const lp = kindOf(prov(src)) === "local", lc = cardHead("On this computer", lp, found.some(f => f.models.length) && !lp ? () => openOwn("local") : null);
-  const ld = el("div", "det"), withModels = found.filter(f => f.models.length);
-  if (lp) ld.append(el("span", "", prov(src).name + " · " + S.build_model), linkEl("Change", () => openOwn("local")));
-  else if (withModels.length) ld.append(el("span", "", withModels.map(f => f.p.name + " · " + f.models.length + (f.models.length === 1 ? " model" : " models")).join(", ")));
-  else { ld.append(el("span", "", "Not found")); ld.append(linkEl("Check again", () => findLocal().then(drawCards))); ld.append(aEl("Get Ollama", "https://ollama.com/download")); }
-  lc.append(ld); cards.push(lc);
-  $("cards").replaceChildren(...cards);
+  // A model on this computer: only one that's found (or the one in use).
+  const here = locals().filter(p => p.id === src || found.some(f => f.p.id === p.id && f.models.length));
+  for (const p of here) {
+    const on = src === p.id, models = ((found.find(f => f.p.id === p.id) || {}).models || []).map(m => [m, m]);
+    const r = srcRow(p.id, p.name + " on this computer", "Free and private" + (on || !models.length ? "" : " · " + models.length + (models.length === 1 ? " model" : " models")), on, () => useLocal(p));
+    if (on) r.append(modelSel(models, S.build_model, m => setLocal(p, m)));
+    rows.push(r);
+  }
+  // Focus stays where it was across a redraw: on the same row's same part.
+  const was = document.activeElement, wasRow = $("cards").contains(was) && was.closest(".src"), part = wasRow && [".rad", "select", ".more", ".act"].find(s => was.matches(s));
+  $("cards").replaceChildren(...rows);
+  // One stop for Tab: the row in use, else the first.
+  const rads = [...$("cards").querySelectorAll(".rad")];
+  (rads.find(x => x.getAttribute("aria-checked") === "true") || rads[0]).tabIndex = 0;
+  if (part) { const r = rows.find(x => x.dataset.key === wasRow.dataset.key), f = r && r.querySelector(part); if (f) f.focus(); }
 }
 // Another saved key: switched to once it answers.
 async function useKey(p) {
@@ -837,6 +915,24 @@ async function setModel(p, id) {
   await loadSettings();
   say($("cs"), r.error || "", !!r.error); drawCards();
 }
+// A model on this computer: the one used last, else a coding model, else the first; kept once it answers.
+async function useLocal(p) {
+  const ms = (found.find(f => f.p.id === p.id) || {}).models || [];
+  const m = p.id === S.provider ? S.build_model : ms.find(x => /coder|code/i.test(x)) || ms[0];
+  if (!m) return openOwn("local");
+  return setLocal(p, m);
+}
+async function setLocal(p, m) {
+  say($("cs"), "Trying " + m + "…");
+  const why = await connect(p.id, m);
+  say($("cs"), why || "", !!why); drawCards(); drawChip(); drawSpend();
+}
+$("addSrc").onclick = () => { say($("cs"), ""); openOwn("choose"); };
+// Text buttons on the settings page work from the keyboard too.
+$("setup").addEventListener("keydown", e => {
+  const t = e.target;
+  if ((e.key === "Enter" || e.key === " ") && t.matches("span[role=button]")) { e.preventDefault(); t.click(); }
+});
 // The spending limits: own keys only; the helper stops building at them.
 function drawSpend() {
   // Own keys only, and saving them ends the first run: not shown until one is set up.
@@ -1043,7 +1139,7 @@ const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.
 // One line: who's signed in, or not signed in. (The plan is on OpenVaffel's card.)
 function drawAccount() {
   const on = !!(A && A.signed_in), a = on ? A.account : null;
-  $("acNow").textContent = on ? "Signed in as " + who(a) : AErr ? "OpenVaffel can't be reached right now" : A ? "Not signed in. Needed only for OpenVaffel builds." : "";
+  $("acNow").textContent = on ? "Signed in as " + who(a) : AErr ? "OpenVaffel can't be reached right now" : A ? "Not signed in" : "";
   $("acOut").hidden = !on; $("acRetry").hidden = on || !AErr;
   // Sign in, or choose a handle later; hidden while the form is open anywhere.
   $("acIn").textContent = on ? "Choose a handle" : "Sign in";
