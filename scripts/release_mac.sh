@@ -12,6 +12,9 @@
 # Without SIGN_IDENTITY it signs ad hoc and skips notarization (for trying
 # the layout on this Mac). Always universal: Apple silicon and Intel
 # (rustup target add aarch64-apple-darwin x86_64-apple-darwin).
+#
+# Built from what is committed: the checkout must be clean. ALLOW_DIRTY=1
+# builds what is there now, for trying it out; never with SIGN_IDENTITY.
 set -euo pipefail
 # A test setup's settings must not reach the build or the programs it runs.
 for var in $(compgen -e | grep -E '^(OPENVAFFEL|OPENAS)_' || true); do unset "$var"; done
@@ -24,24 +27,43 @@ app="$stage/OpenVaffel.app"
 dmg="$dist/OpenVaffel-$version.dmg"
 triples=(aarch64-apple-darwin x86_64-apple-darwin)
 
+fail() { echo "$*" >&2; exit 1; }
+if [ -n "$(git -C "$root" status --porcelain)" ]; then
+  [ "${ALLOW_DIRTY:-}" = 1 ] || fail "The checkout has changes that aren't committed (ALLOW_DIRTY=1 builds them anyway, unsigned)."
+  [ "$identity" = - ] || fail "A signed release is built only from a clean checkout: ALLOW_DIRTY can't be used with SIGN_IDENTITY."
+  echo "Building with changes that aren't committed (ALLOW_DIRTY=1)." >&2
+fi
+
 installed="$(rustup target list --installed)"
 for t in "${triples[@]}"; do
   grep -qx "$t" <<<"$installed" || { echo "Missing Rust target $t: rustup target add $t" >&2; exit 1; }
 done
 
-# Built from a copy of the tree in a neutral place: some paths are written
-# into the programs as they are (Tauri's config folder), and the rest are
-# remapped, so nothing names the build machine, its user or the checkout.
-# Only what git would publish goes (no .env, nothing ignored).
-src=/private/tmp/openvaffel-release/src
-rm -rf "$src"
-mkdir -p "$src"
-git -C "$root" ls-files -z --cached --others --exclude-standard |
+# Built from a copy of the tree in a new folder of this user's own (Cargo
+# reads build settings from .cargo in every folder above where it builds,
+# so a shared place like /tmp could steer the build), with a fresh target
+# folder each time. Paths are remapped to neutral ones, so nothing names the
+# build machine, its user or the checkout. Only files git tracks go (no
+# .env, nothing ignored, nothing new).
+work="$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)openvaffel-release.XXXXXX")"
+work="$(cd -P "$work" && pwd)"
+trap 'rm -rf "$work"' EXIT
+[ "$(stat -f '%u %Lp' "$work")" = "$(id -u) 700" ] || fail "$work isn't this user's alone."
+dir="$work"
+while [ "$dir" != / ]; do
+  dir="$(dirname "$dir")"
+  [ ! -e "$dir/.cargo" ] || fail "There are Cargo settings in $dir/.cargo, above the build folder: remove them first."
+done
+src="$work/src"
+mkdir "$src"
+git -C "$root" ls-files -z --cached |
   rsync -a --from0 --files-from=- "$root/" "$src/"
-export CARGO_TARGET_DIR=/private/tmp/openvaffel-release/target
+export CARGO_TARGET_DIR="$work/target"
 export MACOSX_DEPLOYMENT_TARGET=11.0
-unset RUSTFLAGS
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=$src=openvaffel"
+unset RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+# The most specific last: the source is openvaffel, the rest of the build
+# folder (the target, with generated code) openvaffel-release.
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=$work=openvaffel-release"$'\x1f'"--remap-path-prefix=$src=openvaffel"
 for t in "${triples[@]}"; do
   (cd "$src" && cargo build --release --locked --target "$t" -p runner -p openvaffel)
 done
@@ -92,13 +114,14 @@ sign=(codesign --force --options runtime --sign "$identity")
 "${sign[@]}" --entitlements "$stage/app.entitlements" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
-# Every slice of every program, checked for the builder's home, name and checkout.
+# Every slice of every program, checked for the builder's home, name,
+# checkout and build folder.
 programs=("$app/Contents/MacOS/OpenVaffel" "$app/Contents/Helpers/openvaffel"
   "$app/Contents/Helpers/Runner.app/Contents/MacOS/Runner")
 for program in "${programs[@]}"; do
   for arch in $(lipo -archs "$program"); do
     lipo -thin "$arch" "$program" -output "$stage/slice"
-    found="$(LC_ALL=C grep -a -c -e "$HOME" -e "$(whoami)" -e open-apps "$stage/slice" || true)"
+    found="$(LC_ALL=C grep -a -c -e "$HOME" -e "$(whoami)" -e open-apps -e "$work" -e "${work#/private}" -e "$(basename "$work")" "$stage/slice" || true)"
     echo "${program#"$app/"} ($arch): $found build-machine strings"
     [ "$found" = 0 ] || { echo "The build machine's paths are in $program" >&2; exit 1; }
   done
