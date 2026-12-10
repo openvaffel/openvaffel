@@ -108,6 +108,26 @@ export async function checkout(env: Env, deps: Deps, a: Account) {
   return { url, price_id: env.PADDLE_PRO_PRICE_ID, custom_data };
 }
 
+/**
+ * Paddle's customer portal for the account: a link, good for a short while,
+ * where the person can cancel Pro, change the card or see invoices. Opened
+ * on the account's own subscription when one is known.
+ */
+export async function portal(env: Env, deps: Deps, a: Account): Promise<{ url: string }> {
+  if (!a.paddle_customer) throw new Error('paddle portal: no customer');
+  const body: Record<string, unknown> = {};
+  if (a.paddle_subscription) body.subscription_ids = [a.paddle_subscription];
+  const res = await deps.fetch(`${env.PADDLE_API_URL}/customers/${encodeURIComponent(a.paddle_customer)}/portal-sessions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.PADDLE_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const answer = (await res.json().catch(() => null)) as { data?: { urls?: { general?: { overview?: unknown } } } } | null;
+  const url = answer?.data?.urls?.general?.overview;
+  if (!res.ok || typeof url !== 'string' || !url.startsWith('https://')) throw new Error(`paddle portal ${res.status}`);
+  return { url };
+}
+
 interface Period {
   starts_at?: unknown;
   ends_at?: unknown;

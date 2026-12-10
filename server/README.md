@@ -60,6 +60,7 @@ Signed-in routes take `Authorization: Bearer <session>`. The app keeps the sessi
 | `POST /v1/chat/completions` | signed in | The model. OpenAI-compatible, streaming or not. |
 | `GET /v1/models` | signed in | The tiers this account may use. |
 | `POST /v1/checkout` | signed in | Returns `{url, price_id, custom_data}`: a Paddle checkout for Pro. |
+| `POST /v1/billing/portal` | signed in | Returns `{url}`: Paddle's customer portal, to cancel Pro, change the card or see invoices. Only for an account Paddle knows as a customer (404 `no_subscription` otherwise). |
 | `POST /v1/paddle/webhook` | Paddle | Signed events. |
 | `POST /v1/explore/get {id}` | signed in | Records the get and returns `{app, file_url, icon_url, screenshot_url}`. |
 | `GET /v1/explore/gets` | signed in | Apps this account got. |
@@ -165,6 +166,7 @@ Pro is $15 a month with 30 builds a month (`PRO_BUILDS`), the first 5 of them on
 How Paddle's events are handled:
 
 - **`POST /v1/checkout`** makes a Paddle transaction for `PADDLE_PRO_PRICE_ID` with `custom_data.account_id`. It returns its URL, plus `price_id` and `custom_data` for Paddle.js.
+- **`POST /v1/billing/portal`** asks Paddle for a customer portal session (`POST /customers/{paddle_customer}/portal-sessions`, with the account's subscription in `subscription_ids` when known) and returns its overview link. Cancelling there reaches the server as Paddle's `subscription.updated` (a scheduled cancellation), after which the account can be deleted.
 - **`subscription.created`, `activated` and `updated`** with status `active` or `trialing` keep the account Pro until the end of the newest period a completed payment paid for (never a period Paddle has only moved on to), recording a scheduled cancellation if there is one. Pro holds for 2 more days while a renewal comes in. A new subscriber is Pro once the first payment completes.
 - **`transaction.completed`** is the first payment or a renewal. It links the customer and subscription. Its period is its `billing_period`, or, if it has none, the subscription's current period; with neither, the server answers 404 so Paddle sends it again. Only a payment for a period starting at or after the end of the last one paid for counts: a mid-period charge or a second payment for the same period changes nothing. For a new period, it starts the period: its 30 builds (counted from its `period_start`), and the cost backstop: `monthly_micro` becomes $14, less whatever the last month overspent; whatever was left of it goes. Builds come with payments. A payment for a subscription already cancelled fills nothing.
 - **`past_due`** (a renewal failed and Paddle retries the card). Pro keeps what it has for 7 days past the paid period's end: the builds left, priority over the free cap, and any backstop left. It gets no new month until a payment completes, and a period that wasn't paid doesn't extend Pro.

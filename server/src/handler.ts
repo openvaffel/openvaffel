@@ -15,6 +15,7 @@
 //   POST   /v1/chat/completions                            the model (OpenAI-compatible)
 //   GET    /v1/models                                      tiers this account may use
 //   POST   /v1/checkout                                    a Paddle checkout for Pro
+//   POST   /v1/billing/portal                              Paddle's customer portal (cancel, card, invoices)
 //   POST   /v1/paddle/webhook                              Paddle's signed events
 //   POST   /v1/explore/get               {id}              record a get, the listing
 //   GET    /v1/explore/gets                                apps this account got
@@ -47,10 +48,12 @@ import { addressOf, allow } from './limits';
 
 /** Checkouts one account may open in an hour. */
 const CHECKOUTS_PER_HOUR = 20;
+/** Customer portal links one account may ask for in an hour. */
+const PORTALS_PER_HOUR = 20;
 const HOUR = 3_600_000;
 import { sendCode } from './mail';
 import { callback, configured, PROVIDERS, redeem, start as oauthStart, type Provider } from './oauth';
-import { applyEvent, checkout, isPro, verifySignature, type PaddleEvent } from './paddle';
+import { applyEvent, checkout, isPro, portal, verifySignature, type PaddleEvent } from './paddle';
 import { isAdmin, saveProfile } from './profile';
 import { chatCompletions, models } from './proxy';
 import { approve, mine, pending, pendingFile, reject, remove, submit } from './publish';
@@ -181,6 +184,17 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       } catch (e) {
         console.error(String(e));
         return fail(502, 'checkout_failed', "The checkout couldn't be opened. Try again in a moment.");
+      }
+    case 'POST /v1/billing/portal':
+      // Only an account Paddle knows as a customer (it paid at least once) has a portal.
+      if (!a.paddle_customer) return fail(404, 'no_subscription', 'This account has no Pro subscription to manage.');
+      // Each one asks Paddle for a portal session: enough for a few tries, not a flood.
+      if (!(await allow(env, `portal:${a.id}`, PORTALS_PER_HOUR, HOUR, now))) return fail(429, 'too_many', 'Too many tries. Wait a while and try again.');
+      try {
+        return json(await portal(env, deps, a));
+      } catch (e) {
+        console.error(String(e));
+        return fail(502, 'portal_failed', "Pro's billing page couldn't be opened. Try again in a moment.");
       }
     case 'POST /v1/explore/get':
       return getApp(env, a, await readJson(req), now);
