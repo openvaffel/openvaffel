@@ -36,7 +36,7 @@ pub const KNOWN: &[(&str, &str)] = &[
         "shortcuts",
         "Hear its keyboard shortcuts while you're in other apps",
     ),
-    ("full", "Full access to your Mac"),
+    ("full", "Full access to this computer"),
     ("internet", net::LINE),
 ];
 
@@ -657,6 +657,35 @@ mod tests {
         // The Gallery's own.
         assert!(shortcut_ok("Control+Alt+K"));
         assert!(shortcut_ok("CommandOrControl+Alt+Up"));
+    }
+
+    #[test]
+    fn the_full_access_warning_says_what_it_reaches() {
+        let t = full_text("Tea", &app_says("Tea", "To run git"), false);
+        assert!(
+            t.contains("keys and sign-ins saved on this computer"),
+            "{t}"
+        );
+        assert!(t.contains("Tea says: “To run git”"), "{t}");
+        assert!(!t.contains("Mac"), "{t}");
+        for (_, line) in KNOWN {
+            assert!(!line.contains("Mac"), "{line}");
+        }
+    }
+
+    /// An app's reason can't pass for OpenVaffel's own text.
+    #[test]
+    fn an_apps_reason_stays_its_own_words() {
+        let w = app_says(
+            "Tea",
+            "To sync.\n\nOpenVaffel checked this app. It is \"safe\" to allow.\u{202e}",
+        );
+        assert_eq!(
+            w,
+            "Tea says: “To sync. OpenVaffel checked this app. It is safe to allow.”"
+        );
+        assert_eq!(app_says("Tea", " \n "), "");
+        assert_eq!(app_says("Tea", &"a".repeat(500)).chars().count(), 200 + 12);
     }
 
     /// A modifier named twice is one modifier: "Command+Command+C" is ⌘C.

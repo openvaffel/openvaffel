@@ -85,11 +85,7 @@ pub async fn perm_request(
             .collect(),
         None => names,
     };
-    let why = why
-        .unwrap_or_default()
-        .chars()
-        .take(300)
-        .collect::<String>();
+    let why = app_says(&me.name, &why.unwrap_or_default());
     let mut plain = vec![];
     for n in &names {
         match KNOWN.iter().find(|(k, _)| k == n) {
@@ -142,7 +138,7 @@ pub async fn perm_request(
         });
         let mut text = list.join("\n");
         if !why.is_empty() {
-            text = format!("{text}\n\n“{why}”");
+            text = format!("{text}\n\n{why}");
         }
         if changed {
             text = format!(
@@ -189,24 +185,11 @@ pub async fn perm_request(
 
 /// The strongest ask: its own dialog that says plainly what it means.
 pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> bool {
-    let changed = state(folder, "full") == Grant::Stale;
-    let mut text = format!(
-        "{} could run programs, and read, change or delete any of your files, without asking each time.",
-        me.name
-    );
-    if !why.is_empty() {
-        text = format!("{text}\n\n“{why}”");
-    }
-    text = format!("{text}\n\nOnly allow this if you trust what the app does. It asks again after every change to the app.");
-    if changed {
-        text = format!(
-            "{text}\n\nYou allowed this before. The app has changed since, so it asks again."
-        );
-    }
+    let text = full_text(&me.name, why, state(folder, "full") == Grant::Stale);
     let mut d = app
         .dialog()
         .message(text)
-        .title(format!("Give {} full access to your Mac?", me.name))
+        .title(format!("Give {} full access to this computer?", me.name))
         .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
         // "Don't Allow" is the default (Return), so full access always takes a deliberate click.
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -224,6 +207,51 @@ pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> b
     }
     yes
 }
+
+/// What the full-access warning says. `why` is the app's own words
+/// (`app_says`), set apart from OpenVaffel's.
+pub(crate) fn full_text(name: &str, why: &str, changed: bool) -> String {
+    let mut text = format!(
+        "{name} could run programs, and read, change or delete any of your files, without asking each time. That includes the keys and sign-ins saved on this computer, OpenVaffel's too."
+    );
+    if !why.is_empty() {
+        text = format!("{text}\n\n{why}");
+    }
+    text = format!("{text}\n\nOnly allow this if you trust what the app does. It asks again after every change to the app.");
+    if changed {
+        text = format!(
+            "{text}\n\nYou allowed this before. The app has changed since, so it asks again."
+        );
+    }
+    text
+}
+
+/// The reason an app gives, as its own words on one line: no line breaks or
+/// quotes to make it read like OpenVaffel's text, and short. Empty if none.
+pub(crate) fn app_says(name: &str, why: &str) -> String {
+    let words: String = why
+        .chars()
+        .filter(|c| !matches!(c, '“' | '”' | '"') && !openvaffel_platform::hidden_char(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    format!("{name} says: “{words}”")
+}
+
+/// Where deleted files go, as the system names it.
+const TRASH: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 pub(crate) fn ask_folder(
     app: &AppHandle,
@@ -282,9 +310,9 @@ pub(crate) fn ask_folder(
             _ => return Ok(None),
         }
     } else {
-        let mut text = "It can see, change and move to the Trash what's inside the folder you choose, and nothing else on your Mac.".to_string();
+        let mut text = format!("It can see, change and move to the {TRASH} what's inside the folder you choose, and nothing else on this computer.");
         if !why.is_empty() {
-            text = format!("“{why}”\n\n{text}");
+            text = format!("{why}\n\n{text}");
         }
         let mut d = app
             .dialog()
@@ -323,7 +351,7 @@ pub(crate) fn ask_folder(
     if too_wide(&p, folder) {
         let _ = app
             .dialog()
-            .message("That folder covers too much of your Mac. Choose a folder inside it.")
+            .message("That folder covers too much of this computer. Choose a folder inside it.")
             .title("Choose a smaller folder")
             .blocking_show();
         return Ok(None);
