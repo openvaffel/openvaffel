@@ -584,9 +584,11 @@ function tileMenuOpen(a, d, at) {
   m.setAttribute("aria-label", a.name);
   tileFor = { a, d }; d.classList.add("open"); d.setAttribute("aria-expanded", "true");
   m.hidden = false;
-  const r = d.querySelector(".tmore").getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
-  let x = at ? at.x : r.right - w, y = at ? at.y : r.bottom + 6;
-  if (y + h > innerHeight - 8) y = Math.max(8, (at ? at.y : r.top - 6) - h);
+  // At the pointer for a right-click; otherwise under the whole tile, so the
+  // app it's about stays in view (above it when there's no room below).
+  const r = d.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  let x = at ? at.x : r.left + (r.width - w) / 2, y = at ? at.y : r.bottom + 4;
+  if (y + h > innerHeight - 8) y = Math.max(8, (at ? at.y : r.top - 4) - h);
   m.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px"; m.style.top = y + "px";
   m.firstChild.focus();
 }
