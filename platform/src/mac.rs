@@ -619,6 +619,18 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
     }
 }
 
+pub fn close_app(install: &Path, wait: std::time::Duration) -> bool {
+    match quit_app(install, wait) {
+        crate::Quit::NotRunning | crate::Quit::Quit => !app_running(install),
+        crate::Quit::Refused | crate::Quit::Unsupported => false,
+    }
+}
+
+/// A Mac copy is the .app alone.
+pub fn install_extras(_install: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
