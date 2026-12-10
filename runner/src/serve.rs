@@ -76,6 +76,9 @@ pub(crate) const CHECK: &str = r#"
 /// allowed it (`powers::net`), never because the model wrote so; OpenVaffel's own
 /// pages never do.
 /// `ipc:` and `ipc.localhost` are how the page talks to the Runner.
+/// Online, the policy can only say "any https address"; what the page asks
+/// for itself goes through the gate (`platform::gate`), which reaches public
+/// addresses only, as `app.fetch` does.
 pub(crate) fn policy(network: bool) -> String {
     let ipc = "ipc: http://ipc.localhost";
     if network {
@@ -164,11 +167,21 @@ pub(crate) fn respond(bytes: Vec<u8>, mime: &str, csp: &str) -> Reply {
         .unwrap()
 }
 
+/// Nothing here. With the strictest policy: an empty document a page frames
+/// is still under one (WebView2 would let a parent script it otherwise).
 pub(crate) fn not_found() -> Reply {
     http::Response::builder()
         .status(404)
+        .header("Content-Security-Policy", policy(false))
         .body(Cow::Borrowed(&b""[..]))
         .unwrap()
+}
+
+/// A service worker's script. No page here may have one: on Windows an
+/// app's page and its conversation column share an origin, and a worker
+/// registered by the app would answer for the column's page too.
+pub(crate) fn worker_script<B>(req: &http::Request<B>) -> bool {
+    req.headers().contains_key("service-worker")
 }
 
 /// A file from an app's folder: only files inside `dir`, no climbing out

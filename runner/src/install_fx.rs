@@ -592,7 +592,10 @@ fn stage(app: &AppHandle, scene: &Scene) -> Option<tauri::WebviewWindow> {
         None => {
             // A stage made again (the old one closed) loads again.
             STAGE_LOADED.store(false, Ordering::Release);
-            let w = WebviewWindowBuilder::new(app, STAGE, url("/__oa/stage.html"))
+            let w = WebviewWindowBuilder::new(app, STAGE, url("/__oa/stage.html"));
+            #[cfg(windows)]
+            let w = w.additional_browser_args(&crate::powers::browser_args());
+            let w = w
                 .title("")
                 .transparent(true)
                 .decorations(false)

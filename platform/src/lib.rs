@@ -26,6 +26,7 @@ use win as os;
 
 #[cfg(windows)]
 pub mod capture;
+pub mod gate;
 pub mod handover;
 pub mod ipc;
 pub mod names;

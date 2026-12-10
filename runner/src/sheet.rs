@@ -112,6 +112,8 @@ fn open_card(app: &AppHandle, name: &str, icon: Option<String>) -> bool {
         .initialization_script(format!("window.__card = {data};"))
         .on_navigation(|u| u.scheme() == "app" || u.host_str() == Some("app.localhost"))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    #[cfg(windows)]
+    let b = b.additional_browser_args(&crate::powers::browser_args());
     let Ok(card) = win.add_child(
         b,
         tauri::LogicalPosition::new(0.0, 0.0),

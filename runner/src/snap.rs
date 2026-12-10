@@ -172,7 +172,17 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let seen_l = seen.clone();
-    let win = tauri::WebviewWindowBuilder::new(&app, "main", url("/index.html"))
+    // The page's own requests: only to public addresses, as an app's.
+    crate::powers::start_gate(std::sync::Arc::new(move || network));
+    let b = tauri::WebviewWindowBuilder::new(&app, "main", url("/index.html"));
+    #[cfg(target_os = "macos")]
+    let b = match crate::powers::no_peers_config(true, network) {
+        Some(c) => b.with_webview_configuration(c),
+        None => b,
+    };
+    #[cfg(windows)]
+    let b = b.additional_browser_args(&crate::powers::browser_args());
+    let win = b
         .title("snap")
         .inner_size(w, h)
         .decorations(false)
