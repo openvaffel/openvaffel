@@ -99,6 +99,14 @@ final class Run: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func start() {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
+        // The window is off screen: without this, WebKit slows a hidden
+        // page's timers, and the page's own polling (every few hundred ms)
+        // runs late on a busy machine. Private switches, set only if there.
+        // (Key-value coding finds a `_set<Key>:` setter and passes a real false.)
+        for key in ["hiddenPageDOMTimerThrottlingEnabled", "pageVisibilityBasedProcessSuppressionEnabled"] {
+            let setter = "_set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
+            if cfg.preferences.responds(to: NSSelectorFromString(setter)) { cfg.preferences.setValue(false, forKey: key) }
+        }
         let pick = "window.PAGECHECK_PICK = \(String(reflecting: id));"
         cfg.userContentController.addUserScript(WKUserScript(source: pick, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cfg.userContentController.add(self, name: "pagecheck")
@@ -132,6 +140,8 @@ final class Run: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 }
 
 let app = NSApplication.shared
+// No App Nap while the checks run: a napping process's timers run late.
+let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "page checks")
 app.setActivationPolicy(.prohibited)
 var live: [String: Run] = [:]
 var queue: [(String, String)] = [], results: [(String, [String: Any]?)] = []

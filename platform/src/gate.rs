@@ -18,7 +18,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -190,24 +190,35 @@ fn connect_first(addrs: &[SocketAddr]) -> Option<TcpStream> {
 fn join(conn: TcpStream, up: TcpStream, idle: Duration) -> io::Result<()> {
     let start = Instant::now();
     let last = Arc::new(AtomicU64::new(0));
-    let tick = (idle / 4).min(Duration::from_secs(30));
+    // Ended, by either way. Closing a connection doesn't wake a read waiting
+    // on it everywhere (not on Windows), so each way also looks at this
+    // between reads, at least once a second.
+    let ended = Arc::new(AtomicBool::new(false));
+    let tick = (idle / 4).min(Duration::from_secs(1));
     for s in [&conn, &up] {
         s.set_read_timeout(Some(tick))?;
         s.set_write_timeout(Some(idle))?;
     }
     let (up_r, conn_w) = (up.try_clone()?, conn.try_clone()?);
     let back = {
-        let last = last.clone();
-        std::thread::spawn(move || pump(up_r, conn_w, &last, start, idle))
+        let (last, ended) = (last.clone(), ended.clone());
+        std::thread::spawn(move || pump(up_r, conn_w, &last, &ended, start, idle))
     };
-    pump(conn, up, &last, start, idle);
+    pump(conn, up, &last, &ended, start, idle);
     let _ = back.join();
     Ok(())
 }
 
 /// One way of a tunnel; when it ends, it closes both connections, which ends
 /// the other way too.
-fn pump(mut from: TcpStream, mut to: TcpStream, last: &AtomicU64, start: Instant, idle: Duration) {
+fn pump(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    last: &AtomicU64,
+    ended: &AtomicBool,
+    start: Instant,
+    idle: Duration,
+) {
     let now = || start.elapsed().as_millis() as u64;
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -224,11 +235,13 @@ fn pump(mut from: TcpStream, mut to: TcpStream, last: &AtomicU64, start: Instant
                 if matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) && now().saturating_sub(last.load(Ordering::Relaxed))
-                    < idle.as_millis() as u64 => {}
+                ) && !ended.load(Ordering::Acquire)
+                    && now().saturating_sub(last.load(Ordering::Relaxed))
+                        < idle.as_millis() as u64 => {}
             Err(_) => break,
         }
     }
+    ended.store(true, Ordering::Release);
     let _ = from.shutdown(Shutdown::Both);
     let _ = to.shutdown(Shutdown::Both);
 }
