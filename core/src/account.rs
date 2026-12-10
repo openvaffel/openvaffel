@@ -48,6 +48,8 @@ const OUT_FREE: &str = "You've used today's free builds. Get Pro, or use your ow
 const OUT_PRO: &str = "This month's Pro builds are used up. Use your own key until they renew.";
 const FREE_CAP: &str = "Free builds are taken for today. Get Pro, or use your own key.";
 pub const PRO_ONLY: &str = "The best model comes with Pro.";
+/// Pro's builds still going hold the month's room; one ends in minutes.
+const PRO_BUSY: &str = "Too many builds at once. Try again in a few minutes.";
 const UNAVAILABLE: &str =
     "OpenVaffel's model isn't answering right now. Try again in a moment, or use your own key.";
 const UNREACHABLE: &str = "Couldn't reach OpenVaffel. Check your connection and try again.";
@@ -578,6 +580,7 @@ pub fn model_refusal(status: u16, answer: &Value, pro: impl FnOnce() -> bool) ->
         ("out_of_credits", _) => if pro() { OUT_PRO } else { OUT_FREE }.into(),
         ("free_cap", _) => FREE_CAP.into(),
         ("pro_only", _) => PRO_ONLY.into(),
+        ("pro_busy", _) => PRO_BUSY.into(),
         ("model_unavailable", _) | (_, 500..=599) => UNAVAILABLE.into(),
         _ => said(answer).unwrap_or_else(|| format!("OpenVaffel's model answered {status}.")),
     }
@@ -1135,6 +1138,7 @@ mod tests {
         assert_eq!(model_refusal(402, &err("free_cap"), never), FREE_CAP);
         assert!(FREE_CAP.contains("today"));
         assert_eq!(model_refusal(403, &err("pro_only"), never), PRO_ONLY);
+        assert_eq!(model_refusal(429, &err("pro_busy"), never), PRO_BUSY);
         assert_eq!(
             model_refusal(502, &err("model_unavailable"), never),
             UNAVAILABLE
@@ -1151,6 +1155,7 @@ mod tests {
             OUT_PRO,
             FREE_CAP,
             PRO_ONLY,
+            PRO_BUSY,
             UNAVAILABLE,
             UNREACHABLE,
             UNREADABLE,

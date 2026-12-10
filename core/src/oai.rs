@@ -324,8 +324,19 @@ impl Oai {
                 }
                 let words =
                     crate::account::model_refusal(status, &v, || crate::account::is_pro(&self.key));
+                let code = v.pointer("/error/code").and_then(Value::as_str);
+                // Pro's other builds hold the month's room; the first to end
+                // gives it back, within minutes: waited out for five.
+                if code == Some("pro_busy") {
+                    return Err(crate::stream::Retry {
+                        after: Some(after.unwrap_or(Duration::from_secs(30))),
+                        tries: 10,
+                        ..crate::stream::Retry::soon(words, None)
+                    }
+                    .into());
+                }
                 // Its other calls (two at once per account) end in moments.
-                if v.pointer("/error/code").and_then(Value::as_str) == Some("busy") {
+                if code == Some("busy") {
                     return Err(crate::stream::Retry {
                         after: Some(after.unwrap_or(Duration::from_secs(10))),
                         tries: 18,
@@ -793,6 +804,23 @@ mod tests {
         assert!(r.tries >= 10 && r.after.is_some());
         let e = o.turn(body, &mut |_| Ok(())).err().unwrap();
         assert!(e.downcast_ref::<crate::stream::Retry>().is_none());
+    }
+
+    #[test]
+    fn too_many_pro_builds_at_once_is_said_plainly_and_waited_out() {
+        use crate::account::test_server::serve;
+        let busy = json!({ "error": { "code": "pro_busy", "message": "x\ny" } });
+        let (base, _seen) = serve(vec![(429, "application/json", busy.to_string())]);
+        let o = Oai::for_account(format!("{base}/v1"), "s".into(), "openvaffel", "b");
+        let body = json!({ "model": "openvaffel", "messages": [] });
+        let e = o.turn(body, &mut |_| Ok(())).err().unwrap();
+        let r = e.downcast_ref::<crate::stream::Retry>().unwrap();
+        assert_eq!(
+            r.words,
+            "Too many builds at once. Try again in a few minutes."
+        );
+        assert!(r.tries >= 10 && r.after >= Some(Duration::from_secs(30)));
+        assert!(r.usage.is_null());
     }
 
     #[test]
