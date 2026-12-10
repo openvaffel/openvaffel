@@ -476,20 +476,33 @@ mod cost_tests {
 mod keep_tests {
     use super::keep_what_was_made;
 
-    fn draft(page: Option<&str>) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "oa-keep-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    /// A folder of its own for each test (the clock alone can repeat when
+    /// tests start together), removed when the test is done with it.
+    struct Draft(std::path::PathBuf);
+
+    impl Drop for Draft {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Draft {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    fn draft(page: Option<&str>) -> Draft {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("oa-keep-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("app")).unwrap();
         if let Some(p) = page {
             std::fs::write(d.join("app/index.html"), p).unwrap();
         }
-        d
+        Draft(d)
     }
 
     #[test]
