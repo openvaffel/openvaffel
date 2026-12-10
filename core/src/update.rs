@@ -870,6 +870,28 @@ mod tests {
         assert!(e.to_string().contains("signature can't be read"), "{e}");
     }
 
+    /// Made once by the minisign 2.0.1 command line with throwaway keys (the
+    /// secret keys were thrown away), so the crate and the tool releases are
+    /// signed with can't drift apart unnoticed.
+    #[test]
+    fn a_signature_from_the_minisign_command_line_verifies() {
+        const PQ: &str = include_str!("../testdata/minisign-2.0.1/pq.pub");
+        const ED: &str = include_str!("../testdata/minisign-2.0.1/ed.pub");
+        let bytes = include_bytes!("../testdata/minisign-2.0.1/m.json");
+        let sig = include_bytes!("../testdata/minisign-2.0.1/m.json.minisig2");
+        let ed_sig = include_bytes!("../testdata/minisign-2.0.1/m.json.minisig");
+        let pq = key_in(PQ).unwrap();
+        let m = verify_manifest(pq, bytes, sig, Platform::Mac, &v("0.1.0")).unwrap();
+        assert_eq!(m.version, "0.2.0");
+        let mut changed = bytes.to_vec();
+        let last = changed.len() - 3;
+        changed[last] ^= 1;
+        assert!(verify_manifest(pq, &changed, sig, Platform::Mac, &v("0.1.0")).is_err());
+        assert!(verify_manifest(pq, bytes, ed_sig, Platform::Mac, &v("0.1.0")).is_err());
+        let ed = key_in(ED).unwrap();
+        assert!(verify_manifest(ed, bytes, ed_sig, Platform::Mac, &v("0.1.0")).is_err());
+    }
+
     #[test]
     fn a_changed_manifest_or_a_broken_signature_is_refused() {
         let key = TestKey::new();

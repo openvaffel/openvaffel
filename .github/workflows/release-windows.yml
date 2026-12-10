@@ -151,7 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           public=""
-          if grep -q '^U0' source/core/update-key.pub; then public=source/core/update-key.pub; fi
+          if grep -Eq '^[[:space:]]*U0' source/core/update-key.pub; then public=source/core/update-key.pub; fi
           if [ -z "$OPENVAFFEL_UPDATE_KEY" ]; then
             if [ -n "$public" ]; then
               echo "::error::The app has an update key, but the secret OPENVAFFEL_UPDATE_KEY isn't set."
@@ -169,6 +169,7 @@ jobs:
             "$version" "$(stat -c %s OpenVaffel-Setup.exe)" "$(sha256sum OpenVaffel-Setup.exe | cut -d' ' -f1)" \
             >OpenVaffel-windows.json
           key="$RUNNER_TEMP/update.key"
+          trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$OPENVAFFEL_UPDATE_KEY" >"$key")
           minisign -S -s "$key" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig2 \
             -t "OpenVaffel $version windows" </dev/null

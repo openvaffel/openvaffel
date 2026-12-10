@@ -41,6 +41,12 @@ Nothing of it is in the Runner, so no made app carries update code.
    Only SLH-DSA is accepted: an Ed25519 key or signature, or minisign's
    legacy format, is refused. A signature is about 10.5 KB; checking one
    takes well under a millisecond.
+   The crate is pinned to an exact version (`=0.11.0`, new in December
+   2026) and updated only by hand. It brings its signing and key code
+   (scrypt and friends) along, which OpenVaffel never calls; no verify-only
+   crate does SLH-DSA yet. A test checks a signature made by the minisign
+   2.0.1 command line (`core/testdata/minisign-2.0.1`), so the crate and
+   the tool releases are signed with can't drift apart unnoticed.
    While that file holds no key, updates are off.
 4. The manifest, once trusted:
 

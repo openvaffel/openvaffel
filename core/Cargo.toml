@@ -25,7 +25,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 openvaffel-platform = { path = "../platform" }
 # Updates: the post-quantum (SLH-DSA) signature on a release's manifest
 # (docs/updates.md), and versions. By minisign's author; tests sign with it too.
-minisign = "0.11"
+minisign = "=0.11.0"
 semver = "1"
 sha2 = "0.10"
 

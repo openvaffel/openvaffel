@@ -48,7 +48,7 @@ fi
 # a signed release without update files would leave everyone behind.
 key_in_app=0
 # SLH-DSA (post-quantum) keys only: minisign 2's base64 starts "U0".
-grep -q '^U0' "$root/core/update-key.pub" && key_in_app=1
+grep -Eq '^[[:space:]]*U0' "$root/core/update-key.pub" && key_in_app=1
 if [ -n "$update_key" ]; then
   # Signed update files for an app only this Mac signed would be offered to
   # everyone, and refused by every Mac.
