@@ -75,7 +75,18 @@ pub(super) fn app_files(app: &Path) -> Vec<(String, PathBuf)> {
 
 pub(super) fn resolve(ws: &Path, p: &str) -> Result<PathBuf> {
     let p = p.trim().trim_start_matches("./").trim_start_matches("app/");
-    if p.is_empty() || p.contains("..") || p.starts_with('/') || p.contains('\\') {
+    // Only plain names, folder by folder: on Windows a drive ("C:/…") would
+    // make `join` start over at that drive, outside the app.
+    let plain = std::path::Path::new(p)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if p.is_empty()
+        || p.contains("..")
+        || p.starts_with('/')
+        || p.contains('\\')
+        || p.contains(':')
+        || !plain
+    {
         bail!("use a plain file name inside the app folder");
     }
     Ok(if p == "icon.svg" {
@@ -664,6 +675,32 @@ mod write_tests {
 
 #[cfg(test)]
 mod loose_tests {
+    /// The model names files inside the app only: never a drive, a root, a
+    /// way up, or Windows' own path forms (which `join` would start over at).
+    #[test]
+    fn paths_stay_inside_the_app() {
+        let ws = std::path::Path::new("/w");
+        for bad in [
+            "C:/Users/me/grants.json",
+            "C:grants.json",
+            "c:\\x",
+            "/etc/x",
+            "../x",
+            "a/../../x",
+            "\\\\server\\s\\x",
+            "//server/s/x",
+            "",
+            "a/:b",
+        ] {
+            assert!(super::resolve(ws, bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            super::resolve(ws, "./app/js/main.js").unwrap(),
+            ws.join("app").join("js/main.js")
+        );
+        assert_eq!(super::resolve(ws, "icon.svg").unwrap(), ws.join("icon.svg"));
+    }
+
     use super::{loose_replace, Loose};
 
     #[test]

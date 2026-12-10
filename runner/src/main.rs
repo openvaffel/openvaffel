@@ -119,7 +119,9 @@ fn shared_files(args: &[String]) -> Vec<String> {
 fn remote_path(a: &str) -> bool {
     let n = a.replace('\\', "/").to_ascii_lowercase();
     match n.strip_prefix("//?/") {
-        Some(rest) => rest.starts_with("unc/"),
+        // Only a drive ("\\?\C:\…") is this computer's own; UNC,
+        // GLOBALROOT and the rest can reach another one.
+        Some(rest) => !matches!(rest.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic()),
         None => n.starts_with("//"),
     }
 }
@@ -746,13 +748,22 @@ mod tests {
         assert!(!serve::worker_script(&req(None)));
         let r = not_found();
         assert_eq!(r.status(), 404);
-        assert_eq!(r.headers()["Content-Security-Policy"], policy(false).as_str());
+        assert_eq!(
+            r.headers()["Content-Security-Policy"],
+            policy(false).as_str()
+        );
     }
 
     #[test]
     fn served_paths_are_read_as_file_names() {
-        assert_eq!(serve::file_path("my%20file.js").as_deref(), Some("my file.js"));
-        assert_eq!(serve::file_path("b%C3%B8lge.js").as_deref(), Some("bølge.js"));
+        assert_eq!(
+            serve::file_path("my%20file.js").as_deref(),
+            Some("my file.js")
+        );
+        assert_eq!(
+            serve::file_path("b%C3%B8lge.js").as_deref(),
+            Some("bølge.js")
+        );
         assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
         assert_eq!(serve::file_path("").as_deref(), Some(""));
         assert_eq!(serve::file_path("100%.png").as_deref(), Some("100%.png"));
@@ -806,6 +817,11 @@ mod tests {
             [file]
         );
         assert!(remote_path("\\\\server\\share\\Tea.vaffel"));
+        assert!(remote_path(
+            "\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\Tea.vaffel"
+        ));
+        assert!(!remote_path("\\\\?\\C:\\Users\\me\\Tea.vaffel"));
+        assert!(!remote_path("C:\\Users\\me\\Tea.vaffel"));
         assert!(remote_path("//server/share/Tea.vaffel"));
         assert!(remote_path("\\/server/share/Tea.vaffel"));
         assert!(remote_path("\\\\?\\UNC\\server\\share\\Tea.vaffel"));
@@ -826,10 +842,19 @@ mod tests {
     #[test]
     fn the_manager_page_keeps_its_hooks_and_plain_dashes() {
         // The window calls these by name; and UI copy uses "-" or "·", never an em dash.
-        for hook in ["window.__home", "window.__shared", "id=\"pdGet\"", "id=\"exploreVeil\"", "id=\"pill\""] {
+        for hook in [
+            "window.__home",
+            "window.__shared",
+            "id=\"pdGet\"",
+            "id=\"exploreVeil\"",
+            "id=\"pill\"",
+        ] {
             assert!(MANAGER_PAGE.contains(hook), "manager.html lost {hook}");
         }
-        assert!(!MANAGER_PAGE.contains('\u{2014}'), "manager.html has an em dash");
+        assert!(
+            !MANAGER_PAGE.contains('\u{2014}'),
+            "manager.html has an em dash"
+        );
         // Choices use the page's own menus: a native pop-up looks out of place in the window.
         assert!(
             !MANAGER_PAGE.contains("<select") && !MANAGER_PAGE.contains("el(\"select\""),

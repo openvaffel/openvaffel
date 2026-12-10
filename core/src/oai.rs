@@ -120,9 +120,18 @@ pub fn known_price(base: &str, model: &str) -> Option<(f64, f64)> {
     None
 }
 
+/// The most tool calls one answer may hold (more is a broken server).
+const MAX_TOOL_CALLS: usize = 64;
+
 /// The model ids a provider offers (its `/models` list), for the picker.
 pub fn list_models(base: &str, key: Option<&str>) -> Result<Vec<String>> {
-    let mut req = ureq::get(&format!("{}/models", base.trim_end_matches('/')));
+    // A provider that takes the call and never answers can't hold the picker up.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .into();
+    let mut req = agent.get(&format!("{}/models", base.trim_end_matches('/')));
     if let Some(k) = key {
         req = req.header("Authorization", &format!("Bearer {k}"));
     }
@@ -443,7 +452,12 @@ impl Oai {
                 let i = tc
                     .get("index")
                     .and_then(Value::as_u64)
-                    .unwrap_or(calls.len() as u64) as usize;
+                    .unwrap_or(calls.len() as u64);
+                // From the server: a huge index must not grow the list without end.
+                let Ok(i) = usize::try_from(i) else { continue };
+                if i >= MAX_TOOL_CALLS {
+                    continue;
+                }
                 while calls.len() <= i {
                     calls.push(Default::default());
                 }

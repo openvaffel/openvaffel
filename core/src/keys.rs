@@ -4,8 +4,9 @@
 //! They are written and read through Apple's `security` tool, so rebuilding
 //! OpenVaffel never brings up a Keychain prompt. That keeps keys out of files
 //! and backups. It does not hide them from other programs running as you:
-//! any of them can ask `security` for the item, and while a key is being
-//! saved it is briefly visible in that child process's arguments.
+//! any of them can ask `security` for the item. A key being saved goes to
+//! `security` on its input, never in its arguments, which `ps` shows to
+//! every account on the Mac.
 //!
 //! A key never appears in progress lines, logs or the usage file; the
 //! settings only say whether one is set.
@@ -148,30 +149,44 @@ pub fn set(provider: &str, key: &str) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn write(service: &str, provider: &str, key: &str) -> Result<()> {
-    // -U updates an existing item. The key is passed as an argument to a
-    // short-lived child, so for that moment `ps` can show it to this user's
-    // processes (see the note at the top).
-    let ok = Command::new("/usr/bin/security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            service,
-            "-a",
-            provider,
-            "-l",
-            &format!("{SERVICE}: {provider}"),
-            "-w",
-            key,
-        ])
+    use std::io::Write;
+    // On `security`'s input (its interactive mode), never in its arguments.
+    let line = add_command(service, provider, key)?;
+    let mut child = Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?
-        .success();
-    if !ok {
+        .spawn()?;
+    let sent = child.stdin.take().map(|mut i| i.write_all(line.as_bytes()));
+    child.wait()?;
+    // The interactive mode always ends well: what's saved is the answer.
+    if !matches!(sent, Some(Ok(()))) || read(service, provider).as_deref() != Some(key) {
         bail!("couldn't save the key in the Keychain");
     }
     Ok(())
+}
+
+/// The line that saves `key` (-U updates an existing item), quoted the way
+/// `security -i` reads it. A line break would end the command: refused.
+#[cfg(target_os = "macos")]
+fn add_command(service: &str, provider: &str, key: &str) -> Result<String> {
+    let quote = |v: &str| -> Result<String> {
+        if v.chars().any(char::is_control) {
+            bail!("a key can't have line breaks or other control characters in it");
+        }
+        Ok(format!(
+            "\"{}\"",
+            v.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    };
+    Ok(format!(
+        "add-generic-password -U -s {} -a {} -l {} -w {}\n",
+        quote(service)?,
+        quote(provider)?,
+        quote(&format!("{SERVICE}: {provider}"))?,
+        quote(key)?
+    ))
 }
 
 /// An item of this setup's own (the account's session), with none of
@@ -306,6 +321,50 @@ fn clear(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// What `security -i` stores is the key exactly, odd characters and
+    /// all (in a keychain of the test's own, never the login one).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_go_to_security_on_its_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = dir.path().join("t.keychain-db");
+        let kc = kc.to_str().unwrap();
+        let sec = |args: &[&str]| {
+            Command::new("/usr/bin/security")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(sec(&["create-keychain", "-p", "t", kc]).status.success());
+        for key in ["sk-ant-api03_AbC-123", r#"a"b c\d'e$f"#] {
+            let line = add_command("svc test", "anthropic", key).unwrap();
+            let line = format!("{} \"{kc}\"\n", line.trim_end());
+            let mut c = Command::new("/usr/bin/security")
+                .arg("-i")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut c.stdin.take().unwrap(), line.as_bytes()).unwrap();
+            c.wait().unwrap();
+            let got = sec(&[
+                "find-generic-password",
+                "-s",
+                "svc test",
+                "-a",
+                "anthropic",
+                "-w",
+                kc,
+            ]);
+            assert_eq!(
+                String::from_utf8_lossy(&got.stdout).trim_end_matches('\n'),
+                key
+            );
+        }
+        let _ = sec(&["delete-keychain", kc]);
+        assert!(add_command("s", "p", "a\nb").is_err());
+    }
     use std::collections::HashMap;
 
     /// An in-memory stand-in for the Keychain: (service, provider) -> key.

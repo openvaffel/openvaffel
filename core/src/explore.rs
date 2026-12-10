@@ -185,7 +185,11 @@ impl Source {
         match self {
             Source::Web(_) => {
                 let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(std::time::Duration::from_secs(60)))
+                    // A listed file may be 25 MiB: a slow connection gets time
+                    // for it, and one that stops sending ends sooner.
+                    .timeout_connect(Some(std::time::Duration::from_secs(20)))
+                    .timeout_per_read(Some(std::time::Duration::from_secs(60)))
+                    .timeout_global(Some(std::time::Duration::from_secs(900)))
                     // Redirects too: never on to a plain http:// address.
                     .https_only(true)
                     .build()
@@ -321,7 +325,15 @@ pub fn install_verified(entry: &Entry, bytes: &[u8], name: &str) -> Result<make:
         powers: entry.powers.clone(),
         code: openvaffel_platform::code_fingerprint(&folder),
     });
-    make::write_info(&folder, &info)?;
+    // Without its Origin the app would run without the listing's limits on
+    // what it may do: if that can't be written, the app goes again.
+    if let Err(e) = make::write_info(&folder, &info) {
+        if let Some(app) = &info.installed {
+            openvaffel_platform::remove_install(app);
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(e.context("couldn't finish adding the app"));
+    }
     Ok(info)
 }
 

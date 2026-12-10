@@ -6,7 +6,7 @@
 //! that may pass (busy, rate-limited, a problem on the server's side, no
 //! connection) comes back as `Retry`, for the builder to try again.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -34,6 +34,41 @@ fn idle_from(set: Option<String>, local: bool) -> Duration {
 }
 /// How often a waiting call looks at Stop.
 const TICK: Duration = Duration::from_millis(250);
+
+/// The longest line a model server may send (an answer's event is far smaller).
+const MAX_LINE: usize = 4 << 20;
+
+/// Like `lines()`, but a line longer than `max` bytes is an error (and the
+/// last item), so a server that never ends one can't grow it without end.
+fn capped_lines<R: BufRead>(mut r: R, max: usize) -> impl Iterator<Item = std::io::Result<String>> {
+    use std::io::{Error, ErrorKind};
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let mut buf = Vec::new();
+        let line = match (&mut r).take(max as u64 + 1).read_until(b'\n', &mut buf) {
+            Ok(0) => None,
+            Err(e) => Some(Err(e)),
+            Ok(_) if buf.len() > max && !buf.ends_with(b"\n") => Some(Err(Error::new(
+                ErrorKind::InvalidData,
+                "the model server sent a line that was too long",
+            ))),
+            Ok(_) => {
+                if buf.ends_with(b"\n") {
+                    buf.pop();
+                    if buf.ends_with(b"\r") {
+                        buf.pop();
+                    }
+                }
+                Some(String::from_utf8(buf).map_err(|e| Error::new(ErrorKind::InvalidData, e)))
+            }
+        };
+        done = !matches!(line, Some(Ok(_)));
+        line
+    })
+}
 
 /// An agent for streamed model calls: no read may wait longer than `idle`.
 pub(crate) fn agent(idle: Duration, https_only: bool, redirects: u32) -> ureq::Agent {
@@ -278,7 +313,7 @@ pub(crate) fn send(
         if tx.send(open).is_err() {
             return;
         }
-        for line in BufReader::new(resp.body_mut().as_reader()).lines() {
+        for line in capped_lines(BufReader::new(resp.body_mut().as_reader()), MAX_LINE) {
             let m = match line {
                 Ok(l) => Msg::Line(l),
                 Err(e) => Msg::Failed {
@@ -349,6 +384,30 @@ pub(crate) fn cut_words(silent: bool, idle: Duration) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn lines_are_capped() {
+        let read = |data: &[u8], max| {
+            super::capped_lines(std::io::Cursor::new(data.to_vec()), max)
+                .map(|l| l.map_err(|e| e.kind()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(b"a\r\nbb\nccc", 3),
+            vec![Ok("a".into()), Ok("bb".into()), Ok("ccc".into())]
+        );
+        // Exactly `max` is fine, with or without its newline.
+        assert_eq!(
+            read(b"abc\nabc", 3),
+            vec![Ok("abc".into()), Ok("abc".into())]
+        );
+        // One more is an error, and the end.
+        assert_eq!(
+            read(b"ok\nabcd\nnever", 3),
+            vec![Ok("ok".into()), Err(std::io::ErrorKind::InvalidData)]
+        );
+        assert_eq!(read(b"", 3), vec![]);
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;

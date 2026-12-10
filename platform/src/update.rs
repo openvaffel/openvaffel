@@ -494,8 +494,11 @@ mod win {
         // FILE_SHARE_READ only: no one can change or replace Setup between
         // the check and its start (the handle is held until then).
         const FILE_SHARE_READ: u32 = 1;
+        // Like the Mac: Setup never starts while the window is still open.
         if let Some(pid) = window {
-            wait_for_exit(pid, WINDOW_WAIT);
+            if !wait_for_exit(pid, WINDOW_WAIT) {
+                anyhow::bail!(STILL_OPEN);
+            }
         }
         let mut held = std::fs::OpenOptions::new()
             .read(true)

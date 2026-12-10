@@ -960,6 +960,9 @@ fn is_installed_helper(exe: &Path) -> bool {
 /// The request line, read with a cap (a caller can't make the Helper hold
 /// an endless line); None if the caller hung up before sending one, as
 /// `Listener::bind` does when it checks whether a Helper runs.
+/// How long a caller has to send its request once connected.
+const REQUEST_WAIT: Duration = Duration::from_secs(10);
+
 fn read_request(conn: &Conn) -> Result<Option<String>> {
     let mut line = String::new();
     BufReader::new(conn)
@@ -1039,7 +1042,7 @@ pub fn serve() -> Result<()> {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(15));
             if helper.busy.load(Ordering::SeqCst) == 0
-                && now() - helper.last.load(Ordering::SeqCst) > IDLE_EXIT.as_secs()
+                && now().saturating_sub(helper.last.load(Ordering::SeqCst)) > IDLE_EXIT.as_secs()
             {
                 helper.step_aside();
                 return;
@@ -1061,7 +1064,21 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
     let Ok(mut out) = stream.try_clone() else {
         return;
     };
-    let req = match read_request(&stream) {
+    // A caller that connects and never asks would hold the Helper busy
+    // (no idle exit, no update): its request has REQUEST_WAIT to arrive.
+    let read = Arc::new(AtomicBool::new(false));
+    if let Some(stop) = stream.stopper() {
+        let read = read.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(REQUEST_WAIT);
+            if !read.load(Ordering::SeqCst) {
+                stop.stop();
+            }
+        });
+    }
+    let asked = read_request(&stream);
+    read.store(true, Ordering::SeqCst);
+    let req = match asked {
         Ok(None) => return,
         Ok(Some(line)) => serde_json::from_str::<Value>(&line).context("bad request"),
         Err(e) => Err(e),
@@ -1123,11 +1140,24 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
         if writes && !locks().insert(key.clone()) {
             bail!("this app is already being changed");
         }
+        // Taken back however `handle` ends, a panic included.
+        struct Held<'a>(&'a Mutex<HashSet<String>>, Option<String>);
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                if let Some(k) = self.1.take() {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&k);
+                }
+            }
+        }
+        let _held = Held(&helper.locks, writes.then(|| key.clone()));
         let say = |p: &str| send(json!({ "progress": p }));
         let preview = |h: &str| send(json!({ "preview": h }));
         let stopped = || gone.load(Ordering::SeqCst);
         let thought = |t: &str| send(json!({ "thought": t }));
-        let r = handle(
+        handle(
             &caller,
             &req,
             &make::Events {
@@ -1136,11 +1166,7 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
                 stopped: &stopped,
                 thought: &thought,
             },
-        );
-        if writes {
-            locks().remove(&key);
-        }
-        r
+        )
     })();
     let final_line = match result {
         Ok(v) => json!({ "ok": v }),

@@ -127,7 +127,7 @@ fn build_copy(
     std::fs::rename(macos.join("Runner"), macos.join(name))?;
     make_icns(icon, &app.join("Contents/Resources/AppIcon.icns"))?;
     unquarantine(app)?;
-    run(Command::new("codesign")
+    run(Command::new("/usr/bin/codesign")
         .arg("--force")
         .arg("--sign")
         .arg("-")
@@ -412,7 +412,7 @@ pub fn signing_team(path: &Path) -> Option<String> {
 
 /// The code-directory hash of an installed bundle.
 pub fn seal(app: &Path) -> Option<String> {
-    let out = Command::new("codesign")
+    let out = Command::new("/usr/bin/codesign")
         .arg("-dvvv")
         .arg(app)
         .output()
@@ -423,7 +423,7 @@ pub fn seal(app: &Path) -> Option<String> {
 }
 
 pub fn sealed(app: &Path, recorded: &str) -> bool {
-    let verified = Command::new("codesign")
+    let verified = Command::new("/usr/bin/codesign")
         .arg("--verify")
         .arg(app)
         .output()

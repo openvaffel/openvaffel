@@ -46,7 +46,9 @@ pub fn run_shown(
             live.set("name", json!(f.name));
             live.set(
                 "minutes",
-                json!(((now() - started) as f64 / 60.0).round().max(1.0)),
+                json!((now().saturating_sub(started) as f64 / 60.0)
+                    .round()
+                    .max(1.0)),
             );
             let parts = st["plan"]["parts"].as_array().map(|a| a.len()).unwrap_or(0);
             live.set_now("part", json!(parts + 1));
