@@ -381,7 +381,7 @@ svg.av{border-radius:0}
 </div></div>
 <main id="home" hidden>
 <div class="hero">
-<svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>
+<svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><g id="eyes"><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></g></svg>
 <h1>What should we build?</h1>
 <div class="composer">
   <textarea id="t" autofocus placeholder="Describe your app. For example: a packing list that remembers my last trip."></textarea>
@@ -1552,4 +1552,30 @@ function start() {
 start().then(window.__shared).then(loadUpdate); setInterval(load, 5000);
 // A download started when the Helper did shows up within minutes.
 setInterval(() => { if (!updBusy && !updChecking) loadUpdate(); }, 120000);
+// The icon on the home page looks toward the pointer: its eyes move toward
+// it, easing there, and back to the middle when it leaves the window.
+(() => {
+  const mark = document.querySelector(".mark"), eyes = $("eyes");
+  if (!mark || !eyes || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  let at = null, x = 0, y = 0, moving = false;
+  const step = () => {
+    let tx = 0, ty = 0;
+    const r = mark.getBoundingClientRect();
+    if (at && r.width) {
+      const dx = at.x - (r.left + r.width / 2), dy = at.y - (r.top + r.height / 2), d = Math.hypot(dx, dy) || 1;
+      // Full turn from about four icons away; in the icon's own units (1024 wide).
+      const k = Math.min(d / (r.width * 4), 1);
+      tx = dx / d * k * 150; ty = dy / d * k * 120;
+    }
+    x += (tx - x) * 0.25; y += (ty - y) * 0.25;
+    const done = Math.abs(tx - x) < 0.5 && Math.abs(ty - y) < 0.5;
+    if (done) { x = tx; y = ty; }
+    eyes.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+    moving = !done;
+    if (moving) requestAnimationFrame(step);
+  };
+  const ask = () => { if (!moving) { moving = true; requestAnimationFrame(step); } };
+  addEventListener("pointermove", e => { at = { x: e.clientX, y: e.clientY }; ask(); }, { passive: true });
+  document.documentElement.addEventListener("pointerleave", () => { at = null; ask(); });
+})();
 </script></body></html>
