@@ -570,6 +570,25 @@ impl Updater {
         Ok(Some(version))
     }
 
+    /// `check`, noting when it was tried (`at`) and, if GitHub answered,
+    /// when and what it found. The caller holds `lock`.
+    pub fn check_and_note(
+        &self,
+        http: &dyn Http,
+        download: bool,
+        at: u64,
+    ) -> Result<Option<Version>> {
+        let mut state = self.state();
+        state.tried = at;
+        let _ = self.save_state(&state);
+        let newest = self.check(http, download)?;
+        let mut state = self.state();
+        state.checked = at;
+        state.newest = newest.as_ref().map(|v| v.to_string());
+        let _ = self.save_state(&state);
+        Ok(newest)
+    }
+
     /// Downloads the update `m` describes into its version's folder, where
     /// it's kept only once its size and hash are right.
     fn stage(
@@ -1394,6 +1413,25 @@ mod tests {
         u.record_installing("0.2.0").unwrap();
         u.clear_installing();
         assert_eq!(u.state().installing, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_notes_when_it_was_tried_and_what_it_found() {
+        let key = TestKey::new();
+        let dir = temp("note");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+        let mut gh = github(&key, "0.2.0", b"new app", b"new app");
+        gh.files.remove(LATEST);
+        assert!(u.check_and_note(&gh, true, 100).is_err());
+        let s = u.state();
+        assert_eq!((s.tried, s.checked, s.newest), (100, 0, None));
+        let gh = github(&key, "0.2.0", b"new app", b"new app");
+        assert_eq!(u.check_and_note(&gh, true, 200).unwrap(), Some(v("0.2.0")));
+        let s = u.state();
+        assert_eq!((s.tried, s.checked), (200, 200));
+        assert_eq!(s.newest.as_deref(), Some("0.2.0"));
+        assert!(u.staged().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

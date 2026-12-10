@@ -59,17 +59,9 @@ pub fn tick() {
 /// Asks GitHub now, with the lock held, and notes when and what it found;
 /// downloads the update when it can be installed here.
 fn check_locked(u: &Updater) -> Result<()> {
-    let at = update::now();
-    let mut state = u.state();
-    state.tried = at;
-    let _ = u.save_state(&state);
     let download = matches!(place(), Place::Here(_));
-    let newest = u.check(&update::Web::default(), download)?;
-    let mut state = u.state();
-    state.checked = at;
-    state.newest = newest.map(|v| v.to_string());
-    let _ = u.save_state(&state);
-    Ok(())
+    u.check_and_note(&update::Web::default(), download, update::now())
+        .map(drop)
 }
 
 /// "Check now", from OpenVaffel's window: asks GitHub at once, whether or
