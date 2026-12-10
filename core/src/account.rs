@@ -279,6 +279,32 @@ pub struct Summary {
     #[serde(default)]
     pub past_due: bool,
     pub left: Left,
+    /// Pro's builds this period; None on Free, or from a server from
+    /// before Pro counted builds.
+    #[serde(default)]
+    pub pro_builds: Option<ProBuilds>,
+}
+
+/// Pro's builds as the server counts them. Each part may be missing (null,
+/// or an older server), so none of it is required.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProBuilds {
+    /// Builds left this period, of `of`.
+    #[serde(default)]
+    pub left: Option<u64>,
+    #[serde(default)]
+    pub of: Option<u64>,
+    /// Of those, how many may still use the best model, of `best_of`.
+    #[serde(default)]
+    pub best_left: Option<u64>,
+    #[serde(default)]
+    pub best_of: Option<u64>,
+    /// The model the next build gets (None once none are left).
+    #[serde(default)]
+    pub next_model: Option<String>,
+    /// When the period ends and its builds come back (Unix milliseconds).
+    #[serde(default)]
+    pub period_end: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1268,6 +1294,32 @@ mod tests {
         a.plan = "pro".into();
         a.left.builds = Builds { low: 40, high: 50 };
         assert_eq!(a.left_words(), "About 40-50 builds left this month");
+    }
+
+    #[test]
+    fn pro_builds_are_read_whole_partly_or_not_at_all() {
+        // Free, and a server from before Pro counted builds: none.
+        let mut v = account(Some("ada"));
+        let a: Summary = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(a.pro_builds, None);
+        v["pro_builds"] = Value::Null;
+        assert_eq!(summary_in(v.clone()).unwrap().pro_builds, None);
+        // Pro, all of it: passed on to the window as it came.
+        v["plan"] = json!("pro");
+        v["pro_builds"] = json!({ "left": 12, "of": 30, "best_left": 3, "best_of": 5,
+            "next_model": "openvaffel-best", "period_end": 1_767_225_600_000u64 });
+        let a = summary_in(v.clone()).unwrap();
+        let p = a.pro_builds.clone().unwrap();
+        assert_eq!(
+            (p.left, p.of, p.best_left, p.best_of),
+            (Some(12), Some(30), Some(3), Some(5))
+        );
+        assert_eq!(p.period_end, Some(1_767_225_600_000));
+        assert_eq!(a.view()["account"]["pro_builds"]["best_of"], json!(5));
+        // Nulls and gaps don't make the account unreadable.
+        v["pro_builds"] = json!({ "left": 0, "of": 30, "next_model": null, "period_end": null });
+        let p = summary_in(v).unwrap().pro_builds.unwrap();
+        assert_eq!((p.left, p.best_left, p.next_model), (Some(0), None, None));
     }
 
     #[test]
