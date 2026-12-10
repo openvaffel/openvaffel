@@ -95,6 +95,24 @@ pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
     os::spawn_detached(cmd)
 }
 
+/// Starts the program that installs the update (`exe` with `args`, its
+/// output to `log`) on its own, as `spawn_detached` does. On a Mac it is
+/// also responsible for itself: macOS asks the responsible process whether
+/// it may change apps in Applications (App Management), and the Helper's is
+/// whatever app started it, which may be a made app, signed only on this
+/// Mac. Started this way the installer answers for itself, with
+/// OpenVaffel's own signature.
+pub fn spawn_installer(exe: &Path, args: &[String], log: File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return mac::spawn_disclaimed(exe, args, log).map(drop);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cmd = Command::new(exe);
+        cmd.args(args).stdout(log.try_clone()?).stderr(log);
+        spawn_detached(&mut cmd)
+    }
+}
+
 /// Waits up to `wait` for process `pid` to end; whether it has.
 fn wait_for_exit(pid: u32, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
@@ -333,6 +351,104 @@ mod mac {
         Ok(())
     }
 
+    /// `spawn_installer` on a Mac: posix_spawn in a process group of its
+    /// own, stdin from /dev/null, stdout and stderr to `log`, and, where
+    /// macOS has it (10.14 and later), the attribute that makes the new
+    /// process responsible for itself. Without it, it starts as before.
+    pub(super) fn spawn_disclaimed(exe: &Path, args: &[String], log: File) -> std::io::Result<u32> {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let cstr = |b: &[u8]| {
+            CString::new(b).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        };
+        let path = cstr(exe.as_os_str().as_bytes())?;
+        let mut argv_owned = vec![path.clone()];
+        for a in args {
+            argv_owned.push(cstr(a.as_bytes())?);
+        }
+        let mut argv: Vec<*mut libc::c_char> =
+            argv_owned.iter().map(|a| a.as_ptr() as *mut _).collect();
+        argv.push(std::ptr::null_mut());
+        let null = cstr(b"/dev/null")?;
+        let check = |r: libc::c_int| {
+            if r == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(r))
+            }
+        };
+        extern "C" {
+            fn _NSGetEnviron() -> *mut *const *mut libc::c_char;
+        }
+        // SAFETY: the attribute and file-action objects are initialised
+        // before use and destroyed after; every pointer handed over (path,
+        // argv, the environment) lives across posix_spawn.
+        unsafe {
+            let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+            check(libc::posix_spawnattr_init(&mut attr))?;
+            let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+            if let Err(e) = check(libc::posix_spawn_file_actions_init(&mut actions)) {
+                libc::posix_spawnattr_destroy(&mut attr);
+                return Err(e);
+            }
+            let result = (|| {
+                check(libc::posix_spawnattr_setflags(
+                    &mut attr,
+                    libc::POSIX_SPAWN_SETPGROUP as libc::c_short,
+                ))?;
+                check(libc::posix_spawnattr_setpgroup(&mut attr, 0))?;
+                if let Some(disclaim) = disclaim_fn() {
+                    check(disclaim(&mut attr, 1))?;
+                }
+                check(libc::posix_spawn_file_actions_addopen(
+                    &mut actions,
+                    0,
+                    null.as_ptr(),
+                    libc::O_RDONLY,
+                    0,
+                ))?;
+                for fd in [1, 2] {
+                    check(libc::posix_spawn_file_actions_adddup2(
+                        &mut actions,
+                        log.as_raw_fd(),
+                        fd,
+                    ))?;
+                }
+                let mut pid: libc::pid_t = 0;
+                check(libc::posix_spawn(
+                    &mut pid,
+                    path.as_ptr(),
+                    &actions,
+                    &attr,
+                    argv.as_ptr(),
+                    *_NSGetEnviron(),
+                ))?;
+                Ok(pid as u32)
+            })();
+            libc::posix_spawn_file_actions_destroy(&mut actions);
+            libc::posix_spawnattr_destroy(&mut attr);
+            result
+        }
+    }
+
+    type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+
+    /// `responsibility_spawnattrs_setdisclaim` (private, in libSystem since
+    /// 10.14), looked up when it runs, so a Mac without it starts the
+    /// installer as before.
+    fn disclaim_fn() -> Option<Disclaim> {
+        // SAFETY: a NUL-terminated name; RTLD_DEFAULT searches what's loaded.
+        let f = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"responsibility_spawnattrs_setdisclaim".as_ptr(),
+            )
+        };
+        // SAFETY: the symbol has this signature where it exists.
+        (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, Disclaim>(f) })
+    }
+
     pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0)
@@ -498,6 +614,41 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n != "OpenVaffel.app")
             .collect()
+    }
+
+    #[test]
+    fn the_installer_is_responsible_for_itself() {
+        use super::mac::spawn_disclaimed;
+        type Responsible = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+        // SAFETY: a NUL-terminated name; RTLD_DEFAULT searches what's loaded.
+        let f = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+            )
+        };
+        assert!(!f.is_null(), "this macOS can't say who is responsible");
+        // SAFETY: the symbol has this signature where it exists.
+        let responsible = unsafe { std::mem::transmute::<*mut libc::c_void, Responsible>(f) };
+        let dir = temp("disclaim");
+        let log = File::create(dir.join("log")).unwrap();
+        let args = [
+            "-c".to_string(),
+            "echo out; echo err >&2; sleep 5".to_string(),
+        ];
+        let pid = spawn_disclaimed(Path::new("/bin/sh"), &args, log).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: plain calls on a pid this test started.
+        let (who, group) = unsafe { (responsible(pid as _), libc::getpgid(pid as _)) };
+        unsafe {
+            libc::kill(pid as _, libc::SIGKILL);
+            libc::waitpid(pid as _, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(who, pid as libc::pid_t, "responsible for itself");
+        assert_eq!(group, pid as libc::pid_t, "a process group of its own");
+        let out = std::fs::read_to_string(dir.join("log")).unwrap();
+        assert!(out.contains("out") && out.contains("err"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -138,10 +138,9 @@ pub fn restart(window: Option<u32>) -> Result<Value> {
     {
         bail!("The update didn't install. Get the new version from openvaffel.com.");
     }
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
-    cmd.arg("update-apply");
+    let mut args = vec!["update-apply".to_string()];
     if let Some(pid) = window {
-        cmd.arg(pid.to_string());
+        args.push(pid.to_string());
     }
     // Its own log, beside the update (the Helper's is nowhere), kept short.
     let log_path = u.dir.join("apply.log");
@@ -153,8 +152,8 @@ pub fn restart(window: Option<u32>) -> Result<Value> {
         .truncate(long)
         .open(&log_path)
         .map_err(|_| anyhow!("OpenVaffel couldn't start the update."))?;
-    cmd.stdout(log.try_clone()?).stderr(log);
-    install::spawn_detached(&mut cmd)
+    // Responsible for itself on a Mac, not the app that started the Helper.
+    install::spawn_installer(&std::env::current_exe()?, &args, log)
         .map_err(|_| anyhow!("OpenVaffel couldn't start the update."))?;
     Ok(json!({ "restarting": true, "version": version, "app": here }))
 }
