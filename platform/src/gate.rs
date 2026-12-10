@@ -12,28 +12,41 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 /// Tunnels open at once; more are refused, so a loop can't use up threads.
 const MAX_OPEN: usize = 128;
 /// The longest a request line and its headers may be.
 const MAX_HEAD: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long after one address is tried the next starts, without waiting
+/// for the first to fail (IPv6 and IPv4 taking turns, RFC 8305).
+const STAGGER: Duration = Duration::from_millis(250);
+/// The most addresses of one host that are tried.
+const MAX_TRIES: usize = 8;
+/// A tunnel with nothing going either way for this long is closed, so one
+/// left open by a page that is gone frees its place.
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Whether a page here may use the internet now (asked for every tunnel).
 pub type Open = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Starts the proxy; its address, for the webviews.
 pub fn start(open: Open) -> io::Result<SocketAddr> {
-    start_with(open, crate::web::blocked)
+    start_with(open, crate::web::blocked).map(|(addr, _)| addr)
 }
 
-fn start_with(open: Open, blocked: fn(IpAddr) -> bool) -> io::Result<SocketAddr> {
+/// The proxy's address, and how many tunnels it has open.
+fn start_with(
+    open: Open,
+    blocked: fn(IpAddr) -> bool,
+) -> io::Result<(SocketAddr, Arc<AtomicUsize>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let addr = listener.local_addr()?;
     let going = Arc::new(AtomicUsize::new(0));
+    let count = going.clone();
     std::thread::Builder::new()
         .name("gate".into())
         .spawn(move || {
@@ -56,7 +69,7 @@ fn start_with(open: Open, blocked: fn(IpAddr) -> bool) -> io::Result<SocketAddr>
                 }
             }
         })?;
-    Ok(addr)
+    Ok((addr, count))
 }
 
 fn answer(mut conn: &TcpStream, status: u16) -> io::Result<()> {
@@ -118,24 +131,100 @@ fn tunnel(mut conn: TcpStream, open: &Open, blocked: fn(IpAddr) -> bool) -> io::
     if addrs.is_empty() {
         return answer(&conn, 403);
     }
-    let Some(up) = addrs
-        .iter()
-        .find_map(|a| TcpStream::connect_timeout(a, CONNECT_TIMEOUT).ok())
-    else {
+    let Some(up) = connect_first(&addrs) else {
         return answer(&conn, 502);
     };
     answer(&conn, 200)?;
-    conn.set_read_timeout(None)?;
-    let (mut up_r, mut conn_w) = (up.try_clone()?, conn.try_clone()?);
-    let back = std::thread::spawn(move || {
-        let _ = io::copy(&mut up_r, &mut conn_w);
-        let _ = conn_w.shutdown(Shutdown::Write);
-    });
-    let (mut conn_r, mut up_w) = (conn, up);
-    let _ = io::copy(&mut conn_r, &mut up_w);
-    let _ = up_w.shutdown(Shutdown::Write);
+    join(conn, up, IDLE)
+}
+
+/// The first of the addresses to answer: IPv6 and IPv4 take turns, each
+/// started `STAGGER` after the one before (or at once when it fails), so an
+/// address that never answers doesn't hold up the others.
+fn connect_first(addrs: &[SocketAddr]) -> Option<TcpStream> {
+    let (v6, v4): (Vec<&SocketAddr>, Vec<&SocketAddr>) = addrs.iter().partition(|a| a.is_ipv6());
+    let mut order = vec![];
+    for i in 0..v6.len().max(v4.len()) {
+        order.extend(v6.get(i).map(|a| **a));
+        order.extend(v4.get(i).map(|a| **a));
+    }
+    order.truncate(MAX_TRIES);
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let (tx, rx) = mpsc::channel();
+    let mut next = order.into_iter().peekable();
+    let mut trying = 0;
+    loop {
+        if let Some(a) = next.next() {
+            let tx = tx.clone();
+            let left = deadline.saturating_duration_since(Instant::now());
+            // A late answer finds nobody waiting and is closed.
+            std::thread::spawn(move || {
+                let _ = tx.send(TcpStream::connect_timeout(&a, left).ok());
+            });
+            trying += 1;
+        } else if trying == 0 {
+            return None;
+        }
+        let wait = if next.peek().is_some() {
+            STAGGER
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match rx.recv_timeout(wait) {
+            Ok(Some(s)) => return Some(s),
+            Ok(None) => trying -= 1,
+            Err(_) if next.peek().is_some() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Carries bytes both ways until either side ends, or nothing goes either
+/// way for `idle`; then both connections close.
+fn join(conn: TcpStream, up: TcpStream, idle: Duration) -> io::Result<()> {
+    let start = Instant::now();
+    let last = Arc::new(AtomicU64::new(0));
+    let tick = (idle / 4).min(Duration::from_secs(30));
+    for s in [&conn, &up] {
+        s.set_read_timeout(Some(tick))?;
+        s.set_write_timeout(Some(idle))?;
+    }
+    let (up_r, conn_w) = (up.try_clone()?, conn.try_clone()?);
+    let back = {
+        let last = last.clone();
+        std::thread::spawn(move || pump(up_r, conn_w, &last, start, idle))
+    };
+    pump(conn, up, &last, start, idle);
     let _ = back.join();
     Ok(())
+}
+
+/// One way of a tunnel; when it ends, it closes both connections, which ends
+/// the other way too.
+fn pump(mut from: TcpStream, mut to: TcpStream, last: &AtomicU64, start: Instant, idle: Duration) {
+    let now = || start.elapsed().as_millis() as u64;
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                last.store(now(), Ordering::Relaxed);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && now().saturating_sub(last.load(Ordering::Relaxed))
+                    < idle.as_millis() as u64 => {}
+            Err(_) => break,
+        }
+    }
+    let _ = from.shutdown(Shutdown::Both);
+    let _ = to.shutdown(Shutdown::Both);
 }
 
 #[cfg(test)]
@@ -194,12 +283,12 @@ mod tests {
     #[test]
     fn only_connect_and_only_while_open() {
         let open: Open = Arc::new(|| false);
-        let p = start_with(open, |_| false).unwrap();
+        let (p, _) = start_with(open, |_| false).unwrap();
         let local = echo();
         let (head, _) = ask(p, &format!("CONNECT 127.0.0.1:{} HTTP/1.1", local.port()));
         assert!(head.starts_with("HTTP/1.1 403"), "{head}");
         let open: Open = Arc::new(|| true);
-        let p = start_with(open, |_| false).unwrap();
+        let (p, _) = start_with(open, |_| false).unwrap();
         let (head, _) = ask(p, "GET http://example.com/ HTTP/1.1");
         assert!(head.starts_with("HTTP/1.1 405"), "{head}");
         let (head, _) = ask(p, "CONNECT nonsense HTTP/1.1");
@@ -210,7 +299,7 @@ mod tests {
     #[test]
     fn a_tunnel_carries_bytes_both_ways() {
         let open: Open = Arc::new(|| true);
-        let p = start_with(open, |_| false).unwrap();
+        let (p, _) = start_with(open, |_| false).unwrap();
         let local = echo();
         let (head, mut s) = ask(p, &format!("CONNECT 127.0.0.1:{} HTTP/1.1", local.port()));
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -218,6 +307,53 @@ mod tests {
         let mut got = [0u8; 5];
         s.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"hello");
+    }
+
+    /// When the far end closes, the tunnel closes, even if the page keeps
+    /// its side open, and frees its place.
+    #[test]
+    fn a_tunnel_ends_when_either_side_does() {
+        let open: Open = Arc::new(|| true);
+        let (p, going) = start_with(open, |_| false).unwrap();
+        let local = echo();
+        let (_, mut s) = ask(p, &format!("CONNECT 127.0.0.1:{} HTTP/1.1", local.port()));
+        s.write_all(b"hello").unwrap();
+        let mut got = [0u8; 5];
+        s.read_exact(&mut got).unwrap();
+        let t = Instant::now();
+        while going.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(going.load(Ordering::SeqCst), 0);
+        drop(s);
+    }
+
+    /// A tunnel nobody uses closes after the idle time.
+    #[test]
+    fn an_idle_tunnel_closes() {
+        let pair = || {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            (a, l.accept().unwrap().0)
+        };
+        let ((page, conn), (up, far)) = (pair(), pair());
+        let t = Instant::now();
+        join(conn, up, Duration::from_millis(400)).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        drop((page, far));
+    }
+
+    /// An address that never answers doesn't hold up the next one.
+    #[test]
+    fn a_silent_address_doesnt_hold_up_the_next() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        // TEST-NET-1: nothing answers there.
+        let silent: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let t = Instant::now();
+        let s = connect_first(&[silent, l.local_addr().unwrap()]).unwrap();
+        assert_eq!(s.peer_addr().unwrap(), l.local_addr().unwrap());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(connect_first(&[]).is_none());
     }
 
     #[test]
