@@ -143,7 +143,24 @@ button,input,textarea{-webkit-appearance:none;appearance:none}
 .opt span{color:var(--mute);font-size:13px;line-height:19px}
 .det{margin-top:22px;font-size:13.5px;line-height:20px;min-height:44px}
 .det .dl{color:var(--fg)}.det .dm{color:var(--mute);margin-top:2px}
-.dacts{display:flex;gap:16px;margin-top:8px}.dacts:empty{display:none}
+.opt.open{border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:0;padding-bottom:17px}
+.ovdrop{margin-top:-10px;padding:4px 20px 18px 56px;border:1.5px solid var(--fg);border-top:0;border-radius:0 0 16px 16px;background:var(--card);display:grid;gap:10px}
+.acrow{display:flex;align-items:center;gap:12px;padding:12px 0 4px;border-top:1px solid var(--line)}
+.acav{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:#F6B93B;color:#2A1D0A;font-weight:600;font-size:14px}
+.actx{flex:1;min-width:0;font-size:13.5px;line-height:20px}.actx .dl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.actx .dm{color:var(--mute)}
+.acbtns{display:flex;gap:8px;flex:none}
+.plans{display:grid;gap:8px}
+.plan{display:flex;align-items:center;gap:14px;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--bg);outline:none;cursor:default}
+.plan:hover{border-color:var(--faint)}
+.plan[aria-checked="true"]{border:1.5px solid var(--fg);padding:11.5px 15.5px}
+.plan.pro[aria-checked="true"]{border-color:#F6B93B}
+.plan[aria-disabled="true"]{opacity:.45}
+.plan:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.plan .tx{min-width:0;display:flex;flex-direction:column}
+.plan b{font-weight:600;font-size:14px;line-height:20px}
+.plan span{color:var(--mute);font-size:13px;line-height:18px}
+.go.gold{background:#F6B93B;color:#2A1D0A}
+.go.gold:hover{background:#FFC857}
 .cap{font-size:11px;line-height:16px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);margin:0 0 6px}
 .cap~.cap{margin-top:18px}
 .klist{display:grid}
@@ -303,13 +320,17 @@ svg.av{border-radius:0}
   <p class="lead2" id="setLead">Which AI should build your apps?</p>
   <div class="opts" id="opts" role="radiogroup" aria-labelledby="setLead">
     <div class="opt" data-v="ov" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Our AI</b><span>Free to start. Sign in with Google, Apple or email.</span></div></div>
+    <div class="ovdrop" id="detOv" hidden>
+      <div class="acrow" id="acRow"><div class="acav" id="acAv" aria-hidden="true" hidden></div>
+        <div class="actx"><div class="dl" id="acNow"></div><div class="dm" id="ovLeft" hidden></div></div>
+        <div class="acbtns"><button class="btn2" id="acName" hidden>Choose a name</button><button class="btn2" id="acOut" hidden>Sign out</button><button class="btn2" id="acRetry" hidden>Try again</button></div></div>
+      <div class="plans" id="plans" role="radiogroup" aria-label="Plan">
+        <div class="plan" data-plan="free" role="radio" aria-checked="true" tabindex="0"><i class="ring"></i><div class="tx"><b>Free</b><span id="planFree">3 builds to start, then 1 a day</span></div></div>
+        <div class="plan pro" data-plan="pro" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Pro · $15 a month</b><span id="planPro">30 builds a month</span></div></div>
+      </div>
+    </div>
     <div class="opt" data-v="key" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Your own AI key</b><span>Claude, OpenRouter and others. You pay them.</span></div></div>
     <div class="opt" data-v="local" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>AI on this computer</b><span>Free and private. Needs Ollama.</span></div></div>
-  </div>
-  <div class="det" id="detOv" hidden>
-    <div class="dl" id="acNow"></div>
-    <div class="dm" id="ovLeft" hidden></div>
-    <div class="dacts"><span class="act" id="acPro" role="button" tabindex="0" hidden>Get Pro</span><span class="act" id="acName" role="button" tabindex="0" hidden>Choose a name</span><span class="act" id="acOut" role="button" tabindex="0" hidden>Sign out</span><span class="act" id="acRetry" role="button" tabindex="0" hidden>Try again</span></div>
   </div>
   <div class="det" id="detKey" hidden>
     <div class="cap" id="kCap">Your keys</div>
@@ -368,7 +389,7 @@ svg.av{border-radius:0}
   <p class="sub" id="ouWhen"></p>
   <div class="stack">
     <button class="go wide" id="ouPro">Get Pro · $15 a month</button>
-    <div class="hint" style="text-align:center">30 builds a month, 5 with our best model.</div>
+    <div class="hint" style="text-align:center">30 builds a month.</div>
     <div class="hint" id="ouMsg"></div>
     <div class="buttons"><button class="btn2" id="ouKey">Use your own AI key</button><button class="btn2" id="ouLocal">Use AI on this computer</button></div>
   </div>
@@ -543,16 +564,16 @@ function buildsLeft() {
   if (n(p.left) !== null) b.low = b.high = left(p.left);
   return b;
 }
-// Pro: "12 of 30 builds left this month · 3 with the best model".
+// Pro: "12 of 30 builds left this month".
 function proLeft(b) {
   let t = (b.of !== null ? b.high + " of " + b.of + " builds" : builds(count(b))) + " left this month";
-  if (b.high && b.bestOf) t += " · " + (b.bestLeft ? b.bestLeft + " with the best model" : "none left with the best model");
   return t;
 }
 // The day a Pro period's builds come back, if known.
 const proBack = b => b.ends && b.ends > Date.now() ? new Date(b.ends).toLocaleDateString([], { month: "long", day: "numeric" }) : "";
 // "2", or "2-3" when it's give or take; never 0 while one more still fits.
-const count = b => b.low === b.high || !b.low ? String(b.high) : b.low + "-" + b.high;
+// One number, never a range: the builds sure to be left (the server may allow one more).
+const count = b => String(b.low > 0 ? b.low : b.high);
 const builds = n => n + (n === "1" ? " build" : " builds");
 // Free builds come back each UTC day: the local time that happens.
 function nextFree() {
@@ -566,9 +587,9 @@ function chipText() {
   if (src === OV) {
     const b = buildsLeft();
     if (!S || !S.signed_in) return FREE;
-    if (!b) return "OpenVaffel";
-    if (b.pro) return "OpenVaffel Pro · " + builds(count(b)) + " left this month";
-    return b.high ? "OpenVaffel · Free · " + builds(count(b)) + " left today" : "OpenVaffel · No free builds left today";
+    if (!b) return "Our AI";
+    if (b.pro) return "Our AI · Pro · " + builds(count(b)) + " left this month";
+    return b.high ? "Our AI · Free · " + builds(count(b)) + " left today" : "Our AI · No free builds left today";
   }
   if (!p) return "Choose who builds";
   if (kindOf(p) === "local") return "On this computer · " + (S.build_model || p.name);
@@ -788,13 +809,15 @@ async function useLocal() {
 // ---- Settings: which AI builds your apps -------------------------------------------
 // `setCard`: the card chosen on the page. It is only in use once the button at the
 // bottom has made it work. `kSel`: the saved key chosen; `kModel`: a model picked per key.
-let setCard = "ov", kSel = null, kModel = {}, goBusy = false;
+let plan = null, setCard = "ov", kSel = null, kModel = {}, goBusy = false;
 const viewOf = () => source() === OV ? "ov" : kindOf(prov(source())) === "local" ? "local" : "key";
 const myKeys = () => keyed().filter(p => p.has_key);
 function showSetup(want, provider) {
   if (!S) return;
   $("home").hidden = true; $("explore").hidden = true; $("setup").hidden = false; $("pBack").hidden = false; scrollTo(0, 0);
   say($("cs"), ""); $("acHint").textContent = ""; spClose();
+  // The plan shown starts as the one you're on; a Pro pick from before is gone.
+  plan = null;
   setCard = want || viewOf(); kModel = {};
   kSel = !S.first_run && myKeys().some(p => p.id === S.provider) ? S.provider : null;
   // A key to paste again only on the key card; a local id would read as a key.
@@ -856,12 +879,12 @@ document.addEventListener("click", ev => { if (!ev.target.closest(".pmw")) rowMe
 document.addEventListener("keydown", ev => { if (ev.key === "Escape" && openPop()) rowMenuClose(); });
 // Arrows move between radios (and choose: choosing here only shows, nothing switches).
 const arrow = k => ({ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 })[k];
-for (const o of $("opts").children) {
+for (const o of $("opts").querySelectorAll(".opt")) {
   o.onclick = () => pickView(o.dataset.v);
   o.onkeydown = e => {
     if (e.key === " " || e.key === "Enter") { e.preventDefault(); pickView(o.dataset.v); }
     const step = arrow(e.key);
-    if (step) { e.preventDefault(); const all = [...$("opts").children], n = all[(all.indexOf(o) + step + all.length) % all.length]; pickView(n.dataset.v); n.focus(); }
+    if (step) { e.preventDefault(); const all = [...$("opts").querySelectorAll(".opt")], n = all[(all.indexOf(o) + step + all.length) % all.length]; pickView(n.dataset.v); n.focus(); }
   };
 }
 function pickView(v) { if (goBusy || v === setCard) return; setCard = v; say($("cs"), ""); drawCards(); if (v === "local" && !found.length && !olLooking) findLocal(); }
@@ -871,7 +894,7 @@ function drawCards() {
   // Not under an open menu: it's drawn again once the menu closes.
   if (openPop() && $("setup").contains(openPop())) { cardsStale = true; return; }
   $("setTitle").textContent = S.first_run ? "Welcome to OpenVaffel" : "Settings";
-  for (const o of $("opts").children) { const on = o.dataset.v === setCard; o.setAttribute("aria-checked", on); o.tabIndex = on ? 0 : -1; }
+  for (const o of $("opts").querySelectorAll(".opt")) { const on = o.dataset.v === setCard; o.classList.toggle("open", on && o.dataset.v === "ov"); o.setAttribute("aria-checked", on); o.tabIndex = on ? 0 : -1; }
   $("detOv").hidden = setCard !== "ov"; $("detKey").hidden = setCard !== "key"; $("detLocal").hidden = setCard !== "local";
   drawKeys(); drawSpend(); drawAccount();
 }
@@ -916,7 +939,9 @@ function drawGo() {
   if (!S || $("setup").hidden) return;
   const done = S.first_run ? "Continue" : "Done", signed = A ? !!A.signed_in : !!S.signed_in;
   let label = done, get = false, again = false;
-  if (setCard === "ov") label = signed ? done : "Sign in";
+  const wantPro = setCard === "ov" && plan === "pro" && !(buildsLeft() || {}).pro;
+  $("setGo").classList.toggle("gold", wantPro);
+  if (setCard === "ov") label = !signed ? "Sign in" : wantPro ? "Get Pro" : done;
   else if (setCard === "key") label = $("okKey").value.trim() || !kSel ? "Add key" : done;
   else if (!olLooking && !olPick) { if (found.length) label = "Check again"; else get = again = true; }
   $("setGo").textContent = label; $("setGo").hidden = get; $("setGo").disabled = goBusy || (setCard === "local" && olLooking);
@@ -928,6 +953,8 @@ $("setGo").onclick = async () => {
   say($("cs"), "");
   if (setCard === "ov" && !(A ? A.signed_in : S.signed_in)) return openSign(async () => { await loadAccount(); if (!$("setup").hidden && setCard === "ov") $("setGo").click(); }, "account");
   if (setCard === "local" && !olPick) return findLocal();
+  // Pro picked on Free: the checkout, in the browser.
+  if (setCard === "ov" && plan === "pro" && !(buildsLeft() || {}).pro) return getPro($("setGo"), $("cs"));
   goBusy = true; drawGo();
   let ok = false;
   try { ok = setCard === "ov" ? await useOv() : setCard === "key" ? await (($("okKey").value.trim() || !kSel) ? addKey() : useKey()) : await useLocal(); }
@@ -1209,16 +1236,41 @@ const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.
 // Our AI's details on the settings page: who's signed in and the builds left, or how to start.
 function drawAccount() {
   const on = !!(A && A.signed_in), a = on ? A.account : null, b = on && buildsLeft();
-  $("acNow").textContent = on ? "Signed in as " + (a.email || who(a)) : AErr ? "Our AI can't be reached right now." : "Sign in to use our AI.";
+  $("acNow").textContent = on ? (a.email || who(a)) : AErr ? "Our AI can't be reached right now." : "Sign in to use our AI.";
+  $("acAv").hidden = !on; if (on) $("acAv").textContent = ((a.name || a.email || "?").trim()[0] || "?").toUpperCase();
   $("ovLeft").hidden = !b;
   // When the next one comes only matters once none are left.
-  if (b) $("ovLeft").textContent = b.pro ? "Pro · " + proLeft(b) : b.high ? builds(count(b)) + " left today" : "No free builds left today · next one at " + nextFree();
-  $("acPro").hidden = !b || b.pro; $("acName").hidden = !on || !!a.handle;
+  if (b) $("ovLeft").textContent = b.pro ? "Pro · " + proLeft(b) : b.high ? "Free · " + builds(count(b)) + " left today" : "Free · no builds left today · next one at " + nextFree();
+  // The plans: Free and Pro as cards. On Pro, Pro is the one, with what's left.
+  const pro = !!(b && b.pro);
+  if (!on || pro || plan === null) plan = pro ? "pro" : plan || "free";
+  $("acRow").hidden = !on && !AErr;
+  $("ovLeft").hidden = true;
+  $("planFree").textContent = on && b && !pro ? (b.high ? builds(count(b)) + " left today" : "None left today · next one at " + nextFree()) : "3 builds to start, then 1 a day";
+  $("planPro").textContent = pro ? proLeft(b) : "30 builds a month";
+  for (const c of $("plans").children) {
+    const on2 = c.dataset.plan === plan;
+    c.setAttribute("aria-checked", on2); c.tabIndex = on2 ? 0 : -1;
+    c.setAttribute("aria-disabled", pro && c.dataset.plan === "free");
+  }
+  $("acName").hidden = !on || !!a.handle;
   $("acOut").hidden = !on; $("acRetry").hidden = on || !AErr;
   drawGo();
 }
 $("acRetry").onclick = () => loadAccount();
-$("acPro").onclick = () => getPro($("acPro"), $("cs"));
+// Picking a plan only shows it; the button below gets it (Get Pro).
+function pickPlan(v) {
+  if (goBusy || ((buildsLeft() || {}).pro && v === "free")) return;
+  plan = v; say($("cs"), ""); drawAccount();
+}
+for (const c of $("plans").children) {
+  c.onclick = () => pickPlan(c.dataset.plan);
+  c.onkeydown = e => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); pickPlan(c.dataset.plan); }
+    const step = arrow(e.key);
+    if (step) { e.preventDefault(); e.stopPropagation(); const n = c.dataset.plan === "free" ? "pro" : "free"; pickPlan(n); $("plans").querySelector(`[data-plan="${n}"]`).focus(); }
+  };
+}
 $("acName").onclick = () => openSign(loadAccount, "account", "profile");
 $("acOut").onclick = async () => {
   const r = await run({ op: "sign_out" });
