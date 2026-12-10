@@ -953,7 +953,17 @@ pub(crate) fn lock_app(folder: &Path) -> Result<Option<std::fs::File>> {
         .truncate(false)
         .write(true)
         .open(folder.join(APP_LOCK))?;
-    Ok(lock.try_lock().is_ok().then_some(lock))
+    // A process another thread is starting can hold a copy of a lock let go
+    // a moment ago until it has started; a change holds it for minutes. So
+    // the lock is asked for again for a quarter second before it counts as
+    // held.
+    for _ in 0..10 {
+        if lock.try_lock().is_ok() {
+            return Ok(Some(lock));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    Ok(None)
 }
 
 /// What Undo, Go back, Keep and Discard say while a change is being made.

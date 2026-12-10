@@ -123,6 +123,14 @@ body.updbar main{padding-bottom:var(--updh,84px)}
 .sheet.sm .buttons.end{justify-content:flex-end;margin-top:20px}
 .go.sm{min-height:32px;padding:0 14px;border-radius:9px;font-size:13px}
 .go.danger{background:var(--bad);color:var(--on-accent)}
+.sheet.pub label,.sheet.pub .lab{display:block;margin-top:12px;color:var(--mute);font-size:12.5px}
+.sheet.pub .field{display:block;width:100%;margin-top:4px}
+.sheet.pub textarea.field{min-height:64px;max-height:160px;font-size:13px;line-height:19px;resize:vertical}
+.sheet.pub .two{display:flex;gap:10px}.sheet.pub .two .lab{flex:1;min-width:0}
+.sheet.pub .mbtn{width:100%;max-width:none;height:34px;margin-top:4px;justify-content:space-between;background:var(--bg)}
+.sheet.pub .pop.pm{right:0;max-height:220px}
+.sheet.pub .msg{text-align:left;min-height:0}.sheet.pub .msg:empty{display:none}
+.sheet.pub .buttons.end{margin-top:16px}
 /* Settings (and the first run): which AI builds your apps. Three choices as cards; under them only
    the chosen one's details; one button at the bottom right does it. Nothing changes until it works. */
 button,input,textarea{-webkit-appearance:none;appearance:none}
@@ -433,6 +441,19 @@ svg.av{border-radius:0}
   <div class="msg" id="dlMsg" role="status" style="text-align:left;min-height:0"></div>
   <div class="buttons end"><button class="btn2" id="dlCancel">Cancel</button><button class="go sm danger" id="dlGo">Delete</button></div>
 </div></div>
+<div class="veil" id="pubVeil" hidden><div class="sheet sm pub" aria-modal="true" role="dialog" aria-labelledby="pubTitle" aria-describedby="pubNote">
+  <button class="x" id="pubClose" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+  <h2 id="pubTitle">Publish to the Gallery</h2>
+  <p class="sub" id="pubState" hidden></p>
+  <label>Name<input class="field" id="pubName" maxlength="60" spellcheck="false"></label>
+  <label>Tagline<input class="field" id="pubTag" maxlength="100" placeholder="What it does, in one line"></label>
+  <label>Description<textarea class="field" id="pubDesc" maxlength="1000" placeholder="Optional"></textarea></label>
+  <div class="two"><div class="lab">Category<div id="pubCatBox"></div></div><div class="lab">Licence<div id="pubLicBox"></div></div></div>
+  <p class="safe" id="pubNote">Its code and icon are published, never what it saved, and others can remix it. It shows in the Gallery once it's been checked.</p>
+  <div class="msg" id="pubMsg" role="status"></div>
+  <div id="pubSign"></div>
+  <div class="buttons end"><button class="btn2" id="pubChoose" hidden>Choose a name</button><button class="btn2" id="pubCancel">Cancel</button><button class="go sm" id="pubGo">Publish</button></div>
+</div></div>
 <main id="home" hidden>
 <div class="hero">
 <svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><g id="eyes"><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></g></svg>
@@ -686,17 +707,20 @@ $("dlGo").onclick = async () => {
 let tileFor = null, heldDrafts = null;
 function tileMenuOpen(a, d, at) {
   tileMenuClose(false);
-  const m = $("tileMenu");
+  const m = $("tileMenu"), known = loadMine();
   // Groups apart: what to do with it, changing it, and deleting it.
-  const items = [["Open", () => openApp(a)], ["Share…", () => shareApp(a)], ["Show in " + finder(), () => revealApp(a)], null,
+  const items = [["Open", () => openApp(a)], ["Share…", () => shareApp(a)], [pubLabel(a), () => openPublish(a), "", "pub"], ["Show in " + finder(), () => revealApp(a)], null,
     ["Rename…", () => renameApp(a)], ["Change Icon…", () => changeIcon(a)], null, ["Delete…", () => askAppDelete(a), "danger"]];
   m.replaceChildren(...items.map(item => {
     if (!item) { const s = el("div", "sep"); s.setAttribute("role", "separator"); return s; }
-    const [text, act, cls] = item;
+    const [text, act, cls, key] = item;
     const i = el("button", cls || "", text); i.type = "button"; i.tabIndex = -1; i.setAttribute("role", "menuitem");
+    if (key) i.dataset.item = key;
     i.onclick = e => { e.stopPropagation(); tileMenuClose(true); act(); };
     return i;
   }));
+  // Where it stands in the Gallery, once that's known.
+  known.then(() => { const p = m.querySelector('[data-item="pub"]'); if (p && tileFor && tileFor.a.id === a.id) p.textContent = pubLabel(a); });
   m.setAttribute("aria-label", a.name);
   tileFor = { a, d }; d.classList.add("open"); d.setAttribute("aria-expanded", "true");
   m.hidden = false;
@@ -1230,7 +1254,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("rmVeil
 // The sheets: Escape closes the one on top (as its own close does), Tab
 // stays inside it, and focus goes in when it opens and back when it closes.
 // (rmVeil has its own Escape above.)
-const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null], ["delVeil", "delCancel"], ["nameVeil", "nmCancel"], ["appDelVeil", "dlCancel"]];
+const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["pubVeil", "pubCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null], ["delVeil", "delCancel"], ["nameVeil", "nmCancel"], ["appDelVeil", "dlCancel"]];
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea, a[href], [tabindex="0"]';
 const topSheet = () => SHEETS.map(([v, x]) => [$(v), x]).filter(([v]) => !v.hidden).pop();
 const onScreen = el => el.getClientRects().length > 0;
@@ -1609,6 +1633,105 @@ $("delGo").onclick = async () => {
 };
 // Back from the browser (a checkout): the plan as it is now.
 window.addEventListener("focus", () => { if (!$("setup").hidden && A && A.signed_in) loadAccount(); });
+// ---- Publish to Gallery… -----------------------------------------------------
+// An app's code and icon (never its data) and a listing go for review: it
+// shows in the Gallery once it's been checked. Needs an account with a name
+// and @handle; signing in happens in the sheet, as for Get.
+// The categories the Gallery uses now.
+const CATEGORIES = ["Life", "Work", "Money", "Time", "Music", "Design", "Science", "Nature", "Maps"];
+const LICENCES = ["MIT", "Apache-2.0", "BSD-3-Clause", "MPL-2.0", "GPL-3.0", "Unlicense"];
+// The page's own menus (never a native pop-up), made afresh for each sheet.
+let pubCat = "", pubLic = "MIT";
+function pubMenus() {
+  pubCat = ""; pubLic = "MIT";
+  $("pubCatBox").replaceChildren(pickMenu("Category", CATEGORIES.map(c => [c, c]), "", v => { pubCat = v; }, "pubCat"));
+  $("pubLicBox").replaceChildren(pickMenu("Licence", LICENCES.map(c => [c, c]), "MIT", v => { pubLic = v; }, "pubLic"));
+}
+const PUB_SENT = "Sent. It shows in the Gallery once it's been checked.";
+// Where each app here stands in the Gallery (`my_apps`), by its id: asked as
+// a tile's menu opens, at most once a minute, never at the start.
+// Another account (or none) since: forgotten at once.
+let mine = {}, mineAt = 0, mineAsk = null, mineWho = "";
+function loadMine() {
+  const who = A && A.signed_in ? A.account.email : "";
+  if (who !== mineWho) { mineWho = who; mine = {}; mineAt = 0; }
+  if (mineAsk || Date.now() - mineAt < 60000) return mineAsk || Promise.resolve();
+  return mineAsk = run({ op: "my_apps" }).then(r => { if (r.ok) { mine = r.ok.apps || {}; mineAt = Date.now(); } mineAsk = null; });
+}
+const pubLabel = a => ({ waiting: "Waiting for review", published: "Published" })[(mine[a.id] || {}).state] || "Publish to Gallery…";
+function pubStateWords(m) {
+  if (!m) return "";
+  if (m.state === "waiting") return "Waiting for review. Sending it again replaces the one waiting.";
+  if (m.state === "published") return "It's in the Gallery. Sending it again sends a new version for review.";
+  return "The last one sent wasn't accepted" + (m.reason ? ": " + m.reason.replace(/\.?$/, ".") : ".") + " You can change it and send it again.";
+}
+let pubFor = null, pubBusy = false;
+const PUB_FIELDS = ["pubName", "pubTag", "pubDesc", "pubCat", "pubLic"];
+function pubWork(on) {
+  pubBusy = on;
+  for (const id of PUB_FIELDS) $(id).disabled = on;
+  $("pubGo").disabled = on; $("pubGo").textContent = on ? "Publishing…" : "Publish";
+}
+function openPublish(a) {
+  shelfSay("");
+  // One sending at a time: the sheet shows the one going.
+  if (pubBusy) { $("pubVeil").hidden = false; return; }
+  pubFor = a;
+  $("pubName").value = a.name; $("pubTag").value = $("pubDesc").value = ""; pubMenus();
+  const st = pubStateWords(mine[a.id]);
+  $("pubState").textContent = st; $("pubState").hidden = !st;
+  pubWork(false); $("pubGo").hidden = false; $("pubCancel").textContent = "Cancel"; $("pubChoose").hidden = true;
+  say($("pubMsg"), "");
+  $("pubVeil").hidden = false;
+  // Into the tagline, unless something in the sheet has focus already.
+  requestAnimationFrame(() => { if (!$("pubVeil").hidden && !$("pubVeil").contains(document.activeElement)) $("pubTag").focus(); });
+}
+function pubClose() { rowMenuClose(); parkFrom($("pubSign")); $("pubChoose").hidden = true; shut("pubVeil"); }
+const pubHere = a => pubFor === a && !$("pubVeil").hidden;
+async function publish() {
+  const a = pubFor;
+  if (!a || pubBusy) return;
+  const name = $("pubName").value.trim(), tagline = $("pubTag").value.trim(), description = $("pubDesc").value.trim();
+  const category = pubCat, licence = pubLic;
+  const need = !name ? ["pubName", "Give it a name."] : !tagline ? ["pubTag", "Write a tagline: one line about what it does."] : !category ? ["pubCat", "Choose a category."] : null;
+  if (need) { say($("pubMsg"), need[1], true); return $(need[0]).focus(); }
+  parkFrom($("pubSign")); $("pubChoose").hidden = true;
+  pubWork(true); say($("pubMsg"), "Taking a picture of it and sending it…");
+  const r = await run({ op: "publish", app: a.id, name, tagline, description, category, licence });
+  pubWork(false);
+  const v = r.ok || {};
+  if (v.sent) {
+    mine[a.id] = { state: "waiting" };
+    if (!pubHere(a)) return shelfSay(a.name + " was sent. It shows in the Gallery once it's been checked.");
+    for (const id of PUB_FIELDS) $(id).disabled = true;
+    $("pubState").hidden = true; $("pubGo").hidden = true; $("pubCancel").textContent = "Done";
+    say($("pubMsg"), PUB_SENT); $("pubCancel").focus();
+    return;
+  }
+  if (!pubHere(a)) { if (r.error) shelfSay("Couldn't publish " + a.name + ". " + plain(r.error), true); return; }
+  // Sign in here, then the same again by itself.
+  if (v.needs_sign_in) {
+    A = { signed_in: false }; say($("pubMsg"), "");
+    signIn($("pubSign"), () => { if (pubHere(a)) publish(); }, "pick", ["Sign in to publish " + a.name, "The Gallery shows who made each app."]);
+    return;
+  }
+  if (v.needs_profile) {
+    say($("pubMsg"), "Publishing needs a name and @handle. They show on your app in the Gallery.", true);
+    $("pubChoose").hidden = false; $("pubChoose").focus();
+    return;
+  }
+  say($("pubMsg"), plain(r.error || "It couldn't be sent. Try again."), true);
+}
+// The name and @handle, chosen in the sheet the way Settings does it; then the same again.
+$("pubChoose").onclick = () => {
+  const a = pubFor; $("pubChoose").hidden = true; say($("pubMsg"), "");
+  signIn($("pubSign"), () => { if (pubHere(a)) publish(); }, "profile");
+};
+$("pubGo").onclick = publish;
+$("pubCancel").onclick = pubClose;
+$("pubClose").onclick = pubClose;
+$("pubVeil").onclick = e => { if (e.target === $("pubVeil")) pubClose(); };
+onEnter(["pubName", "pubTag"], "pubGo");
 // ---- Shared apps someone sent (opened with OpenVaffel) ---------------------------
 let shQueue = [], shFile = null;
 const svgUrl = svg => "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));

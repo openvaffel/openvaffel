@@ -1,5 +1,5 @@
 // Home's app tiles: buttons that open their app, and a menu (Open, Share…,
-// Show in Finder; Rename…, Change Icon…; Delete…) from a right-click, the
+// Publish to Gallery…, Show in Finder; Rename…, Change Icon…; Delete…) from a right-click, the
 // "···" button or Shift+F10.
 const APPS = [
   { id: "tea-timer", name: "Tea Timer", model: "openvaffel", created: 300, installed: "/Applications/Tea Timer.app", icon: null },
@@ -11,7 +11,7 @@ const tile = id => document.querySelector(`#list .app[data-app="${id}"]`);
 const menu = () => document.getElementById("tileMenu");
 const items = () => [...menu().querySelectorAll("[role=menuitem]")];
 const item = text => items().find(i => i.textContent === text);
-const ITEMS = "Open | Share… | Show in Finder | Rename… | Change Icon… | Delete…";
+const ITEMS = "Open | Share… | Publish to Gallery… | Show in Finder | Rename… | Change Icon… | Delete…";
 const open = () => !menu().hidden;
 const tiles = async t => { await t.until("the tiles are drawn", () => !!tile("tea-timer")); };
 const rect = e => e.getBoundingClientRect();
@@ -66,9 +66,10 @@ PC.test("tiles", "··· opens the menu under the tile, focus on its first item"
   t.click(d.querySelector(".tmore"));
   t.ok("the menu opens", open() && t.vis("tileMenu"));
   t.eq("its items", items().map(i => i.textContent).join(" | "), ITEMS);
-  t.eq("in three groups", [...menu().children].map(c => c.getAttribute("role") === "separator" ? "-" : "i").join(""), "iii-ii-i");
+  t.eq("in three groups", [...menu().children].map(c => c.getAttribute("role") === "separator" ? "-" : "i").join(""), "iiii-ii-i");
   t.ok("the lines between them can't be focused", [...menu().querySelectorAll("[role=separator]")].every(s => s.tabIndex < 0 && s.tagName !== "BUTTON"));
   t.ok("Delete… is red", item("Delete…").classList.contains("danger") && getComputedStyle(item("Delete…")).color !== getComputedStyle(items()[0]).color);
+  t.ok("as menu items", items().every(i => i.getAttribute("role") === "menuitem"));
   t.eq("named for the app", menu().getAttribute("aria-label"), "Tea Timer");
   t.eq("focus on Open", document.activeElement, items()[0]);
   t.ok("the tile shows it's open", d.classList.contains("open") && d.getAttribute("aria-expanded") === "true");
@@ -121,6 +122,8 @@ PC.test("tiles", "the keyboard: Shift+F10, arrows, Home, End, Escape, Tab", with
   t.eq("on Open", document.activeElement, items()[0]);
   t.key(document.activeElement, "ArrowDown");
   t.eq("ArrowDown", document.activeElement, items()[1]);
+  t.key(document.activeElement, "ArrowDown");
+  t.eq("Publish to Gallery…", document.activeElement, item("Publish to Gallery…"));
   t.key(document.activeElement, "ArrowDown");
   t.key(document.activeElement, "ArrowDown");
   t.eq("ArrowDown steps over the line", document.activeElement, item("Rename…"));
@@ -181,13 +184,13 @@ PC.test("tiles", "Share that fails says why under the apps", withApps, async t =
 PC.test("tiles", "Show in Finder reveals the app; a failure says why", withApps, async t => {
   await tiles(t);
   t.click(tile("tea-timer").querySelector(".tmore"));
-  t.click(items()[2]);
+  t.click(items()[3]);
   await t.until("asks to reveal it", () => t.count("reveal") === 1);
   t.eq("that app", t.sent("reveal")[0].app, "tea-timer");
   t.eq("nothing said", t.text("appsMsg"), "");
   PCSTUB.fail("reveal", "it isn't in Applications any more");
   t.click(tile("tea-timer").querySelector(".tmore"));
-  t.click(items()[2]);
+  t.click(items()[3]);
   await t.until("says why", () => t.text("appsMsg") === "Couldn't show Tea Timer in Finder. It isn't in Applications any more");
 });
 
@@ -211,7 +214,7 @@ PC.test("tiles", "on Windows: Show in File Explorer, and Share shows the file th
   t.eq("and nothing said", t.text("appsMsg"), "");
   PCSTUB.fail("reveal", "it isn't there any more");
   t.click(tile("notes").querySelector(".tmore"));
-  t.click(items()[2]);
+  t.click(items()[3]);
   await t.until("a failure names File Explorer", () => t.text("appsMsg") === "Couldn't show Notes in File Explorer. It isn't there any more");
 });
 

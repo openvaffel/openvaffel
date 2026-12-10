@@ -309,6 +309,92 @@ impl Server {
     fn get(&self, path: &str, session: Option<&str>) -> Result<Value> {
         self.call(Method::Get, path, session, None)
     }
+
+    /// Sends a `multipart/form-data` body (`Form`) with the session, with
+    /// time for a large file: the answer's JSON (200 or 201), or a `Refusal`.
+    fn upload(&self, path: &str, session: &str, form: &Form) -> Result<Value> {
+        let sent = self
+            .agent
+            .post(&format!("{}{path}", self.base))
+            .config()
+            .timeout_global(Some(UPLOAD_TIMEOUT))
+            .build()
+            .header("authorization", &format!("Bearer {session}"))
+            .header(
+                "content-type",
+                &format!("multipart/form-data; boundary={}", form.boundary),
+            )
+            .send(&form.body[..]);
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::Timeout(_) => Refusal::new("unreachable", SLOW),
+            _ => Refusal::new("unreachable", UNREACHABLE),
+        })?;
+        let status = res.status().as_u16();
+        let answer: Value = res.body_mut().read_json().unwrap_or(Value::Null);
+        if status == 200 || status == 201 {
+            return Ok(answer);
+        }
+        Err(Refusal::from_answer(status, &answer).into())
+    }
+}
+
+/// How long sending an app to the Gallery may take: its file is up to 25 MB.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// A `multipart/form-data` body and the boundary between its parts.
+struct Form {
+    boundary: String,
+    body: Vec<u8>,
+}
+
+/// One part of a form: a text field, or a file with its name and type.
+enum Part<'a> {
+    Text(&'a str, &'a str),
+    File(&'a str, &'a str, &'a str, &'a [u8]),
+}
+
+impl Form {
+    /// The parts, in order, between a random boundary that none of them holds.
+    fn new(parts: &[Part]) -> Result<Form> {
+        let holds = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        for _ in 0..4 {
+            let boundary = format!("openvaffel-{}", random_token(18)?);
+            let mark = format!("--{boundary}");
+            let clash = parts.iter().any(|p| match p {
+                Part::Text(_, v) => v.contains(&mark),
+                Part::File(_, _, _, b) => holds(b, mark.as_bytes()),
+            });
+            if clash {
+                continue;
+            }
+            let mut body = Vec::new();
+            for p in parts {
+                body.extend_from_slice(format!("{mark}\r\n").as_bytes());
+                match p {
+                    Part::Text(name, value) => {
+                        body.extend_from_slice(
+                            format!("content-disposition: form-data; name=\"{name}\"\r\n\r\n")
+                                .as_bytes(),
+                        );
+                        body.extend_from_slice(value.as_bytes());
+                    }
+                    Part::File(name, file, kind, bytes) => {
+                        body.extend_from_slice(
+                            format!("content-disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\ncontent-type: {kind}\r\n\r\n")
+                                .as_bytes(),
+                        );
+                        body.extend_from_slice(bytes);
+                    }
+                }
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(format!("{mark}--\r\n").as_bytes());
+            return Ok(Form { boundary, body });
+        }
+        Err(anyhow!(
+            "This computer couldn't make a secure random number."
+        ))
+    }
 }
 
 /// How a call to the account server asks.
@@ -624,6 +710,90 @@ pub fn get_app<T>(
     install(&entry).map(Gate::Done)
 }
 
+/// An app as the Gallery's review queue takes it (`POST /v1/apps`): its
+/// listing, the `.vaffel` that Share makes, its icon and a screenshot.
+#[derive(Debug, Clone)]
+pub struct Submission {
+    /// The listing's id, which stays the maker's for good.
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub category: String,
+    pub licence: String,
+    /// The Gallery app this one was got from, if any.
+    pub remixed_from: Option<String>,
+    pub file: Vec<u8>,
+    pub icon: String,
+    /// PNG or JPEG.
+    pub screenshot: Vec<u8>,
+}
+
+/// What publishing came to. Signed out, or with no name and @handle yet,
+/// nothing was sent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Published {
+    NeedsSignIn,
+    NeedsProfile,
+    /// Sent: it waits for review. `submission` is the queue's id for it.
+    Waiting {
+        app: String,
+        submission: String,
+    },
+}
+
+/// Sends `s` for review. The permissions are left to the server, which
+/// reads them from the code.
+pub fn publish(server: &Server, vault: &dyn Vault, s: &Submission) -> Result<Published> {
+    let sha = openvaffel_platform::sha256(&s.file);
+    let shot = if s.screenshot.starts_with(&[0xff, 0xd8, 0xff]) {
+        ("shot.jpg", "image/jpeg")
+    } else {
+        ("shot.png", "image/png")
+    };
+    let mut parts = vec![
+        Part::Text("id", &s.id),
+        Part::Text("name", &s.name),
+        Part::Text("tagline", &s.tagline),
+        Part::Text("description", &s.description),
+        Part::Text("category", &s.category),
+        Part::Text("licence", &s.licence),
+        Part::Text("sha256", &sha),
+    ];
+    if let Some(r) = &s.remixed_from {
+        parts.push(Part::Text("remixed_from", r));
+    }
+    parts.extend([
+        Part::File("file", "app.vaffel", "application/octet-stream", &s.file),
+        Part::File("icon", "icon.svg", "image/svg+xml", s.icon.as_bytes()),
+        Part::File("screenshot", shot.0, shot.1, &s.screenshot),
+    ]);
+    let form = Form::new(&parts)?;
+    match signed(vault, |session| server.upload("/v1/apps", session, &form)) {
+        Ok(None) => Ok(Published::NeedsSignIn),
+        Ok(Some(v)) => {
+            let text = |k: &str| v[k].as_str().map(str::to_string);
+            match (text("app"), text("submission")) {
+                (Some(app), Some(submission)) => Ok(Published::Waiting { app, submission }),
+                _ => Err(anyhow!(UNREADABLE)),
+            }
+        }
+        Err(e)
+            if e.downcast_ref::<Refusal>()
+                .is_some_and(|r| r.code == "profile_needed") =>
+        {
+            Ok(Published::NeedsProfile)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The account's own Gallery apps and what it sent (`GET /v1/apps/mine`),
+/// or None when signed out.
+pub fn my_apps(server: &Server, vault: &dyn Vault) -> Result<Option<Value>> {
+    signed(vault, |s| server.get("/v1/apps/mine", Some(s)))
+}
+
 /// What the builder says when OpenVaffel's model refuses a call. `pro`
 /// tells whether the account is on Pro; it is asked only when it matters.
 pub fn model_refusal(status: u16, answer: &Value, pro: impl FnOnce() -> bool) -> String {
@@ -930,6 +1100,8 @@ pub(crate) mod test_server {
         /// Header names in lowercase.
         pub headers: Vec<(String, String)>,
         pub body: String,
+        /// The body as it came, byte for byte.
+        pub raw: Vec<u8>,
     }
 
     impl Seen {
@@ -982,6 +1154,7 @@ pub(crate) mod test_server {
                     path,
                     headers,
                     body: String::from_utf8_lossy(&buf).into_owned(),
+                    raw: buf,
                 });
                 let mut w = stream;
                 let _ = write!(
@@ -1901,5 +2074,247 @@ mod tests {
         // An older server (signed-out answer for a route it lacks), or nonsense: email only.
         assert!(oauth_providers(&server).is_empty());
         assert!(oauth_providers(&server).is_empty());
+    }
+
+    // ---- Publishing to the Gallery ----
+
+    /// One part of a form: its name, file name and type (files only), and bytes.
+    type FormPart = (String, Option<String>, Option<String>, Vec<u8>);
+
+    /// A form's parts as the server's `formData()` reads them.
+    fn parts(seen: &test_server::Seen) -> Vec<FormPart> {
+        let kind = seen.header("content-type").unwrap();
+        let boundary = kind
+            .strip_prefix("multipart/form-data; boundary=")
+            .expect("a multipart body");
+        let mark = format!("--{boundary}");
+        let raw = &seen.raw;
+        let at = |from: usize, needle: &[u8]| {
+            raw[from..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .map(|i| i + from)
+        };
+        let mut out = vec![];
+        let mut i = at(0, mark.as_bytes()).unwrap();
+        assert_eq!(i, 0, "the body starts with the boundary");
+        loop {
+            i += mark.len();
+            if raw[i..].starts_with(b"--\r\n") {
+                assert_eq!(i + 4, raw.len(), "nothing after the last boundary");
+                return out;
+            }
+            assert!(raw[i..].starts_with(b"\r\n"));
+            let head_end = at(i, b"\r\n\r\n").unwrap();
+            let head = String::from_utf8(raw[i + 2..head_end].to_vec()).unwrap();
+            let next = at(head_end, format!("\r\n{mark}").as_bytes()).unwrap();
+            let value = |k: &str| {
+                head.split(&format!("{k}=\""))
+                    .nth(1)
+                    .map(|v| v.split('"').next().unwrap().to_string())
+            };
+            let ty = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-type: "))
+                .map(str::to_string);
+            out.push((
+                value(" name").unwrap(),
+                value("filename"),
+                ty,
+                raw[head_end + 4..next].to_vec(),
+            ));
+            i = next + 2;
+        }
+    }
+
+    fn submission() -> Submission {
+        Submission {
+            id: "tally-ada".into(),
+            name: "Tally".into(),
+            tagline: "Counts things".into(),
+            description: "Taps add one. \"Quotes\" stay.".into(),
+            category: "Life".into(),
+            licence: "MIT".into(),
+            remixed_from: None,
+            // Bytes that look like a boundary line are only bytes.
+            file: b"PK\x03\x04\r\n--openvaffel-x\r\n\x00\xff".to_vec(),
+            icon: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
+            screenshot: b"\x89PNG\r\n\x1a\nrest".to_vec(),
+        }
+    }
+
+    #[test]
+    fn publishing_sends_the_form_the_server_reads() {
+        let (base, seen) = serve(vec![(
+            201,
+            "application/json",
+            json!({ "submission": "a".repeat(24), "app": "tally-ada", "status": "pending" })
+                .to_string(),
+        )]);
+        let server = Server::at(&base).unwrap();
+        let s = submission();
+        let r = publish(&server, &signed_in_vault(), &s).unwrap();
+        assert_eq!(
+            r,
+            Published::Waiting {
+                app: "tally-ada".into(),
+                submission: "a".repeat(24)
+            }
+        );
+        let req = seen.recv().unwrap();
+        assert_eq!(
+            (req.method.as_str(), req.path.as_str()),
+            ("POST", "/v1/apps")
+        );
+        assert_eq!(
+            req.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
+        assert_eq!(
+            req.header("content-length"),
+            Some(req.raw.len().to_string().as_str())
+        );
+        let got = parts(&req);
+        let names: Vec<&str> = got.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "id",
+                "name",
+                "tagline",
+                "description",
+                "category",
+                "licence",
+                "sha256",
+                "file",
+                "icon",
+                "screenshot"
+            ]
+        );
+        let field = |k: &str| {
+            let p = got.iter().find(|p| p.0 == k).unwrap();
+            (p.1.as_deref(), p.2.as_deref(), p.3.as_slice())
+        };
+        let text = |k: &str| {
+            let (file, _, bytes) = field(k);
+            assert_eq!(file, None, "{k} is a text field");
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        assert_eq!(text("id"), "tally-ada");
+        assert_eq!(text("name"), "Tally");
+        assert_eq!(text("tagline"), "Counts things");
+        assert_eq!(text("description"), "Taps add one. \"Quotes\" stay.");
+        assert_eq!(text("category"), "Life");
+        assert_eq!(text("licence"), "MIT");
+        assert_eq!(text("sha256"), openvaffel_platform::sha256(&s.file));
+        assert_eq!(
+            field("file"),
+            (
+                Some("app.vaffel"),
+                Some("application/octet-stream"),
+                &s.file[..]
+            )
+        );
+        assert_eq!(
+            field("icon"),
+            (Some("icon.svg"), Some("image/svg+xml"), s.icon.as_bytes())
+        );
+        assert_eq!(
+            field("screenshot"),
+            (Some("shot.png"), Some("image/png"), &s.screenshot[..])
+        );
+    }
+
+    #[test]
+    fn a_remix_says_where_it_came_from_and_a_jpeg_is_a_jpeg() {
+        let (base, seen) = serve(vec![(
+            201,
+            "application/json",
+            json!({ "submission": "b".repeat(24), "app": "tally-ada" }).to_string(),
+        )]);
+        let mut s = submission();
+        s.remixed_from = Some("tally".into());
+        s.screenshot = b"\xff\xd8\xff\xe0jpeg".to_vec();
+        publish(&Server::at(&base).unwrap(), &signed_in_vault(), &s).unwrap();
+        let got = parts(&seen.recv().unwrap());
+        let p = got.iter().find(|p| p.0 == "remixed_from").unwrap();
+        assert_eq!(p.3, b"tally");
+        let p = got.iter().find(|p| p.0 == "screenshot").unwrap();
+        assert_eq!(
+            (p.1.as_deref(), p.2.as_deref()),
+            (Some("shot.jpg"), Some("image/jpeg"))
+        );
+    }
+
+    #[test]
+    fn publishing_needs_an_account_and_a_name() {
+        // Signed out: nothing is sent.
+        let nowhere = Server::at("http://127.0.0.1:1").unwrap();
+        assert_eq!(
+            publish(&nowhere, &Memory::default(), &submission()).unwrap(),
+            Published::NeedsSignIn
+        );
+        let (base, _seen) = serve(vec![
+            refusal(
+                409,
+                "profile_needed",
+                "Choose a name and a handle before publishing.",
+            ),
+            refusal(401, "signed_out", "Sign in to OpenVaffel to do this."),
+            refusal(
+                400,
+                "bad_listing",
+                "The tagline must be one line of 1 to 100 characters.",
+            ),
+            refusal(
+                403,
+                "id_taken",
+                "That id belongs to another app. Choose another.",
+            ),
+            (500, "text/html", "<html>".into()),
+            json_answer(json!({ "ok": true })),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        assert_eq!(
+            publish(&server, &vault, &submission()).unwrap(),
+            Published::NeedsProfile
+        );
+        // A session that ended: signed out here too.
+        assert_eq!(
+            publish(&server, &vault, &submission()).unwrap(),
+            Published::NeedsSignIn
+        );
+        assert_eq!(vault.get(), None);
+        // Any other refusal is the server's own words.
+        let vault = signed_in_vault();
+        for want in [
+            "The tagline must be one line of 1 to 100 characters.",
+            "That id belongs to another app. Choose another.",
+            "OpenVaffel's server couldn't do that (500). Try again in a moment.",
+            UNREADABLE,
+        ] {
+            let e = publish(&server, &vault, &submission()).unwrap_err();
+            assert_eq!(e.to_string(), want);
+        }
+    }
+
+    #[test]
+    fn my_apps_asks_only_when_signed_in() {
+        let nowhere = Server::at("http://127.0.0.1:1").unwrap();
+        assert_eq!(my_apps(&nowhere, &Memory::default()).unwrap(), None);
+        let mine = json!({ "apps": [], "submissions": [] });
+        let (base, seen) = serve(vec![json_answer(mine.clone())]);
+        let got = my_apps(&Server::at(&base).unwrap(), &signed_in_vault()).unwrap();
+        assert_eq!(got, Some(mine));
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("GET", "/v1/apps/mine")
+        );
+        assert_eq!(
+            r.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
     }
 }

@@ -737,7 +737,7 @@ fn previous_version(index: &Value, id: &str) -> Result<u64> {
 
 /// A 1200×800 screenshot of the app in `app_dir` with an empty store, by the
 /// Runner's screenshot check (`--snap`; its last argument is the seed).
-fn screenshot(app_dir: &Path, out: &Path) -> Result<()> {
+pub fn screenshot(app_dir: &Path, out: &Path) -> Result<()> {
     let seed = out.with_file_name("seed.json");
     std::fs::write(&seed, "{}")?;
     let status = std::process::Command::new(crate::paths::runner_exe()?)

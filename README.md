@@ -146,6 +146,12 @@ it's being made), or the menu on its tile in OpenVaffel (right-click it, or its
 opens the Mac's share sheet with it; on Windows the file goes to Downloads. Opening that file in OpenVaffel shows the app and its code before you save it.
 A shared app starts with no permissions and can never get full access.
 
+**Publish to Gallery…** on an app's tile sends the same file, a screenshot taken
+with no saved data, and a listing (tagline, description, category, licence) to
+OpenVaffel's account server. It needs an account with a name and @handle, and it
+shows in the Gallery only once the Gallery's owner has checked it
+([tools/gallery-review](tools/gallery-review/README.md)).
+
 ## The command line
 
     target/release/openvaffel new "A tracker for my plants and when to water them"
