@@ -50,25 +50,40 @@ pub(crate) const MAX_LIST: usize = 5000;
 pub(crate) use openvaffel_platform::version_key;
 
 /// The fingerprints of apps' code, each with the stamp it was taken at
-/// (`platform::code_stamp`). Permissions are checked on every request the
-/// app's page makes, so the code is read and hashed again only when a file
-/// of it changed (a change, an undo, a waiting change kept or dropped).
-static FINGERPRINTS: Mutex<Option<HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
+/// (`platform::code_stamp`) and when. Permissions are checked on every
+/// request the app's page makes, so the code is read and hashed again only
+/// when a file of it changed (a change, an undo, a waiting change kept or
+/// dropped), or changed too recently for its times to tell.
+type Fingerprints = HashMap<PathBuf, (String, std::time::SystemTime, String)>;
+static FINGERPRINTS: Mutex<Option<Fingerprints>> = Mutex::new(None);
 
-/// `platform::code_fingerprint`, cached by `code_stamp`.
+/// `platform::code_fingerprint`, cached by `code_stamp` once the code has
+/// settled (`CodeStamp::settled_before`): a file's times may not change
+/// when it is rewritten at the same size within a tick of the file
+/// system's clock.
 pub(crate) fn code_fingerprint(folder: &Path) -> String {
     let stamp = openvaffel_platform::code_stamp(folder);
     let mut cache = FINGERPRINTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = cache.get_or_insert_with(HashMap::new);
-    if let Some((s, fp)) = cache.get(folder) {
-        if *s == stamp {
+    if let Some((key, taken, fp)) = cache.get(folder) {
+        if *key == stamp.key && stamp.settled_before(*taken) {
             return fp.clone();
         }
     }
+    // Taken after the stamp is read and before any file is, so a rewrite
+    // in between is never older than it.
+    let taken = std::time::SystemTime::now();
     let fp = openvaffel_platform::code_fingerprint(folder);
-    cache.insert(folder.to_path_buf(), (stamp, fp.clone()));
+    // Kept only if the code didn't change while it was read: a copy that
+    // keeps its files' times (an undo on Windows) could otherwise bring
+    // back the stamp read first, with this fingerprint of other code.
+    if openvaffel_platform::code_stamp(folder).key == stamp.key {
+        cache.insert(folder.to_path_buf(), (stamp.key, taken, fp.clone()));
+    } else {
+        cache.remove(folder);
+    }
     fp
 }
 
@@ -263,6 +278,18 @@ mod tests {
         // Rewritten in place, the same size; replaced whole; a new file deeper down.
         std::fs::write(f.join("app/index.html"), "two").unwrap();
         same();
+        // Rewritten within one tick of a coarse file clock (Windows, FAT):
+        // the same size and the same modified time.
+        let index = f.join("app/index.html");
+        let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+        std::fs::write(&index, "six").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        same();
         std::fs::write(f.join("app/x.tmp"), "three").unwrap();
         std::fs::rename(f.join("app/x.tmp"), f.join("app/index.html")).unwrap();
         same();
@@ -278,6 +305,46 @@ mod tests {
         assert_eq!(code_fingerprint(&f), saved);
         forget_fingerprint(&f);
         same();
+    }
+
+    /// When a cached fingerprint was taken (None: not cached).
+    fn cached_at(folder: &Path) -> Option<std::time::SystemTime> {
+        FINGERPRINTS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| c.get(folder).map(|(_, taken, _)| *taken))
+    }
+
+    /// Settled code is read once and then served from the cache; code
+    /// whose files are recent is read again every time.
+    #[test]
+    fn settled_code_is_hashed_once() {
+        let f = tmp("settled").join("root");
+        std::fs::create_dir_all(f.join("app")).unwrap();
+        let index = f.join("app/index.html");
+        std::fs::write(&index, "one").unwrap();
+        let fresh = openvaffel_platform::code_fingerprint(&f);
+        assert_eq!(code_fingerprint(&f), fresh);
+        let first = cached_at(&f).unwrap();
+        assert_eq!(code_fingerprint(&f), fresh);
+        assert_ne!(cached_at(&f), Some(first), "recent code is read again");
+        let old = std::time::SystemTime::now() - openvaffel_platform::STAMP_SETTLE * 10;
+        std::fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(code_fingerprint(&f), fresh);
+        let settled = cached_at(&f).unwrap();
+        assert_eq!(code_fingerprint(&f), fresh);
+        // On Unix the change time setting the time made is recent, and
+        // nothing can set it back, so the code isn't settled there yet.
+        #[cfg(not(unix))]
+        assert_eq!(cached_at(&f), Some(settled), "settled code is cached");
+        #[cfg(unix)]
+        assert_ne!(cached_at(&f), Some(settled));
     }
 
     #[test]
