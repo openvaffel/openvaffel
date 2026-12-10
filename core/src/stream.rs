@@ -230,7 +230,9 @@ pub(crate) fn send(
         Some(Msg::Failed { silent: true, .. }) => Err(Retry {
             words: format!("{who} didn't answer. Try again."),
             after: None,
-            tries: 1,
+            // The request went out and may still be running (and billed):
+            // not sent again.
+            tries: 0,
         }
         .into()),
         Some(Msg::Failed { error, .. }) => Err(Retry::soon(
@@ -375,7 +377,7 @@ pub(crate) mod tests {
         let e = send(call(&base, idle), b"{}".to_vec(), "x", &never)
             .err()
             .unwrap();
-        assert_eq!(e.downcast_ref::<Retry>().map(|r| r.tries), Some(1));
+        assert_eq!(e.downcast_ref::<Retry>().map(|r| r.tries), Some(0));
         // A line every half the limit, for three times the limit: all of it.
         let parts = (0..6).map(|i| (idle / 2, format!("data: {i}\n"))).collect();
         let base = serve_slowly(SSE, parts, Duration::ZERO);

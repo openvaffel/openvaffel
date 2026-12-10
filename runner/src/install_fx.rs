@@ -481,10 +481,10 @@ fn hold(app: &AppHandle, folder: &Path, d: Duration) -> bool {
 /// nothing if it failed, was called off or took too long.
 fn installed(app: &AppHandle, folder: &Path) -> Option<(String, String)> {
     let start = std::time::Instant::now();
-    // When the save was asked for, in the build's clock (making.json's `t`).
+    // When the save was asked for, in the build's clock (making.json's `ms`).
     let asked = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+        .map_or(0, |d| d.as_millis() as u64);
     let moved = folder.with_extension("moved");
     // When the build process last answered; a save whose build is gone
     // doesn't keep the screen dim for the whole limit.
@@ -507,9 +507,9 @@ fn installed(app: &AppHandle, folder: &Path) -> Option<(String, String)> {
         }
         let making = read_json(&folder.join("making.json"));
         // The install didn't work: the draft stays, and its window says why.
-        if making["save_error"]["t"]
+        if making["save_error"]["ms"]
             .as_u64()
-            .is_some_and(|t| t + 1 >= asked)
+            .is_some_and(|t| t >= asked)
         {
             return None;
         }

@@ -269,12 +269,13 @@ pub fn make_run(ws: &Path) -> Result<()> {
     // Held for as long as this build runs. The system lets go of it however
     // the process ends (crash, kill, restart), so OpenVaffel can tell a build
     // that's working from one that died without saying so.
-    let _alive = std::fs::OpenOptions::new()
+    let alive = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(ws.join(BUILD_LOCK))?;
-    _alive.lock()?;
+    alive.lock()?;
+    let mut alive = Some(alive);
     let _takes_changes = TakesChanges::new(ws);
     let id = ws
         .file_name()
@@ -303,7 +304,7 @@ pub fn make_run(ws: &Path) -> Result<()> {
         // The first build, or one carried on after a stop: a new app.
         build_once(ws, &id, true)?.name
     };
-    keep_or_discard(ws, &id, name)
+    keep_or_discard(ws, &id, name, &mut alive)
 }
 
 /// One run of the builder in the draft: the request in `continue.json` when
@@ -405,7 +406,12 @@ fn restore_before(ws: &Path, why: &str) -> Result<()> {
 /// Waits for the person's choice on a finished draft, then installs it (and
 /// opens it) or throws it away. A change asked for meanwhile is made first,
 /// and then it waits again.
-fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
+fn keep_or_discard(
+    ws: &Path,
+    id: &str,
+    mut name: String,
+    alive: &mut Option<std::fs::File>,
+) -> Result<()> {
     let auto = openvaffel_platform::names::var("AUTO_KEEP").is_ok();
     let info = loop {
         let chosen = if auto {
@@ -430,7 +436,25 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
         // The draft becomes the app's folder: the mark doesn't go with it.
         let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
         save_failed(ws, None);
-        match make::install_draft(ws, &chosen) {
+        // Windows won't move a folder with a file open in it: the build's
+        // lock lets go for the move, and is taken again if it fails.
+        if cfg!(windows) {
+            alive.take();
+        }
+        let installed = make::install_draft(ws, &chosen);
+        if installed.is_err() && alive.is_none() {
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(ws.join(BUILD_LOCK))
+            {
+                if f.lock().is_ok() {
+                    *alive = Some(f);
+                }
+            }
+        }
+        match installed {
             Ok(info) => break info,
             // Nothing moved: the draft waits, as it was, for another try,
             // and the window says what went wrong.
@@ -468,7 +492,12 @@ fn save_failed(ws: &Path, why: Option<&str>) {
         return;
     };
     match why {
-        Some(why) => m["save_error"] = json!({ "text": why, "t": now() }),
+        Some(why) => {
+            let ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            m["save_error"] = json!({ "text": why, "t": now(), "ms": ms });
+        }
         None if m.get("save_error").is_none() => return,
         None => {
             m.as_object_mut().map(|o| o.remove("save_error"));
@@ -606,6 +635,7 @@ mod choice_tests {
         let m = read();
         assert_eq!(m["save_error"]["text"], "Couldn't add the app");
         assert!(m["save_error"]["t"].as_u64().is_some());
+        assert!(m["save_error"]["ms"].as_u64().is_some());
         assert_eq!(
             (m["phase"].as_str(), m["name"].as_str()),
             (Some("done"), Some("Clock"))

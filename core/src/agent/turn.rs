@@ -512,9 +512,10 @@ pub(super) fn run_live(
 }
 
 /// How large (as JSON) the conversation may grow before old file bodies
-/// and pictures in it are cut down, and how large it may be after that.
-/// OpenVaffel's server takes requests up to 4 MiB.
-const HISTORY_SOFT: usize = 1_500_000;
+/// and pictures in it are cut down (well before a model's context fills),
+/// and how much text it may hold after that. OpenVaffel's server takes
+/// requests up to 4 MiB.
+const HISTORY_SOFT: usize = 600_000;
 const HISTORY_HARD: usize = 3_500_000;
 /// The longest text kept whole in agent.jsonl.
 const LOGGED: usize = 4000;
@@ -537,8 +538,13 @@ pub(super) fn text_size(v: &Value) -> usize {
 /// `v` with every string longer than `max` cut, saying how long it was.
 pub(super) fn cut_strings(v: &Value, max: usize) -> Value {
     match v {
+        // Cut short enough that, with its note, it is within `max`: cutting
+        // again leaves it as it is (and the history the model saw before).
         Value::String(t) if t.len() > max => {
-            let end = t.char_indices().nth(max).map_or(t.len(), |(i, _)| i);
+            let mut end = max.saturating_sub(40);
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
             json!(format!("{}… ({} KB in all)", &t[..end], t.len() / 1024))
         }
         Value::Array(a) => Value::Array(a.iter().map(|x| cut_strings(x, max)).collect()),
@@ -704,6 +710,10 @@ mod size_tests {
             .as_str()
             .unwrap()
             .ends_with("(48 KB in all)"));
+        // Cutting again changes nothing, multi-byte text too.
+        let once = cut_strings(&json!("é".repeat(6000)), 8000);
+        assert!(once.as_str().unwrap().len() <= 8000);
+        assert_eq!(cut_strings(&once, 8000), once);
         // Pictures don't count towards what a blind model is sent.
         let with_picture = json!([{ "type": "text", "text": "ab" }, { "type": "image", "source": { "data": big } }]);
         assert!(text_size(&with_picture) < 100);
