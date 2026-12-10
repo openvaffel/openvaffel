@@ -40,7 +40,7 @@
   const NEEDS = {
     make: ["request"], rename: ["app", "name"], change: ["app", "request"], save_change: ["app"], discard_change: ["app"],
     versions: ["app"], restore: ["app", "version"], undo: ["app"], list: [], open: ["app"], settings: [],
-    share_export: ["app"], reveal: ["app"], share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
+    share_export: ["app"], reveal: ["app"], publish: ["app", "name", "tagline", "category", "licence"], my_apps: [], share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
     explore_install: ["id", "shown"], explore_link: ["link"], models: ["provider"], connect: ["provider", "model"],
     settings_set: [], key_remove: ["provider"], limits_set: ["monthly"], account_status: [],
     sign_in_start: ["email"], sign_in_verify: ["email", "code"], oauth_providers: [], oauth_start: ["provider"],
@@ -65,6 +65,7 @@
     talk: null, talkApp: "tea-timer",
     paddleCustomer: false, // Paddle knows the account (it paid once) without it being on Pro now
     gallery: [], galleryNow: {}, // listings; the server's newer listing by id
+    mine: {}, // where each app here stands in the Gallery, by its id (core gallery `Status`)
     update: { updates: false, auto: true },
     nextDraft: 1,
     // What was asked, in order: {op, req, n} for Helper ops; {cmd, args} for the rest.
@@ -188,6 +189,15 @@
       return W.win ? { file: "C:\\Users\\ada\\Downloads\\" + a.name + ".vaffel", revealed: true } : { file: "/sharing/1/" + a.name + ".vaffel", revealed: false };
     },
     reveal: r => { if (!W.apps.some(x => x.id === r.app)) throw new Error("no app called " + r.app); return { revealed: true }; },
+    // cli/src/helper.rs `Publish`: signed out or with no name and @handle, nothing is sent.
+    publish: r => {
+      if (!W.apps.some(x => x.id === r.app)) throw new Error("no app called " + r.app);
+      if (!W.session) return { needs_sign_in: true };
+      if (!W.session.handle || !W.session.name) return { needs_profile: true };
+      W.mine[r.app] = { state: "waiting" };
+      return { sent: true, listing: r.app + "-" + W.session.handle.replace(/_/g, "-"), status: { state: "waiting" } };
+    },
+    my_apps: () => W.session ? { signed_in: true, apps: JSON.parse(JSON.stringify(W.mine)) } : { signed_in: false, apps: {} },
     share_install: r => { const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },
     explore_list: () => ({ apps: W.gallery }),
     explore_image: () => ({ src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" }),

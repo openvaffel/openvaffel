@@ -1,5 +1,5 @@
 // Home's app tiles: buttons that open their app, and a menu (Open, Share…,
-// Show in Finder) from a right-click, the "···" button or Shift+F10.
+// Publish to Gallery…, Show in Finder) from a right-click, the "···" button or Shift+F10.
 const APPS = [
   { id: "tea-timer", name: "Tea Timer", model: "openvaffel", created: 300, installed: "/Applications/Tea Timer.app", icon: null },
   { id: "notes", name: "Notes", model: "openvaffel", created: 200, installed: "/Applications/Notes.app", icon: null },
@@ -61,7 +61,7 @@ PC.test("tiles", "··· opens the menu under the tile, focus on its first item"
   await place(t, d, "top", 100);
   t.click(d.querySelector(".tmore"));
   t.ok("the menu opens", open() && t.vis("tileMenu"));
-  t.eq("its items", items().map(i => i.textContent).join(" | "), "Open | Share… | Show in Finder");
+  t.eq("its items", items().map(i => i.textContent).join(" | "), "Open | Share… | Publish to Gallery… | Show in Finder");
   t.ok("as menu items", items().every(i => i.getAttribute("role") === "menuitem"));
   t.eq("named for the app", menu().getAttribute("aria-label"), "Tea Timer");
   t.eq("focus on Open", document.activeElement, items()[0]);
@@ -117,13 +117,14 @@ PC.test("tiles", "the keyboard: Shift+F10, arrows, Home, End, Escape, Tab", with
   t.eq("ArrowDown", document.activeElement, items()[1]);
   t.key(document.activeElement, "ArrowDown");
   t.key(document.activeElement, "ArrowDown");
+  t.key(document.activeElement, "ArrowDown");
   t.eq("ArrowDown wraps", document.activeElement, items()[0]);
   t.key(document.activeElement, "ArrowUp");
-  t.eq("ArrowUp wraps", document.activeElement, items()[2]);
+  t.eq("ArrowUp wraps", document.activeElement, items()[3]);
   t.key(document.activeElement, "Home");
   t.eq("Home", document.activeElement, items()[0]);
   t.key(document.activeElement, "End");
-  t.eq("End", document.activeElement, items()[2]);
+  t.eq("End", document.activeElement, items()[3]);
   e = t.key(document.activeElement, "Escape");
   t.ok("Escape closes it", !open() && e.defaultPrevented);
   t.eq("focus back on the tile", document.activeElement, d);
@@ -173,13 +174,13 @@ PC.test("tiles", "Share that fails says why under the apps", withApps, async t =
 PC.test("tiles", "Show in Finder reveals the app; a failure says why", withApps, async t => {
   await tiles(t);
   t.click(tile("tea-timer").querySelector(".tmore"));
-  t.click(items()[2]);
+  t.click(items()[3]);
   await t.until("asks to reveal it", () => t.count("reveal") === 1);
   t.eq("that app", t.sent("reveal")[0].app, "tea-timer");
   t.eq("nothing said", t.text("appsMsg"), "");
   PCSTUB.fail("reveal", "it isn't in Applications any more");
   t.click(tile("tea-timer").querySelector(".tmore"));
-  t.click(items()[2]);
+  t.click(items()[3]);
   await t.until("says why", () => t.text("appsMsg") === "Couldn't show Tea Timer in Finder. It isn't in Applications any more");
 });
 
@@ -195,7 +196,7 @@ PC.test("tiles", "Open that fails says why under the apps", withApps, async t =>
 PC.test("tiles", "on Windows: Show in File Explorer, and Share shows the file there", W => { window.PAGECHECK_WIN = true; withApps(W); W.win = true; }, async t => {
   await tiles(t);
   t.click(tile("notes").querySelector(".tmore"));
-  t.eq("the items", items().map(i => i.textContent).join(" | "), "Open | Share… | Show in File Explorer");
+  t.eq("the items", items().map(i => i.textContent).join(" | "), "Open | Share… | Publish to Gallery… | Show in File Explorer");
   t.click(items()[1]);
   await t.until("Share exports it", () => t.count("share_export") === 1);
   await t.settle(100);
@@ -203,7 +204,7 @@ PC.test("tiles", "on Windows: Show in File Explorer, and Share shows the file th
   t.eq("and nothing said", t.text("appsMsg"), "");
   PCSTUB.fail("reveal", "it isn't there any more");
   t.click(tile("notes").querySelector(".tmore"));
-  t.click(items()[2]);
+  t.click(items()[3]);
   await t.until("a failure names File Explorer", () => t.text("appsMsg") === "Couldn't show Notes in File Explorer. It isn't there any more");
 });
 
