@@ -830,5 +830,10 @@ mod tests {
             assert!(MANAGER_PAGE.contains(hook), "manager.html lost {hook}");
         }
         assert!(!MANAGER_PAGE.contains('\u{2014}'), "manager.html has an em dash");
+        // Choices use the page's own menus: a native pop-up looks out of place in the window.
+        assert!(
+            !MANAGER_PAGE.contains("<select") && !MANAGER_PAGE.contains("el(\"select\""),
+            "manager.html has a native <select>"
+        );
     }
 }
