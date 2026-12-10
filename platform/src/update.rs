@@ -239,6 +239,11 @@ mod mac {
             let _ = std::fs::remove_dir_all(&new);
         }
         swapped?;
+        // Tests swap fake apps in temporary folders: none of them is told
+        // to Launch Services.
+        if cfg!(test) {
+            return Ok(());
+        }
         let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
             .arg("-f")
             .arg(app)
@@ -431,7 +436,7 @@ mod tests {
         std::fs::write(helpers.join("openvaffel"), marker).unwrap();
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
-            <key>CFBundleIdentifier</key><string>com.openvaffel.manager</string>
+            <key>CFBundleIdentifier</key><string>com.example.ovtest.manager</string>
             <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
         );
         std::fs::write(at.join("Contents/Info.plist"), plist).unwrap();
@@ -558,7 +563,7 @@ mod tests {
         fake_app(&other, "0.2.0", "other");
         let plist = std::fs::read_to_string(other.join("Contents/Info.plist"))
             .unwrap()
-            .replace("com.openvaffel.manager", "com.example.other");
+            .replace("com.example.ovtest.manager", "com.example.other");
         std::fs::write(other.join("Contents/Info.plist"), plist).unwrap();
         let zip2 = s.dir.join("other.zip");
         zip_of(&other, &zip2);
