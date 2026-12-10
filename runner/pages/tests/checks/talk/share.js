@@ -112,3 +112,39 @@ PC.test("talkshare", "thrown away: nothing to share", W => { W.talk = draft("don
   await t.settle(100);
   t.ok("a click does nothing", asks().length === 0 && t.count("share_export") === 0);
 });
+
+PC.test("talkshare", "after Save and Share the saved app shares itself: the bar doesn't open a second sheet", W => { W.talk = draft("done"); }, async t => {
+  await t.until("ready", () => !btn().disabled);
+  t.click(btn());
+  await t.until("it asks to save, with share", () => asks().length === 1);
+  window.__oaChose(true, "Tea Timer", true);
+  await t.until("saved", () => PCSTUB.calls("talk_choose").length === 1);
+  await become(t, draft("done", { moved: SAVED }), () => true, "it became Tea Timer");
+  await t.settle(900);
+  t.click(btn());
+  await t.settle(300);
+  t.ok("no second export or sheet", t.count("share_export") === 0 && PCSTUB.calls("share_sheet").length === 0);
+});
+
+PC.test("talkshare", "a plain Save as App, then Share: the sheet opens", W => { W.talk = draft("done"); }, async t => {
+  await t.until("ready", () => !btn().disabled);
+  t.click("tbSave");
+  await t.until("asked", () => asks().length === 1);
+  window.__oaChose(true, "Tea Timer", false);
+  await t.until("saved", () => PCSTUB.calls("talk_choose").length === 1);
+  await become(t, draft("done", { moved: SAVED }), () => !btn().disabled && btn().title === "Share", "saved, Share ready");
+  t.click(btn());
+  await t.until("the sheet opens", () => PCSTUB.calls("share_sheet").length === 1);
+});
+
+PC.test("talkshare", "Share's save card closed, then saved from the menu: Share still works", W => { W.talk = draft("done"); }, async t => {
+  await t.until("ready", () => !btn().disabled);
+  t.click(btn());
+  await t.until("it asks to save, with share", () => asks().length === 1);
+  // The card is closed; later the app is saved from Save as App in the menu bar.
+  window.__oaChose(true, "Tea Timer", false);
+  await t.until("saved", () => PCSTUB.calls("talk_choose").length === 1);
+  await become(t, draft("done", { moved: SAVED }), () => !btn().disabled && btn().title === "Share", "saved, Share ready");
+  t.click(btn());
+  await t.until("the sheet opens", () => PCSTUB.calls("share_sheet").length === 1);
+});

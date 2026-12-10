@@ -67,18 +67,33 @@ const KEEP_SHARED: std::time::Duration = std::time::Duration::from_secs(24 * 60 
 /// app and never piles up in Downloads. Folders older than a day, left by
 /// earlier shares, go first.
 pub fn export_for_sheet(app_folder: &Path, sharing: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(sharing)?;
+    // Only a real folder: never one a link has replaced.
+    if !std::fs::symlink_metadata(sharing)?.is_dir() {
+        anyhow::bail!("the sharing folder isn't a folder");
+    }
     sweep(sharing, KEEP_SHARED, std::time::SystemTime::now());
-    let dir = sharing.join(unique());
-    std::fs::create_dir_all(&dir)?;
+    // A folder of its own: `create_dir` fails rather than share one.
+    let dir = loop {
+        let dir = sharing.join(unique());
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            r => break r.map(|()| dir)?,
+        }
+    };
     export(app_folder, Some(&dir)).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&dir);
     })
 }
 
-/// Removes what in `sharing` was last changed more than `keep` before `now`.
-/// Links are removed, never followed.
+/// Removes the share folders (named by `unique`) in `sharing` last changed
+/// more than `keep` before `now`; nothing else there. Links are removed,
+/// never followed.
 fn sweep(sharing: &Path, keep: std::time::Duration, now: std::time::SystemTime) {
     for e in std::fs::read_dir(sharing).into_iter().flatten().flatten() {
+        if !is_unique_name(&e.file_name().to_string_lossy()) {
+            continue;
+        }
         let p = e.path();
         let Ok(meta) = std::fs::symlink_metadata(&p) else {
             continue;
@@ -238,6 +253,13 @@ pub fn install(r: &Received, name: &str) -> Result<make::AppInfo> {
     info.shared = true;
     make::write_info(&paths::apps().join(&info.id), &info)?;
     Ok(info)
+}
+
+/// A name `unique` makes: `<digits>-<digits>`.
+fn is_unique_name(n: &str) -> bool {
+    n.split_once('-').is_some_and(|(a, b)| {
+        !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+    })
 }
 
 fn unique() -> String {
@@ -419,19 +441,52 @@ mod tests {
     /// Only what's older than the time kept goes; links are removed, and
     /// what they point to stays.
     #[test]
+    fn share_folder_names_are_recognised() {
+        assert!(is_unique_name(&unique()));
+        for n in ["12-34", "1-2"] {
+            assert!(is_unique_name(n), "{n}");
+        }
+        for n in ["a", "12-", "-34", "12-3a", "Documents", "12-34-56", ""] {
+            assert!(!is_unique_name(n), "{n}");
+        }
+    }
+
+    /// A sharing folder that a link has replaced is refused, not written into.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_sharing_folder_is_refused() {
+        let (root, outside) = (tmp("linked"), tmp("linked-out"));
+        let sharing = root.join("sharing");
+        std::os::unix::fs::symlink(&outside, &sharing).unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("app")).unwrap();
+        assert!(export_for_sheet(&app, &sharing).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
     fn old_shares_are_cleared_and_new_ones_kept() {
         let (sharing, outside) = (tmp("sweep"), tmp("sweep-out"));
-        std::fs::create_dir_all(sharing.join("a")).unwrap();
-        std::fs::write(sharing.join("a/Tea.vaffel"), "x").unwrap();
+        std::fs::create_dir_all(sharing.join("12-34")).unwrap();
+        std::fs::write(sharing.join("12-34/Tea.vaffel"), "x").unwrap();
+        // Only share folders go: anything else in there stays.
+        std::fs::write(sharing.join("notes.txt"), "x").unwrap();
         std::fs::write(outside.join("keep.txt"), "x").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, sharing.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, sharing.join("56-78")).unwrap();
         let day = std::time::Duration::from_secs(86_400);
         let now = std::time::SystemTime::now();
         sweep(&sharing, day, now);
-        assert!(sharing.join("a/Tea.vaffel").exists());
+        assert!(sharing.join("12-34/Tea.vaffel").exists());
         sweep(&sharing, day, now + day * 2);
-        assert_eq!(std::fs::read_dir(&sharing).unwrap().count(), 0);
+        let left: Vec<_> = std::fs::read_dir(&sharing)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, ["notes.txt"]);
         assert!(outside.join("keep.txt").exists());
         // No folder yet: nothing to do.
         sweep(&sharing.join("none"), day, now);

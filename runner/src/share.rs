@@ -160,6 +160,10 @@ pub(crate) fn window_shown(app: &AppHandle, wait: Duration) {
 /// `sharing`, once links and `..` are resolved.
 pub(crate) fn exported_file(sharing: &Path, file: &Path) -> Result<PathBuf, String> {
     let refused = || "That isn't a file OpenVaffel made for sharing.".to_string();
+    // The sharing folder itself must be a real folder, not a link elsewhere.
+    if !std::fs::symlink_metadata(sharing).is_ok_and(|m| m.is_dir()) {
+        return Err(refused());
+    }
     let dir = std::fs::canonicalize(sharing).map_err(|_| refused())?;
     let file = std::fs::canonicalize(file).map_err(|_| refused())?;
     let vaffel = file
@@ -418,7 +422,9 @@ mod tests {
         assert!(exported_file(&sharing, &sharing.join("1/Link.vaffel")).is_err());
         std::fs::write(sharing.join("1/Tea.vaffel"), "x").unwrap();
         symlink(&sharing, root.join("alias")).unwrap();
-        assert!(exported_file(&root.join("alias"), &sharing.join("1/Tea.vaffel")).is_ok());
+        // A sharing folder that is itself a link is refused (it could point
+        // anywhere); a file reached through a link to the real one is fine.
+        assert!(exported_file(&root.join("alias"), &sharing.join("1/Tea.vaffel")).is_err());
         assert!(exported_file(&sharing, &root.join("alias/1/Tea.vaffel")).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }

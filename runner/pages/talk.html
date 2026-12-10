@@ -609,8 +609,9 @@ window.__oaChose = async (save, name, share) => {
   if (save) {
     chosenName = name || (S && S.making && S.making.name) || ""; chosenAt = Date.now(); render();
     // Save and Share: the new app shares itself once it opens.
+    savedToShare = !!share;
     try { await oa.choose(true, chosenName, !!share); sendErr = ""; }
-    catch (e) { chosenName = null; lastSig = ""; sendErr = "It wasn't saved. " + plainError(e && e.message || e); render(); }
+    catch (e) { chosenName = null; savedToShare = false; lastSig = ""; sendErr = "It wasn't saved. " + plainError(e && e.message || e); render(); }
   } else {
     discarding = true; render();
     try { await oa.choose(false, ""); } catch (e) { discarding = false; lastSig = ""; render(); }
@@ -638,8 +639,10 @@ $("tbSave").onclick = () => oa.ask(true);
 // finished draft opens Save as App as "Save and Share", and the new app
 // shares itself once it opens. On Windows the file goes to Downloads and
 // File Explorer shows it.
-let sharing = false;
-const shareSaved = () => !!(S && S.moved && S.moved.id);
+// `savedToShare`: the save was made with Share, so the saved app shares
+// itself; the bar doesn't open a second sheet beside it.
+let sharing = false, savedToShare = false;
+const shareSaved = () => !!(S && S.moved && S.moved.id) && !savedToShare;
 const shareFirst = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
 $("tbShare").onclick = async () => {
   if (!S || sharing) return;

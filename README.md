@@ -20,8 +20,8 @@ Choose who builds your apps:
   cost before anything is spent.
 - **AI on this computer** (Ollama, LM Studio, vLLM). Free and private; no account.
 
-The Gallery has apps others made; getting one, or publishing your own, needs an
-account. Every app published there is checked before it's listed.
+The Gallery has apps others made, each checked before it's listed; getting one
+needs an account.
 
 Status: early. Works on macOS. Windows is in preview: it builds and passes its
 tests there, but only a few people have used it yet.
