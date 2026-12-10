@@ -946,7 +946,8 @@ function askRemove(p) {
 }
 // Cancelled: back to the row's ··· button.
 function rmCancel() {
-  if ($("rmVeil").hidden) return;
+  // Not while the removal runs: its answer closes the sheet.
+  if ($("rmVeil").hidden || $("rmGo").disabled) return;
   const id = rmFor && rmFor.id; rmFor = null; shut("rmVeil");
   const b = [...$("cards").querySelectorAll(".src")].find(r => r.dataset.key === id);
   if (b) b.querySelector(".more").focus();

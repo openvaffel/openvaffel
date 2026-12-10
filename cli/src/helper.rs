@@ -700,13 +700,14 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
                 .ok_or_else(|| anyhow!("no key to remove for {provider}"))?;
             openvaffel_core::keys::remove(&provider)?;
             // Still there (from the environment, or a test setup reading the
-            // person's own item): say so, and keep building with it.
+            // person's own item, which it never removes): say so, and keep
+            // building with it.
             if p.key_env
                 .as_ref()
                 .is_some_and(|v| model::key_for(&provider, v).is_some())
             {
                 bail!(
-                    "{}'s key is still set outside OpenVaffel, so it stays in use",
+                    "{}'s key is still set elsewhere, so it stays in use",
                     p.name
                 );
             }
