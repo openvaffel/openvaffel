@@ -251,6 +251,7 @@ svg.av{border-radius:0}
 .pop svg{flex:none;opacity:.75}
 #pdMsg{text-align:left;margin:12px 0 0;min-height:0}
 #pdMsg:empty{display:none}
+#pdSign .keyline{flex-wrap:wrap}
 @media (max-width:700px){.sheet.pd{grid-template-columns:1fr}}
 /* The account: one sign-in form, moved to wherever it's asked for */
 .keyline .signin{flex:1;min-width:0}
@@ -262,6 +263,7 @@ svg.av{border-radius:0}
 .signin .usd input,.signin .usd input:focus{border:0;padding-left:0;background:transparent}
 .signin .go{min-height:34px;padding:0 16px;border-radius:10px;font-size:14px;flex:none}
 .hint.bad{color:var(--bad)}
+#pdSign .signin{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
 .sihead{margin-bottom:12px}
 .sihead b{display:block;font-size:14px;color:var(--fg)}
 .sihead span{display:block;margin-top:3px;font-size:12.5px;color:var(--mute)}
@@ -416,6 +418,7 @@ svg.av{border-radius:0}
         <button role="menuitem" id="pdCopy"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 8a2.5 2.5 0 003.5 0l2-2A2.5 2.5 0 008 2.5l-.7.7M8 6a2.5 2.5 0 00-3.5 0l-2 2A2.5 2.5 0 006 11.5l.7-.7"/></svg><span>Copy link</span></button>
       </div></div></div>
     <div class="msg" id="pdMsg"></div>
+    <div id="pdSign"></div>
   </div>
 </div></div><script>
 const $ = id => document.getElementById(id);
@@ -1365,7 +1368,7 @@ async function openExplore() {
   drawExplore();
 }
 function detail(e) {
-  if (!shown || shown.id !== e.id) menu(false);
+  if (!shown || shown.id !== e.id) { parkFrom($("pdSign")); menu(false); }
   shown = e;
   lazy($("pdShot"), e, true);
   $("pdAv").replaceChildren(avatar(e.maker)); $("pdBy").textContent = e.maker;
@@ -1390,7 +1393,7 @@ async function getApp(words) {
   const e = shown;
   if (e.app && !held) { const r = await run({ op: "open", app: e.app }); if (r.error && shown === e) say($("pdMsg"), plain(r.error), true); return; }
   if (getting.has(e.id)) return;
-  // Words held for this app stay held if its listing changed, whichever button was used.
+  // Words held for this app stay held if it can't be got yet, whichever button was used.
   const kept = held && held.id === e.id ? held : null, wasHeld = !!(words && kept), prompt = wasHeld ? kept.prompt : "";
   held = null;
   getting.add(e.id); drawGet(); say($("pdMsg"), "Downloading it and checking it…");
@@ -1407,6 +1410,7 @@ async function getApp(words) {
     return;
   }
   handled.set(e.id, Date.now());
+  parkFrom($("pdSign"));
   // The sheet may show the same app by now through another object (a link's
   // listing): it's matched by id, so its button never stays on Getting….
   if (!r.error) { for (const x of [e, shown, ...explore]) if (x && x.id === e.id) x.app = r.ok.id; drawExplore(); load(); }
@@ -1469,7 +1473,7 @@ $("pBack").onclick = () => {
   if (!$("setup").hidden) { pending = false; rowMenuClose(); $("setup").hidden = true; }
   $("explore").hidden = true; $("pBack").hidden = true; $("home").hidden = false;
 };
-$("pdClose").onclick = () => { held = null; menu(false); $("exploreVeil").hidden = true; };
+$("pdClose").onclick = () => { held = null; menu(false); parkFrom($("pdSign")); $("exploreVeil").hidden = true; };
 $("exploreVeil").onclick = e => { if (e.target === $("exploreVeil")) $("pdClose").onclick(); };
 // ---- Updates to OpenVaffel itself (docs/updates.md) -------------------------------
 let U = null, updLater = false, updBusy = false, updChecking = false;
