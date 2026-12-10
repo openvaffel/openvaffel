@@ -21,8 +21,40 @@ use crate::{check, keys, make, paths};
 pub(super) static DOING_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r#""doing"\s*:\s*"((?:[^"\\]|\\.)*)""#).expect("valid regex")
 });
-/// Starts a spending-limit error, so the column can offer a way out.
-pub const LIMIT_MARK: &str = "[limit]";
+/// A build stopped at a spending limit. Its words are shown as they are; the
+/// column learns the kind from `"limit": true` in making.json, never from a
+/// marker in the text.
+#[derive(Debug)]
+pub struct LimitReached(pub String);
+
+impl std::fmt::Display for LimitReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LimitReached {}
+
+impl LimitReached {
+    const RAISE: &'static str =
+        "Raise it in OpenVaffel: click the model name under the text box, then Spending.";
+
+    /// This month's spending, across every app, reached its limit.
+    pub fn month(spent: f64, cap: f64) -> Self {
+        Self(format!(
+            "You've used this month's spending limit (${spent:.2} of ${cap:.2}). {}",
+            Self::RAISE
+        ))
+    }
+
+    /// One app's spending reached its own limit.
+    pub fn app(spent: f64, cap: f64) -> Self {
+        Self(format!(
+            "This app used its spending limit (${spent:.2} of ${cap:.2}). {}",
+            Self::RAISE
+        ))
+    }
+}
 
 const BUILDER_MD: &str = include_str!("../../prompts/builder.md");
 
@@ -125,5 +157,30 @@ mod prompt_tests {
                 "builder.md no longer says: {mac}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::LimitReached;
+
+    #[test]
+    fn a_limit_reads_as_plain_words_and_is_known_by_its_type() {
+        for e in [
+            LimitReached::month(50.0, 50.0),
+            LimitReached::app(10.2, 10.0),
+        ] {
+            let words = e.to_string();
+            assert!(!words.contains('['), "{words}");
+            assert!(words.contains("Spending"), "{words}");
+            let err: anyhow::Error = e.into();
+            assert!(err.downcast_ref::<LimitReached>().is_some());
+            assert_eq!(err.to_string(), words);
+        }
+        assert!(LimitReached::month(50.0, 50.0)
+            .to_string()
+            .contains("($50.00 of $50.00)"));
+        let other = anyhow::anyhow!("the model refused");
+        assert!(other.downcast_ref::<LimitReached>().is_none());
     }
 }

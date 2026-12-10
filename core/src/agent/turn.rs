@@ -62,6 +62,7 @@ pub fn run_shown(
         Err(e) => {
             let stopped = e.to_string().starts_with("Stopped");
             live.set("error", json!(e.to_string()));
+            live.set("limit", json!(e.downcast_ref::<LimitReached>().is_some()));
             live.set_now("phase", json!(if stopped { "stopped" } else { "failed" }));
         }
     }
@@ -208,10 +209,10 @@ pub(super) fn run_live(
         live.set_now("step", json!(turn));
         let month = spent_this_month();
         if !free && month >= cap {
-            bail!("{LIMIT_MARK} You've reached this month's spending limit (${month:.2} of ${cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
+            return Err(LimitReached::month(month, cap).into());
         }
         if !free && job_spent >= app_cap {
-            bail!("{LIMIT_MARK} This app reached its spending limit (${job_spent:.2} of ${app_cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
+            return Err(LimitReached::app(job_spent, app_cap).into());
         }
         let mut tools = tool_schemas();
         // Big file contents stream as they're written, not in one burst at the end.

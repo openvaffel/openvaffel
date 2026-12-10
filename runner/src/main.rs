@@ -4,8 +4,9 @@
 //! changes never touch) and `notify`. When the app's file changes on disk (a
 //! change or an undo), the window reloads.
 //!
-//! Its menu has "Change This App…" (a small sheet; the Helper does the work)
-//! and "Undo Last Change", plus the standard Edit menu (copy and paste).
+//! Its menu has "Change This App…" (opens the conversation column beside the
+//! app; the Helper does the work) and "Undo Last Change", plus the standard
+//! Edit menu (copy and paste).
 //!
 //! Which app: an installed copy reads its own Info.plist (`OAAppFolder`,
 //! `CFBundleName`, `CFBundleIdentifier`, `OAHelper`, `OAManager`) and ignores
@@ -16,8 +17,8 @@
 //!
 //! The manager ("OpenVaffel" itself) is a copy with `OAManager`: its window
 //! shows the built-in list and New App page and may make apps. An ordinary
-//! app's page can't reach the Helper at all; only its change sheet can, and
-//! only for this app.
+//! app's page can't reach the Helper at all; only its conversation column can,
+//! and only for this app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::borrow::Cow;
@@ -32,7 +33,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     http, AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
-    WebviewWindowBuilder, Window, WindowEvent,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_notification::NotificationExt;
 
@@ -40,9 +41,7 @@ mod powers;
 
 /// The prebuilt Runner's id, and the one it had before the rename.
 pub(crate) use openvaffel_platform::names::RUNNER_IDS;
-pub(crate) const CHANGE_PAGE: &str = include_str!("../pages/change.html");
 pub(crate) const MANAGER_PAGE: &str = include_str!("../pages/manager.html");
-pub(crate) const VERSIONS_PAGE: &str = include_str!("../pages/versions.html");
 pub(crate) const TALK_PAGE: &str = include_str!("../pages/talk.html");
 /// OpenVaffel's install moment, drawn over its screen (install_fx.rs).
 pub(crate) const STAGE_PAGE: &str = include_str!("../pages/stage.html");
@@ -234,9 +233,7 @@ fn main() {
             // OpenVaffel's own pages: never any internet (the build preview
             // inside the manager inherits this).
             match rel {
-                "__oa/change.html" => return ok(CHANGE_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/manager.html" => return ok(MANAGER_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
-                "__oa/versions.html" => return ok(VERSIONS_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/talk.html" => return ok(TALK_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/stage.html" => return ok(STAGE_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/card.html" => return ok(CARD_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
@@ -251,7 +248,7 @@ fn main() {
         .manage(Jobs::default())
         .manage(Inbox::default())
         .manage(powers::Tray(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, close_sheet, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
+        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "change" | "versions" => show_talk(app, true),
             "share" => {
@@ -502,7 +499,7 @@ fn main() {
             let internet = tauri::menu::CheckMenuItem::with_id(h, "internet", "Allow Internet Access", !manager && powers::listed(&app.state::<App>().folder, "internet"), online(&app.state::<App>()), None::<&str>)?;
             // While an app is being made, its menu is about the draft: save it
             // as an app once it's done, or discard it.
-            let save_app = MenuItem::with_id(h, "save-app", "Save as App", false, None::<&str>)?;
+            let save_app = MenuItem::with_id(h, "save-app", if making || manager { "Save as App" } else { "Keep Changes" }, false, None::<&str>)?;
             let discard_app = MenuItem::with_id(h, "discard-app", if making || manager { "Discard" } else { "Discard Changes" }, false, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(h)?;
             let (hide, hide_others, show_all, quit) = (
