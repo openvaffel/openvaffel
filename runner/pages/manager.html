@@ -1272,12 +1272,13 @@ function drawUpdate() {
   if (u.ready) { text = u.why ? "The update didn't install last time. Restart to try again." : "A new version is ready. Restart to update."; restart = true; }
   else if (u.failed) text = "The update didn't install. Get the new version from openvaffel.com.";
   else if (u.blocked) text = "A new version is out. " + u.blocked;
+  else if (u.setup_failed) text = "OpenVaffel was updated, but setting up its window failed. Run Setup again from openvaffel.com.";
   // openvaffel.com in the text is a link to the download, whichever state says it.
   const parts = text.split("openvaffel.com");
   $("updText").textContent = parts[0];
   for (const rest of parts.slice(1)) $("updText").append(Object.assign(document.createElement("a"), { href: u.page, target: "_blank", textContent: "openvaffel.com" }), rest);
   // The reason the last try failed, on hover.
-  $("updText").title = u.why || "";
+  $("updText").title = u.why || u.setup_failed || "";
   $("updGo").hidden = !restart; $("updGo").disabled = updBusy;
   $("upd").hidden = !text || updLater;
   updRoom();

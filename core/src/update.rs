@@ -415,6 +415,16 @@ pub struct State {
     /// OpenVaffel is still older a while later, Setup didn't finish.
     #[serde(default)]
     pub installing: Option<Installing>,
+    /// `openvaffel setup` failed after Setup put this version in place
+    /// (Windows, where Setup runs silently and can't say so itself).
+    #[serde(default)]
+    pub setup_failed: Option<SetupFailed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupFailed {
+    pub version: String,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -719,9 +729,39 @@ impl Updater {
                 fail(&mut state, &i.version, SETUP_DIDNT_FINISH);
             }
         }
+        // A failed setup is told only while that version runs.
+        if state
+            .setup_failed
+            .as_ref()
+            .is_some_and(|f| release_version(&f.version) != Some(self.current.clone()))
+        {
+            state.setup_failed = None;
+        }
         if state != before {
             let _ = self.save_state(&state);
         }
+    }
+
+    /// How `openvaffel setup` went for this version: a failure is kept to
+    /// be told (`setup_failed`), a success forgets it.
+    pub fn record_setup(&self, failed: Option<&str>) {
+        let mut state = self.state();
+        let before = state.setup_failed.clone();
+        state.setup_failed = failed.map(|why| SetupFailed {
+            version: self.current.to_string(),
+            why: why.to_string(),
+        });
+        if state.setup_failed != before {
+            let _ = self.save_state(&state);
+        }
+    }
+
+    /// Why setting up this version failed, if it did.
+    pub fn setup_failed(&self) -> Option<String> {
+        self.state()
+            .setup_failed
+            .filter(|f| release_version(&f.version) == Some(self.current.clone()))
+            .map(|f| f.why)
     }
 
     /// Counts a failed install of `version`, and why. Setup didn't start,
@@ -1354,6 +1394,26 @@ mod tests {
         u.record_installing("0.2.0").unwrap();
         u.clear_installing();
         assert_eq!(u.state().installing, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_setup_is_told_while_its_version_runs() {
+        let key = TestKey::new();
+        let dir = temp("setupwin");
+        let u = Updater::new(dir.clone(), &key.public, v("0.2.0"), Platform::Windows);
+        u.record_setup(Some("the window is in use"));
+        u.tidy();
+        assert_eq!(u.setup_failed().as_deref(), Some("the window is in use"));
+        // The next version: forgotten.
+        let next = Updater::new(dir.clone(), &key.public, v("0.3.0"), Platform::Windows);
+        assert_eq!(next.setup_failed(), None);
+        next.tidy();
+        assert_eq!(u.state().setup_failed, None);
+        // A setup that works forgets it too.
+        u.record_setup(Some("x"));
+        u.record_setup(None);
+        assert_eq!(u.setup_failed(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

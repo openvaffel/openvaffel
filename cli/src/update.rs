@@ -97,13 +97,18 @@ pub fn check_now() -> Result<Value> {
 /// - `auto`: whether it checks by itself;
 /// - `ready`: a version that's downloaded and checked, for Restart;
 /// - `failed` / `why`: a version that didn't install `MAX_ATTEMPTS` times;
-/// - `blocked`: a newer version, and why it can't be installed here.
+/// - `blocked`: a newer version, and why it can't be installed here;
+/// - `setup_failed`: Setup put this version in place, but setting up its
+///   window failed (Windows), and why.
 pub fn status() -> Value {
     let auto = update::auto_checks(&paths::root());
     let Some(u) = updater() else {
         return json!({ "updates": false, "auto": auto });
     };
     let mut out = json!({ "updates": true, "auto": auto, "page": DOWNLOAD_PAGE });
+    if let Some(why) = u.setup_failed() {
+        out["setup_failed"] = json!(why);
+    }
     let state = u.state();
     match place() {
         Place::Here(_) => {
