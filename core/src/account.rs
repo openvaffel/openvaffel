@@ -190,7 +190,7 @@ impl Vault for Keychain {
     }
     fn remove(&self) {
         if let Ok(base) = base_url() {
-            crate::keys::remove(&session_item(&base))
+            crate::keys::remove_own(&session_item(&base))
         }
     }
 }
@@ -530,12 +530,13 @@ impl Shown {
     }
 }
 
-/// Get pressed in Explore: signed out, nothing happens; signed in, the get
-/// is recorded with the server, and the listing it answers with is
-/// installed by `install`, unless it isn't what the sheet showed (`Changed`:
-/// show it again, so the person sees what they'd get).
+/// Get pressed in the Gallery. No account is needed: the apps are public.
+/// Signed in, the get is recorded with the server and the listing it
+/// answers with is installed; signed out (or the session ended), the
+/// listing comes from the public catalog (`listed`). Either way `install`
+/// runs only if the listing is what the sheet showed (`Changed`: show it
+/// again, so the person sees what they'd get).
 pub enum Gate<T> {
-    NeedsSignIn,
     Changed(Box<Entry>),
     Done(T),
 }
@@ -545,6 +546,7 @@ pub fn get_app<T>(
     vault: &dyn Vault,
     id: &str,
     shown: Option<&Shown>,
+    listed: impl FnOnce() -> Result<Vec<Entry>>,
     install: impl FnOnce(&Entry) -> Result<T>,
 ) -> Result<Gate<T>> {
     let mut body = json!({ "id": id });
@@ -553,15 +555,18 @@ pub fn get_app<T>(
         body["sha256"] = json!(s.sha256);
     }
     let got = signed(vault, |s| server.post("/v1/explore/get", Some(s), body))?;
-    let Some(got) = got else {
-        return Ok(Gate::NeedsSignIn);
+    let entry = match got {
+        Some(got) => serde_json::from_value::<Entry>(got["app"].clone())
+            .ok()
+            .filter(|e| e.valid() && e.id == id)
+            .ok_or_else(|| {
+                anyhow!("The Gallery sent a listing that isn't valid, so nothing was installed.")
+            })?,
+        None => listed()?
+            .into_iter()
+            .find(|e| e.valid() && e.id == id)
+            .ok_or_else(|| anyhow!("The Gallery has no app called {id}"))?,
     };
-    let entry = serde_json::from_value::<Entry>(got["app"].clone())
-        .ok()
-        .filter(|e| e.valid() && e.id == id)
-        .ok_or_else(|| {
-            anyhow!("The Gallery sent a listing that isn't valid, so nothing was installed.")
-        })?;
     if shown.is_some_and(|s| !s.covers(&entry)) {
         return Ok(Gate::Changed(Box::new(entry)));
     }
@@ -1278,19 +1283,35 @@ mod tests {
         assert!(checkout(&server, &Memory::default()).is_err());
     }
 
+    fn no_list() -> Result<Vec<Entry>> {
+        panic!("the public list was read while signed in")
+    }
+
     #[test]
-    fn get_needs_an_account_then_records_the_get_and_installs_its_listing() {
-        // Signed out: nothing is asked, nothing installed.
+    fn get_needs_no_account_and_records_the_get_when_signed_in() {
+        // Signed out: nothing is asked of the server; the public listing is installed.
         let server = Server::at("http://127.0.0.1:1").unwrap();
+        let public = || -> Result<Vec<Entry>> {
+            Ok(vec![serde_json::from_value(listing("tally")).unwrap()])
+        };
+        let r = get_app(&server, &Memory::default(), "tally", None, public, |e| {
+            Ok(e.clone())
+        })
+        .unwrap();
+        let Gate::Done(e) = r else {
+            panic!("not installed")
+        };
+        assert_eq!(e.id, "tally");
+        // An app the public list doesn't have is refused, not installed.
         let r = get_app(
             &server,
             &Memory::default(),
-            "tally",
+            "nope",
             None,
+            public,
             |_| -> Result<()> { panic!("installed") },
-        )
-        .unwrap();
-        assert!(matches!(r, Gate::NeedsSignIn));
+        );
+        assert!(r.is_err());
 
         let (base, seen) = serve(vec![
             json_answer(
@@ -1301,7 +1322,7 @@ mod tests {
         ]);
         let server = Server::at(&base).unwrap();
         let vault = signed_in_vault();
-        let r = get_app(&server, &vault, "tally", None, |e| Ok(e.clone())).unwrap();
+        let r = get_app(&server, &vault, "tally", None, no_list, |e| Ok(e.clone())).unwrap();
         let Gate::Done(e) = r else {
             panic!("not installed")
         };
@@ -1319,18 +1340,16 @@ mod tests {
             serde_json::from_str::<Value>(&s.body).unwrap(),
             json!({ "id": "tally" })
         );
-        // An ended session: sign in again.
-        let r = get_app(&server, &vault, "tally", None, |_| -> Result<()> {
-            panic!("installed")
-        })
-        .unwrap();
-        assert!(matches!(r, Gate::NeedsSignIn));
+        // An ended session: the public listing, as when signed out.
+        let r = get_app(&server, &vault, "tally", None, public, |e| Ok(e.clone())).unwrap();
+        assert!(matches!(r, Gate::Done(_)));
         // A listing for another app is never installed.
         let r = get_app(
             &server,
             &signed_in_vault(),
             "tally",
             None,
+            no_list,
             |_| -> Result<()> { panic!("installed") },
         );
         assert!(r.is_err());
@@ -1362,7 +1381,12 @@ mod tests {
             sha256: "a".repeat(64),
             powers: vec!["internet".into()],
         };
-        let get = || get_app(&server, &vault, "tally", Some(&shown), |e| Ok(e.clone())).unwrap();
+        let get = || {
+            get_app(&server, &vault, "tally", Some(&shown), no_list, |e| {
+                Ok(e.clone())
+            })
+            .unwrap()
+        };
         assert!(matches!(get(), Gate::Done(_)));
         assert_eq!(
             serde_json::from_str::<Value>(&seen.recv().unwrap().body).unwrap(),
@@ -1484,7 +1508,7 @@ mod tests {
         assert!(m.contains(&STANDARD.to_string()));
         // The get is recorded, and the file the server's listing names comes
         // from the catalog (OPENVAFFEL_EXPLORE) and matches it.
-        let r = get_app(&server, &vault, &app, None, |e| {
+        let r = get_app(&server, &vault, &app, None, no_list, |e| {
             Ok((e.clone(), crate::explore::download(e)?))
         })
         .unwrap();
