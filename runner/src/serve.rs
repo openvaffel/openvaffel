@@ -80,15 +80,22 @@ pub(crate) const CHECK: &str = r#"
 /// for itself goes through the gate (`platform::gate`), which reaches public
 /// addresses only, as `app.fetch` does.
 pub(crate) fn policy(network: bool) -> String {
+    policy_for(crate::powers::page_web(network))
+}
+
+pub(crate) fn policy_for(web: crate::powers::PageWeb) -> String {
+    use crate::powers::PageWeb;
     let ipc = "ipc: http://ipc.localhost";
-    if network {
-        format!("default-src 'self' app: data: blob: https: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' app: data: blob:; \
+    match web {
+        PageWeb::On => format!("default-src 'self' app: data: blob: https: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' app: data: blob:; \
                  style-src 'self' app: 'unsafe-inline' https:; img-src 'self' app: data: blob: https:; font-src 'self' app: data: https:; \
-                 connect-src 'self' {ipc} https: wss:; media-src 'self' app: data: blob: https:; base-uri 'none'")
-    } else {
-        format!("default-src 'self' app: data: blob: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; \
+                 connect-src 'self' {ipc} https: wss:; media-src 'self' app: data: blob: https:; base-uri 'none'"),
+        PageWeb::Pictures => format!("default-src 'self' app: data: blob: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' app: data: blob:; \
+                 style-src 'self' app: 'unsafe-inline' https:; img-src 'self' app: data: blob: https:; font-src 'self' app: data: https:; \
+                 connect-src 'self' {ipc}; media-src 'self' app: data: blob: https:; form-action 'none'; base-uri 'none'"),
+        PageWeb::Off => format!("default-src 'self' app: data: blob: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; \
                  style-src 'self' app: 'unsafe-inline'; img-src 'self' app: data: blob:; font-src 'self' app: data:; \
-                 connect-src 'self' {ipc}; media-src 'self' app: data: blob:; form-action 'none'; base-uri 'none'")
+                 connect-src 'self' {ipc}; media-src 'self' app: data: blob:; form-action 'none'; base-uri 'none'"),
     }
 }
 

@@ -91,7 +91,6 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let network = switched_on || asks_for_internet(&dir);
     let given = Some(arg(6)).filter(|p| !p.is_empty()).map(PathBuf::from);
     let seed = seed(&parent, network, given.as_deref());
-    let csp = policy(network);
     let desk = DESK.replace("__OA_SEED__", &seed).replace(
         "__OA_GRANTS__",
         if network { "{ internet: true }" } else { "{}" },
@@ -112,6 +111,8 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let mut app = tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("app", move |_ctx, req, responder| {
             let rel = req.uri().path().trim_start_matches('/').to_string();
+            // Asked per request: a page's web waits for the rules (`page_web`).
+            let csp = policy(network);
             // The app's requests (desk.js `app.fetch`): made off this thread,
             // only when the check is online, as the real app's would be.
             if rel == "__snap/fetch" {
