@@ -21,14 +21,15 @@ To work without touching your own apps, give the build a separate setup:
 
 CI runs the same four on macOS.
 
-`scripts/page-checks.sh` checks how OpenVaffel's own window behaves
-(`runner/pages/manager.html`): it loads the page unchanged in WebKit, headless,
-with a stand-in for the Helper (`runner/pages/tests/stub.js`, which answers each
-`op` the way `cli/src/helper.rs` does), once per check in
-`runner/pages/tests/checks/`, and fails if any check does. It needs macOS and
-Xcode's command line tools; `--only <name>` runs some, `--verbose` lists all.
-A change to the window comes with checks for it; a new Helper request needs
-its fields in `stub.js` too.
+`scripts/page-checks.sh` checks how OpenVaffel's own pages behave: the main
+window (`runner/pages/manager.html`) and the column beside an app being made
+(`talk.html`). It loads each page unchanged in WebKit, headless, with a
+stand-in for the Helper and the Runner (`runner/pages/tests/stub.js`, which
+answers each `op` the way `cli/src/helper.rs` does), once per check in
+`runner/pages/tests/checks/<page>/`, and fails if any check does. It needs
+macOS and Xcode's command line tools; `--only <name>` runs some, `--verbose`
+lists all. A change to a page comes with checks for it; a new Helper request
+or Runner command needs its answer in `stub.js` too.
 
 ## Where things are
 

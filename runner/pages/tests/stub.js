@@ -1,5 +1,6 @@
 // A stand-in for the Helper and the Runner, for the page checks
-// (scripts/page-checks.sh). manager.html talks to the app only through
+// (scripts/page-checks.sh). OpenVaffel's own pages (manager.html, the main
+// window; talk.html, the column beside an app being made) talk to it only through
 // `window.oa` (runner/src/serve.rs `oa_bridge`, copied in as it is) and
 // `window.__TAURI_INTERNALS__.invoke`; this answers every command it sends
 // from a small world `W` that checks set up and change.
@@ -39,7 +40,7 @@
   const NEEDS = {
     make: ["request"], rename: ["app", "name"], change: ["app", "request"], save_change: ["app"], discard_change: ["app"],
     versions: ["app"], restore: ["app", "version"], undo: ["app"], list: [], open: ["app"], settings: [],
-    share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
+    share_export: ["app"], reveal: ["app"], share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
     explore_install: ["id", "shown"], explore_link: ["link"], models: ["provider"], connect: ["provider", "model"],
     settings_set: [], key_remove: ["provider"], limits_set: ["monthly"], account_status: [],
     sign_in_start: ["email"], sign_in_verify: ["email", "code"], oauth_providers: [], oauth_start: ["provider"],
@@ -59,6 +60,9 @@
     oauthWaiting: null, oauthState: "s1",
     badKeys: new Set(), // keys a service refuses
     apps: [], drafts: [], inbox: [], shared: {},
+    win: false, // the Helper on Windows: Share shows the file in File Explorer instead of a sheet
+    // talk.html: what `talk_state` answers (runner/src/talk.rs), and its app's id when it isn't a draft.
+    talk: null, talkApp: "tea-timer",
     gallery: [], galleryNow: {}, // listings; the server's newer listing by id
     update: { updates: false, auto: true },
     nextDraft: 1,
@@ -164,6 +168,12 @@
     },
     open: () => ({ opened: true }),
     share_peek: r => { const s = W.shared[r.file]; if (!s) throw new Error("That file isn't an app shared from OpenVaffel."); return s; },
+    share_export: r => {
+      const a = W.apps.find(x => x.id === r.app) || (W.talk && W.talk.moved && W.talk.moved.id === r.app && { name: W.talk.name });
+      if (!a) throw new Error("no app called " + r.app);
+      return W.win ? { file: "C:\\Users\\ada\\Downloads\\" + a.name + ".vaffel", revealed: true } : { file: "/sharing/1/" + a.name + ".vaffel", revealed: false };
+    },
+    reveal: r => { if (!W.apps.some(x => x.id === r.app)) throw new Error("no app called " + r.app); return { revealed: true }; },
     share_install: r => { const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },
     explore_list: () => ({ apps: W.gallery }),
     explore_image: () => ({ src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" }),
@@ -208,8 +218,27 @@
     for (const w of job.waiters.splice(0)) w();
   }
 
+  // What a page may ask (runner/src/helper.rs `vet`): the main window anything;
+  // the column over a draft only to share it once saved (the Runner names the
+  // app), over an app only its changes. Anything else is refused at the start.
+  const TALK_APP_OPS = ["change", "save_change", "discard_change", "versions", "restore", "undo"];
+  function vet(req) {
+    if (window.PC.page !== "talk") return null;
+    const making = W.talk && W.talk.mode === "making";
+    if (making && req.op === "share_export") {
+      const id = W.talk.moved && W.talk.moved.id;
+      if (!id) return "save it as an app first";
+      req.app = id; return null;
+    }
+    if (!making && TALK_APP_OPS.includes(req.op)) { req.app = W.talkApp; return null; }
+    return "not allowed";
+  }
   function start(req) {
     if (!req || typeof req !== "object" || typeof req.op !== "string") { W.problems.push("a request without an op: " + JSON.stringify(req)); return Promise.reject("bad request"); }
+    req = JSON.parse(JSON.stringify(req));
+    if (!NEEDS[req.op]) { W.problems.push("the Helper has no op called " + req.op); return Promise.resolve(failJob(req, "bad request (" + req.op + ")")); }
+    const refused = vet(req);
+    if (refused) { W.log.push({ op: req.op, req, n: W.log.length, refused }); return Promise.reject(refused); }
     const need = NEEDS[req.op];
     if (!need) { W.problems.push("the Helper has no op called " + req.op); return Promise.resolve(failJob(req, "bad request (" + req.op + ")")); }
     const missing = need.filter(k => req[k] === undefined || req[k] === null);
@@ -247,10 +276,24 @@
     draft_show: () => Promise.resolve(null),
     shared_pending: () => Promise.resolve(W.inbox.splice(0)),
     quit_for_update: () => PCSTUB.quitFails ? Promise.reject("not allowed") : Promise.resolve(null),
+    // The system share sheet at `rect` (CSS px of the page), for a file the Helper wrote.
+    share_sheet: a => {
+      const r = a.rect || {};
+      if (typeof a.file !== "string" || !["x", "y", "w", "h"].every(k => typeof r[k] === "number")) W.problems.push("share_sheet sent without a file and a rect: " + JSON.stringify(a));
+      return PCSTUB.sheetFails ? Promise.reject(PCSTUB.sheetFails) : Promise.resolve(null);
+    },
+    // The column's own (runner/src/talk.rs), answered for talk.html.
+    talk_state: () => W.talk ? Promise.resolve(JSON.parse(JSON.stringify(W.talk))) : Promise.reject("no state yet"),
+    talk_ask: () => Promise.resolve(null), talk_choose: () => PCSTUB.chooseFails ? Promise.reject(PCSTUB.chooseFails) : Promise.resolve(null), talk_note: () => Promise.resolve(null),
+    talk_continue: () => Promise.resolve(null), talk_stop: () => Promise.resolve(null), talk_code: () => Promise.resolve([]),
+    talk_close: () => Promise.resolve(null), draft_code_view: () => Promise.resolve(null), draft_full: () => Promise.resolve(null),
+    draft_home: () => Promise.resolve(null),
   };
   const PCSTUB = window.PCSTUB = {
     W, SAID, PROVIDERS,
-    rejectStart: new Set(), rejectPoll: new Set(), slowPolls: false, quitFails: false,
+    rejectStart: new Set(), rejectPoll: new Set(), slowPolls: false, quitFails: false, sheetFails: null, chooseFails: null,
+    // Calls of a Runner command, their arguments in order.
+    calls: cmd => W.cmds.filter(c => c.cmd === cmd).map(c => c.args),
     // A signed-in account (core `Summary`), with what's given changed.
     account: (o = {}) => Object.assign({ email: "ada@example.com", name: null, handle: null, plan: "free", past_due: false, left: { builds: { low: 3, high: 3 } }, pro_builds: null }, o),
     signIn: (o = {}) => { W.session = PCSTUB.account(o); },

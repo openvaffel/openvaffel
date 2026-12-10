@@ -1,13 +1,13 @@
-// pagecheck: runs the behaviour checks of OpenVaffel's main window page
-// (runner/pages/manager.html) in WebKit, headless, as scripts/page-checks.sh
-// and CI do.
+// pagecheck: runs the behaviour checks of OpenVaffel's own pages in WebKit,
+// headless, as scripts/page-checks.sh and CI do: the main window
+// (runner/pages/manager.html) and the conversation column (talk.html).
 //
-//   pagecheck <repo> [--only text] [--jobs n] [--timeout s] [--verbose] [--out file.html]
+//   pagecheck <repo> [--only text] [--jobs n] [--timeout s] [--verbose]
 //
-// It builds the page (manager.html unchanged, with runner/pages/tests/stub.js,
-// harness.js, checks/*.js and the real `oa` bridge from runner/src/serve.rs
-// inlined before it), then loads it once per check in a fresh offscreen
-// WKWebView and collects what the check reports. Exit 0 only if every check
+// For each page it builds a copy (the page unchanged, with
+// runner/pages/tests/stub.js, harness.js, checks/<page>/*.js and the real `oa`
+// bridge from runner/src/serve.rs inlined before it), then loads it once per
+// check in a fresh offscreen WKWebView and collects what the check reports. Exit 0 only if every check
 // passed (and there were some); 1 if any failed; 2 if it couldn't run.
 import Cocoa
 import WebKit
@@ -22,8 +22,8 @@ func flag(_ k: String) -> Bool { if let i = args.firstIndex(of: k) { args.remove
 func die(_ s: String) -> Never { FileHandle.standardError.write((s + "\n").data(using: .utf8)!); exit(2) }
 
 let only = opt("--only"), jobs = max(1, Int(opt("--jobs") ?? "4") ?? 4), timeout = Double(opt("--timeout") ?? "30") ?? 30
-let out = opt("--out"), verbose = flag("--verbose")
-guard args.count == 1 else { die("usage: pagecheck <repo> [--only text] [--jobs n] [--timeout s] [--verbose] [--out file.html]") }
+let verbose = flag("--verbose")
+guard args.count == 1 else { die("usage: pagecheck <repo> [--only text] [--jobs n] [--timeout s] [--verbose]") }
 let repo = URL(fileURLWithPath: args[0]).standardizedFileURL
 
 func read(_ rel: String) -> String {
@@ -57,15 +57,17 @@ func script(_ js: String, _ name: String) -> String {
     return "<script>\n\(js)\n</script>\n"
 }
 
-func buildPage() -> String {
-    let page = read("runner/pages/manager.html")
+// The pages checked: each is runner/pages/<name>.html, with its checks in checks/<name>/.
+let pageNames = ["manager", "talk"]
+
+func buildPage(_ name: String) -> String {
+    let rel = "runner/pages/\(name).html", page = read(rel)
     let anchor = "<meta charset=\"utf-8\">"
     guard count(page, anchor) == 1, count(page, "<script>") == 1, count(page, "</script>") == 1 else {
-        die("runner/pages/manager.html: expected one <meta charset=\"utf-8\">, one <script> and one </script>")
+        die("\(rel): expected one <meta charset=\"utf-8\">, one <script> and one </script>")
     }
-    let dir = repo.appendingPathComponent("runner/pages/tests/checks")
-    let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".js") }.sorted()
-    if files.isEmpty { die("no check files in runner/pages/tests/checks") }
+    let dir = repo.appendingPathComponent("runner/pages/tests/checks/\(name)")
+    let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".js") }.sorted().map { "\(name)/\($0)" }
     var head = script(read("runner/pages/tests/stub.js"), "stub.js") + script(read("runner/pages/tests/harness.js"), "harness.js")
     for f in files {
         // Each file in its own function: its names stay out of the page's, and
@@ -74,22 +76,25 @@ func buildPage() -> String {
         head += script("(() => {\n\(js)\n})();\nPC.loaded(\(String(reflecting: f)));", f)
     }
     let expected = files.map { String(reflecting: $0) }.joined(separator: ", ")
-    head += script("PC.expected = [\(expected)];\nPC.boot();", "boot") + script(bridge(), "the oa bridge")
+    head += script("PC.page = \(String(reflecting: name));\nPC.expected = [\(expected)];\nPC.boot();", "boot") + script(bridge(), "the oa bridge")
     return page.replacingOccurrences(of: anchor, with: anchor + "\n" + head)
 }
 
-let html = buildPage()
 let base = repo.appendingPathComponent("target/pagecheck", isDirectory: true)
 try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-let built = out.map { URL(fileURLWithPath: $0) } ?? base.appendingPathComponent("manager.html")
-do { try html.write(to: built, atomically: true, encoding: .utf8) } catch { die("can't write \(built.path): \(error)") }
+var html: [String: String] = [:]
+for name in pageNames {
+    html[name] = buildPage(name)
+    let built = base.appendingPathComponent("\(name).html")
+    do { try html[name]!.write(to: built, atomically: true, encoding: .utf8) } catch { die("can't write \(built.path): \(error)") }
+}
 
 // ---- Running ------------------------------------------------------------------
 
 final class Run: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    let id: String, done: (String, [String: Any]?) -> Void
+    let id: String, page: String, done: (String, [String: Any]?) -> Void
     var win: NSWindow?, view: WKWebView?, timer: Timer?, finished = false
-    init(_ id: String, done: @escaping (String, [String: Any]?) -> Void) { self.id = id; self.done = done }
+    init(_ page: String, _ id: String, done: @escaping (String, [String: Any]?) -> Void) { self.page = page; self.id = id; self.done = done }
 
     func start() {
         let cfg = WKWebViewConfiguration()
@@ -105,7 +110,7 @@ final class Run: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         w.contentView = v
         w.orderFrontRegardless()
         win = w; view = v
-        v.loadHTMLString(html, baseURL: base)
+        v.loadHTMLString(html[page]!, baseURL: base)
         timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in self?.finish(nil) }
     }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
@@ -129,13 +134,13 @@ final class Run: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 var live: [String: Run] = [:]
-var queue: [String] = [], results: [(String, [String: Any]?)] = []
+var queue: [(String, String)] = [], results: [(String, [String: Any]?)] = []
 var total = 0
 
 func next() {
     while live.count < jobs, !queue.isEmpty {
-        let id = queue.removeFirst()
-        let r = Run(id) { id, res in
+        let (page, id) = queue.removeFirst()
+        let r = Run(page, id) { id, res in
             live[id] = nil
             results.append((id, res))
             report(id, res)
@@ -173,19 +178,30 @@ func finishAll() {
         print(a.padding(toLength: 10, withPad: " ", startingAt: 0) + String(format: "%4d passed %4d failed", n.pass, n.fail))
     }
     print("\(total) scenarios, \(passedChecks) checks passed, \(failedChecks) failed")
-    print("built page: \(built.path)")
+    print("built pages: \(base.path)/{\(pageNames.joined(separator: ","))}.html")
     exit(failedChecks == 0 && passedChecks > 0 ? 0 : 1)
 }
 
-// First the list of checks (a load with no check picked), then each one.
-let lister = Run("list") { _, res in
-    guard let res = res, let ids = res["ids"] as? [String] else { die("the page didn't list its checks (a check file may not parse; open \(built.path)#list in Safari)") }
-    let errs = (res["errors"] as? [String]) ?? []
-    if !errs.isEmpty { die("the check files didn't load:\n  " + errs.joined(separator: "\n  ")) }
-    queue = ids.filter { only == nil || $0.contains(only!) }
-    total = queue.count
-    if queue.isEmpty { die("no checks match \(only ?? "")") }
-    next()
+// First each page's list of checks (a load with no check picked), then each check.
+var listing = pageNames
+func listNext() {
+    guard !listing.isEmpty else {
+        total = queue.count
+        if queue.isEmpty { die("no checks match \(only ?? "")") }
+        return next()
+    }
+    let page = listing.removeFirst()
+    let lister = Run(page, "list") { _, res in
+        live["list:" + page] = nil
+        guard let res = res, let ids = res["ids"] as? [String] else { die("\(page).html didn't list its checks (a check file may not parse; open \(base.path)/\(page).html#list in Safari)") }
+        let errs = (res["errors"] as? [String]) ?? []
+        if !errs.isEmpty { die("the check files didn't load:\n  " + errs.joined(separator: "\n  ")) }
+        if ids.isEmpty { die("\(page).html has no checks") }
+        queue += ids.filter { only == nil || $0.contains(only!) }.map { (page, $0) }
+        listNext()
+    }
+    live["list:" + page] = lister
+    lister.start()
 }
-DispatchQueue.main.async { lister.start() }
+DispatchQueue.main.async { listNext() }
 app.run()

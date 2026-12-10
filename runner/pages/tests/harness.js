@@ -2,10 +2,10 @@
 // call `PC.test(area, name, setup, body)`; tools/pagecheck loads the built page
 // once per check, fresh, with `window.PAGECHECK_PICK` naming it. `setup(W, stub)`
 // runs before manager.html's script (the Helper's world as the page starts);
-// `body(t)` runs once the page has started (its last start-up request,
-// `update_status`, answered). Each `t.ok` is one check.
+// `body(t)` runs once the page has started (the main window's last start-up
+// request, `update_status`, answered; the column's first `talk_state`). Each `t.ok` is one check.
 //
-// Opened in a browser by hand (target/pagecheck/manager.html#settings/…),
+// Opened in a browser by hand (target/pagecheck/<page>.html#<check>),
 // the hash picks the check and the results go to the console.
 (() => {
   "use strict";
@@ -100,8 +100,10 @@
     }
     const checks = [];
     const t = makeT(checks);
-    const ready = await t.wait(() => PCSTUB.W.answered.some(a => a.op === "update_status") || chosen.opts.noReady, 6000);
-    if (!ready) checks.push({ name: "the page starts (update_status answered)", pass: false, detail: "it never asked; asked: " + PCSTUB.ops().join(", ") });
+    // Started: the main window's last start-up request answered, or the column's first state.
+    const started = PC.page === "talk" ? () => PCSTUB.W.cmds.some(c => c.cmd === "talk_state") : () => PCSTUB.W.answered.some(a => a.op === "update_status");
+    const ready = await t.wait(() => started() || chosen.opts.noReady, 6000);
+    if (!ready) checks.push({ name: "the page starts", pass: false, detail: "asked: " + PCSTUB.ops().concat(PCSTUB.W.cmds.map(c => c.cmd)).join(", ") });
     else {
       await t.settle(30);
       try { await chosen.body(t); await t.settle(80); } catch (e) { checks.push({ name: "the check ran to its end", pass: false, detail: e && e.stack ? e.message + "\n" + e.stack : String(e) }); }
