@@ -32,12 +32,27 @@ pub fn clean(key: &str) -> String {
 }
 
 fn service() -> String {
+    use openvaffel_platform::names::env;
+    service_for(env("ID_PREFIX").as_deref(), env("ROOT").as_deref())
+}
+
+/// The keychain service of a setup with this id prefix and root. A test
+/// setup keeps its items apart from the real ones: one with its own id
+/// prefix, or else its own root (a root alone must not reach the person's
+/// session). Copies installed from a setup carry both, so they agree.
+fn service_for(id_prefix: Option<&str>, root: Option<&str>) -> String {
     use openvaffel_platform::names::{ID_PREFIX, OLD_ID_PREFIX};
-    // A test setup keeps its keys apart from the real ones.
-    match openvaffel_platform::names::var("ID_PREFIX") {
-        Ok(p) if p != ID_PREFIX && p != OLD_ID_PREFIX => format!("{SERVICE} ({p})"),
+    match (id_prefix, root) {
+        (Some(p), _) if p != ID_PREFIX && p != OLD_ID_PREFIX => format!("{SERVICE} ({p})"),
+        (_, Some(r)) => format!("{SERVICE} (root {r})"),
         _ => SERVICE.into(),
     }
+}
+
+/// Whether `item` is one of the account's session items, never a provider's
+/// key (`account::session_item`).
+fn is_session(item: &str) -> bool {
+    item.starts_with(crate::account::SESSION_ITEM)
 }
 
 /// Copies each provider's key from the OpenAs item to the OpenVaffel one,
@@ -104,7 +119,7 @@ fn read(service: &str, provider: &str) -> Option<String> {
 #[cfg(target_os = "macos")]
 pub fn get(provider: &str) -> Option<String> {
     // OpenVaffel's session is no provider's key (`account` reads it with `get_own`).
-    if provider == crate::account::SESSION_ITEM {
+    if is_session(provider) {
         return None;
     }
     read(&service(), provider)
@@ -185,7 +200,7 @@ fn read(service: &str, provider: &str) -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 pub fn get(provider: &str) -> Option<String> {
     // OpenVaffel's session is no provider's key (`account` reads it with `get_own`).
-    if provider == crate::account::SESSION_ITEM {
+    if is_session(provider) {
         return None;
     }
     read(&service(), provider)
@@ -238,6 +253,36 @@ mod tests {
                 .map(|(s, p, k)| ((s.to_string(), p.to_string()), k.to_string()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_test_setup_has_its_own_service() {
+        use openvaffel_platform::names::ID_PREFIX;
+        assert_eq!(service_for(None, None), SERVICE);
+        assert_eq!(service_for(Some(ID_PREFIX), None), SERVICE);
+        // Its own id prefix, as before (with or without a root).
+        assert_eq!(service_for(Some("test.x."), None), "OpenVaffel (test.x.)");
+        assert_eq!(
+            service_for(Some("test.x."), Some("/t/root")),
+            "OpenVaffel (test.x.)"
+        );
+        // A root alone: its own too, never the person's.
+        assert_eq!(
+            service_for(None, Some("/t/root")),
+            "OpenVaffel (root /t/root)"
+        );
+        assert_eq!(
+            service_for(Some(ID_PREFIX), Some("/t/root")),
+            "OpenVaffel (root /t/root)"
+        );
+    }
+
+    #[test]
+    fn session_items_are_no_providers_key() {
+        assert!(is_session("account session"));
+        assert!(is_session("account session (http://127.0.0.1:8797)"));
+        assert!(!is_session("anthropic"));
+        assert_eq!(get("account session (http://127.0.0.1:8797)"), None);
     }
 
     #[test]

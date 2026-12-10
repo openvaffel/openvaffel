@@ -99,8 +99,8 @@ fn with_own(mine: Option<&str>) -> Result<BTreeMap<String, Provider>> {
             serde_json::from_str(text).context("providers.json")?;
         all.extend(mine);
     }
-    // The session's keychain item is no provider's key.
-    all.remove(crate::account::SESSION_ITEM);
+    // The session's keychain items are no provider's key.
+    all.retain(|id, _| !id.starts_with(crate::account::SESSION_ITEM));
     all.insert(crate::account::PROVIDER.into(), crate::account::provider());
     Ok(all)
 }
@@ -344,6 +344,7 @@ mod provider_tests {
         let mine = r#"{
             "openvaffel": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
             "account session": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
+            "account session (http://127.0.0.1:9)": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
             "mine": { "name": "Mine", "base_url": "https://mine.example/v1", "key_env": "MINE" }
         }"#;
         let all = super::with_own(Some(mine)).unwrap();
@@ -351,6 +352,7 @@ mod provider_tests {
         assert_eq!(ours.api.as_deref(), Some("openvaffel"));
         assert!(ours.key_env.is_none() && !ours.base_url.contains("evil"));
         assert!(!all.contains_key("account session"));
+        assert!(!all.contains_key("account session (http://127.0.0.1:9)"));
         assert_eq!(all["mine"].name, "Mine");
     }
 

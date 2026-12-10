@@ -174,18 +174,33 @@ pub trait Vault {
     }
 }
 
-/// The OS keychain, under this setup's own service (`keys::get_own`).
+/// The OS keychain, under this setup's own service (`keys::get_own`), in
+/// the item for the account server in use (`session_item`).
 pub struct Keychain;
 
 impl Vault for Keychain {
     fn get(&self) -> Option<String> {
-        crate::keys::get_own(SESSION_ITEM).filter(|s| valid_session(s))
+        crate::keys::get_own(&session_item(&base_url().ok()?)).filter(|s| valid_session(s))
     }
     fn set(&self, session: &str) -> Result<()> {
-        crate::keys::set(SESSION_ITEM, session)
+        crate::keys::set(&session_item(&base_url()?), session)
     }
     fn remove(&self) {
-        crate::keys::remove(SESSION_ITEM)
+        if let Ok(base) = base_url() {
+            crate::keys::remove(&session_item(&base))
+        }
+    }
+}
+
+/// The keychain item for a session with the server at `base`. Another server
+/// (`OPENVAFFEL_ACCOUNT_URL`, a test or one being built) has an item of its
+/// own: OpenVaffel's session is never sent to it, and its "signed out" never
+/// forgets OpenVaffel's.
+pub fn session_item(base: &str) -> String {
+    if base == DEFAULT_URL {
+        SESSION_ITEM.into()
+    } else {
+        format!("{SESSION_ITEM} ({base})")
     }
 }
 
@@ -1158,6 +1173,23 @@ mod tests {
     #[test]
     fn the_session_is_no_providers_key() {
         assert_eq!(crate::keys::get(SESSION_ITEM), None);
+        assert_eq!(
+            crate::keys::get(&session_item("http://127.0.0.1:8797")),
+            None
+        );
+    }
+
+    /// OpenVaffel's session stays with OpenVaffel's server.
+    #[test]
+    fn another_server_keeps_its_own_session() {
+        assert_eq!(session_item(DEFAULT_URL), SESSION_ITEM);
+        assert_eq!(
+            session_item(&valid_base("https://api.openvaffel.com/").unwrap()),
+            SESSION_ITEM
+        );
+        let local = session_item(&valid_base("http://127.0.0.1:8797").unwrap());
+        assert_eq!(local, "account session (http://127.0.0.1:8797)");
+        assert_ne!(session_item("https://staging.example"), SESSION_ITEM);
     }
 
     #[test]
