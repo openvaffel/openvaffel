@@ -225,7 +225,7 @@ const sumHtml = (key, text) => {
   return `<p class="summary zoom" data-zoom="${key}" role="button" tabindex="0" aria-expanded="false">${prose(f)} <span class="more">More</span></p>`;
 };
 
-const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5" })[id] || String(id).split(":")[0].split("/").pop();
+const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || String(id).split(":")[0].split("/").pop();
 let chosenName = null;
 // What the model has thought so far in this build, folded under one line.
 // The words are gathered here as they stream; how long it thought is the
