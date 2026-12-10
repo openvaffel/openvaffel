@@ -30,9 +30,16 @@ export const ENV: Env = {
   MAX_OUTPUT_TOKENS: '1000',
   STARTER_USD: '0.6',
   DAILY_FREE_USD: '0.2',
-  PRO_MONTHLY_USD: '8',
+  PRO_BUILDS: '30',
+  PRO_BEST_BUILDS: '5',
+  BUILD_MAX_USD_BEST: '6',
+  BUILD_MAX_USD_STANDARD: '0.6',
+  PRO_MONTHLY_MAX_USD: '14',
   OVERDRAFT_USD: '0.3',
   BUILD_MINUTES: '60',
+  BUILD_RESERVE_MINUTES: '1',
+  BUILD_RESERVE_USD_BEST: '3.5',
+  BUILD_RESERVE_USD_STANDARD: '0.25',
   CALLS_AT_ONCE: '2',
   FREE_CAP_USD: '50',
 };
@@ -50,6 +57,8 @@ export interface Reply {
   gate?: Promise<unknown>;
   /** Each stream event comes this many milliseconds after the one before (the clock moves). */
   stepMs?: number;
+  /** The stream's events from the fourth on come only once this settles. */
+  pause?: Promise<unknown>;
 }
 
 export function world(over: Partial<Env> = {}) {
@@ -60,10 +69,20 @@ export function world(over: Partial<Env> = {}) {
   const t = { now: NOON };
   let reply: Reply = { json: { choices: [], usage: { prompt_tokens: 0, completion_tokens: 0 } } };
   let mailWorks = true;
+  /** More stand-ins, by exact URL (the providers' token and key endpoints). */
+  const routes = new Map<string, (init: RequestInit | undefined) => Response | Promise<Response>>();
 
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    let body: any = null;
+    if (init?.body) {
+      // JSON, or (a token endpoint's form) the text as it is.
+      try {
+        body = JSON.parse(String(init.body));
+      } catch {
+        body = String(init.body);
+      }
+    }
     const auth = new Headers(init?.headers).get('authorization');
     sent.push({ url, body, auth });
     if (url === 'https://app.loops.so/api/v1/transactional') {
@@ -81,10 +100,12 @@ export function world(over: Partial<Env> = {}) {
         const events = reply.events;
         const breaks = reply.breaks;
         const step = reply.stepMs ?? 0;
+        const pause = reply.pause;
         // One event per pull, so a caller can leave half-way.
         let i = 0;
         const stream = new ReadableStream<Uint8Array>({
-          pull(c) {
+          async pull(c) {
+            if (pause && i === 3) await pause;
             t.now += step;
             if (i < events.length) {
               const e = events[i++];
@@ -102,6 +123,8 @@ export function world(over: Partial<Env> = {}) {
       }
       return Response.json(reply.json, { headers: { 'x-provider-secret': 'no' } });
     }
+    const route = routes.get(url);
+    if (route) return route(init);
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
 
@@ -149,6 +172,7 @@ export function world(over: Partial<Env> = {}) {
     signIn,
     maker,
     reply: (r: Reply) => void (reply = r),
+    route: (url: string, f: (init: RequestInit | undefined) => Response | Promise<Response>) => void routes.set(url, f),
     mailDown: () => void (mailWorks = false),
     settled: async () => {
       while (background.length) await background.shift();

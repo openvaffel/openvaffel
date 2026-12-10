@@ -43,6 +43,11 @@ export interface Entry {
 export const LIMITS = { name: 60, tagline: 100, description: 1000, category: 30, maker: 60, licence: 40, published: 40 } as const;
 
 const CONTROL = /\p{Cc}/u;
+/** Characters that change how text reads without showing: bidi controls, zero-width space and joiners
+ *  that aren't part of emoji or scripts, the BOM, tags, interlinear annotation and other format
+ *  marks (Arabic, Syriac, Egyptian), line and paragraph separators. (ZWJ and ZWNJ
+ *  stay: emoji and some scripts need them.) */
+export const INVISIBLE = /[\u00AD\u061C\u180E\u200B\u200E\u200F\u2028-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB\u0600-\u0605\u06DD\u070F\u08E2\u{13430}-\u{1343F}\u{E0000}-\u{E007F}]/u;
 
 /** Characters, as Rust counts them (code points). */
 function chars(s: string): number {
@@ -58,9 +63,9 @@ function chars(s: string): number {
 }
 
 /** One line of plain text: not blank, at most `max` characters, no control
- *  characters. The length is checked first, so a huge value costs nothing. */
+ *  or invisible characters. The length is checked first, so a huge value costs nothing. */
 export const text = (s: unknown, max: number): s is string =>
-  typeof s === 'string' && s.length <= 2 * max && chars(s) <= max && trimSpace(s) !== '' && !CONTROL.test(s);
+  typeof s === 'string' && s.length <= 2 * max && chars(s) <= max && trimSpace(s) !== '' && !CONTROL.test(s) && !INVISIBLE.test(s);
 
 /** A listing id: lowercase letters, digits and `-`, at most 40, not starting with `-`. */
 export const validId = (id: unknown): id is string =>

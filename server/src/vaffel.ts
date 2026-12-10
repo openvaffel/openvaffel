@@ -5,6 +5,7 @@
 // nothing outside its folder.
 
 import { strictUtf8 } from './util';
+import { INVISIBLE } from './listing';
 import { unzip, ZipError } from './zip';
 
 /** Files and unpacked bytes a shared app may hold (core `share::MAX_FILES`, `MAX_BYTES * 2`). */
@@ -66,6 +67,16 @@ export async function readVaffel(bytes: Uint8Array): Promise<Vaffel> {
     .sort((a, b) => (a.name < b.name ? -1 : 1))
     .map((e) => asText(e.data, MAX_CODE_CHARS))
     .filter((t): t is string => t !== null);
+  // The name the app shows when the file is opened: no characters that hide how it reads.
+  for (const m of files.filter((e) => e.name === 'vaffel.json' || e.name === 'openas.json')) {
+    let name: unknown;
+    try {
+      name = (JSON.parse(asText(m.data) ?? '') as { name?: unknown } | null)?.name;
+    } catch {
+      name = undefined;
+    }
+    if (typeof name === 'string' && (INVISIBLE.test(name) || /\p{Cc}/u.test(name))) throw new VaffelError("This app's name has hidden characters in it.");
+  }
   const iconEntry = files.find((e) => e.name === 'icon.svg');
   const icon = iconEntry ? asText(iconEntry.data) : null;
   return { code, icon: icon !== null && icon.includes('<svg') ? icon : null };

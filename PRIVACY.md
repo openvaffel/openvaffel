@@ -9,9 +9,9 @@ these:
   results of the app to that model's provider, or to the model on your own
   computer (OpenVaffel's own model: its account server, below).
 - **OpenVaffel's account server**, only if you use it: signing in, building
-  with OpenVaffel's own model, getting or publishing apps in Explore. What
-  it keeps is in [server/PRIVACY.md](server/PRIVACY.md). Explore's list of
-  apps is read from openvaffel.com.
+  with OpenVaffel's own model, getting apps from the Gallery. What it keeps
+  is in [server/PRIVACY.md](server/PRIVACY.md). The Gallery's list of apps
+  is read from openvaffel.com.
 - **Updates.** A downloaded OpenVaffel asks GitHub (api.github.com, and
   github.com for the download) once a day whether there is a new version,
   and downloads it when there is. The request says only that it comes from

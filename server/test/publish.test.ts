@@ -519,3 +519,15 @@ describe('deleting an account', () => {
     expect((await body(await publish(w, eve, await publishForm('tide', await app())))).error.code).toBe('id_taken');
   });
 });
+
+describe('Gallery wording', () => {
+  it('names the Gallery, not Explore, when an app is not there', async () => {
+    const w = (await import('./helpers')).world();
+    const token = await w.signIn('ada@example.com');
+    const got = await w.call('POST', '/v1/explore/get', { token, body: { id: 'nope' } });
+    expect(got.status).toBe(404);
+    expect(((await got.json()) as any).error.message).toBe('The Gallery has no app by that id.');
+    const rep = await w.call('POST', '/v1/apps/nope/report', { token, body: { reason: 'bad' } });
+    expect(((await rep.json()) as any).error.message).toBe('The Gallery has no app by that id.');
+  });
+});

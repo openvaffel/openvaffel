@@ -40,7 +40,10 @@ SESSION_IDLE_DAYS = "365"
 # Per tier besides the prices: image_tokens, the most tokens one picture can
 # be; reasoning_tokens, the thinking a call may do beyond its output cap
 # (0 when the cap includes it); tokens_per_second, how fast it writes (for
-# a stream cut off before its usage report). See credits.ts.
+# a stream cut off before its usage report); long_context, for a model the
+# provider charges more once a prompt is long: {"min_prompt_tokens",
+# "input", "cached_input", "output"} (OpenRouter's pricing "overrides";
+# leave it out when there are none). See credits.ts.
 PROVIDER_BASE_URL = "https://api.example.com/v1"
 MODELS = '''{
   "openvaffel":      { "model": "CHOOSE-standard-model", "input": 0.1, "cached_input": 0.01, "output": 0.4, "pro": false,
@@ -49,20 +52,42 @@ MODELS = '''{
                        "image_tokens": 3000, "reasoning_tokens": 16000, "tokens_per_second": 60 }
 }'''
 DEFAULT_TIER = "openvaffel"
-# What a typical build costs on the standard model, only to show budgets as
-# "about N builds". PLACEHOLDER until the model is chosen.
+# What a typical build costs on the standard model, only to show Free's
+# budgets as "about N builds".
 BUILD_USD = "0.18"
 MAX_OUTPUT_TOKENS = "16000"
-# Budgets, in dollars of model cost: once at sign-up (about 3 builds), each
-# UTC day (about 1; the default of the free_daily_usd setting, which an admin
-# changes without a deploy), and Pro's each paid month (about 40-50).
+# Free's budgets, in dollars of model cost: once at sign-up (about 3
+# builds), and each UTC day (about 1; the default of the free_daily_usd
+# setting, which an admin changes without a deploy).
 STARTER_USD = "0.6"
 DAILY_FREE_USD = "0.2"
-PRO_MONTHLY_USD = "8"
+# Pro's builds each paid period, the first of them on the best tier when
+# asked for (later ones on the standard tier). Measured: a best-tier build
+# costs about $1.93 ($3.52 the most seen), a standard one about $0.03 ($0.23).
+PRO_BUILDS = "30"
+PRO_BEST_BUILDS = "5"
+# The most one Pro build may cost, in dollars, so a build gone wrong can't
+# run up a bill: once it is reached the build stops (the call that reaches
+# it may go past by its hold).
+BUILD_MAX_USD_BEST = "6"
+BUILD_MAX_USD_STANDARD = "0.6"
+# The most all of a Pro period's builds may cost together, in dollars: a
+# backstop typical use doesn't reach (five best and 25 standard builds are
+# about $10 at the measured medians, about $23 at the most seen).
+PRO_MONTHLY_MAX_USD = "14"
 # How far below zero a build already going may finish.
 OVERDRAFT_USD = "0.3"
 # ...for this long after the build's first call, in minutes.
 BUILD_MINUTES = "60"
+# A Pro build counts as going for this long after its last call began or
+# ended, in minutes: while it goes, what it may still need (its reserve
+# below, less what it spent) is kept free in Pro's month, so a new build is
+# given only if the month has room for its own reserve besides.
+BUILD_RESERVE_MINUTES = "1"
+# What is kept for a build going, in dollars: about the most one was seen to
+# cost. The month itself is never overspent whatever this is.
+BUILD_RESERVE_USD_BEST = "3.5"
+BUILD_RESERVE_USD_STANDARD = "0.25"
 # Calls to the model one account may have running at once (a build makes
 # one at a time; two lets two builds run side by side).
 CALLS_AT_ONCE = "2"

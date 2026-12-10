@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { aboutBuilds } from '../src/account';
 import { refreshDaily } from '../src/credits';
-import { BUSY, FREE_CAP, FREE_USED, PRO_ONLY, PRO_USED, relay } from '../src/proxy';
+import { BUSY, FREE_CAP, FREE_USED, PRO_ONLY, relay } from '../src/proxy';
 import { ENV, world, type World } from './helpers';
 
 const body = async (r: Response) => (await r.json()) as any;
@@ -11,7 +11,7 @@ const USAGE = { prompt_tokens: 10_000, completion_tokens: 1_000 };
 const COST = 14_000;
 const DAILY = 200_000;
 const STARTER = 600_000;
-const MONTH = 8_000_000;
+const MONTH = 14_000_000;
 const FLOOR = -300_000;
 const TODAY = '2026-12-10';
 
@@ -29,8 +29,11 @@ async function budgets(w: World, email: string, o: { starter?: number; daily?: n
       .run();
 }
 const spent = async (w: World) => (await w.env.DB.prepare("SELECT micro_usd FROM spend WHERE scope = 'free'").first<{ micro_usd: number }>())?.micro_usd ?? 0;
+/** Pro, in a paid period that began ten days ago, with `month` left of its cost backstop. */
 const makePro = (w: World, email: string, month = MONTH) =>
-  w.env.DB.prepare("UPDATE accounts SET plan = 'pro', pro_until = ?, monthly_micro = ? WHERE email = ?").bind(w.t.now + 20 * 86_400_000, month, email).run();
+  w.env.DB.prepare("UPDATE accounts SET plan = 'pro', pro_until = ?, period_start = ?, monthly_micro = ? WHERE email = ?")
+    .bind(w.t.now + 20 * 86_400_000, w.t.now - 10 * 86_400_000, month, email)
+    .run();
 const complete = (w: World, token: string, b: unknown = ask, headers?: Record<string, string>) => w.call('POST', '/v1/chat/completions', { token, body: b, headers });
 const build = (id: string) => ({ 'openvaffel-build': id });
 const bytes = (b: unknown) => new TextEncoder().encode(JSON.stringify(b)).length;
@@ -82,6 +85,34 @@ describe('the model endpoint', () => {
     await w.settled();
   });
 
+  it('passes on only the fields a message and its parts have in OpenAI\'s format, so no cache writes or audio ride along', async () => {
+    const w = world();
+    const token = await w.signIn('ada@example.com');
+    const pic = `data:image/png;base64,${'A'.repeat(8)}`;
+    const sentMessages = [
+      { role: 'system', content: 'Be brief.', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      {
+        role: 'user',
+        name: 'ada',
+        audio: { id: 'x' },
+        content: [
+          { type: 'text', text: 'this', cache_control: { type: 'ephemeral', ttl: '1h' } },
+          { type: 'image_url', image_url: { url: pic, detail: 'low', extra: 1 }, cache_control: { type: 'ephemeral' } },
+        ],
+      },
+      { role: 'assistant', content: null, reasoning_details: [{ x: 1 }], tool_calls: [{ id: 'c1', type: 'function', function: { name: 'f', arguments: '{}' }, cache_control: {} }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'done', cache_control: { type: 'ephemeral' } },
+    ];
+    w.reply({ json: { choices: [], usage: USAGE } });
+    expect((await complete(w, token, { ...ask, messages: sentMessages })).status).toBe(200);
+    expect(w.sent.at(-1)!.body.messages).toEqual([
+      { role: 'system', content: 'Be brief.' },
+      { role: 'user', name: 'ada', content: [{ type: 'text', text: 'this' }, { type: 'image_url', image_url: { url: pic, detail: 'low' } }] },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'f', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'done' },
+    ]);
+  });
+
   it('meters a call by its tokens, from the sign-up budget first, then today’s', async () => {
     const w = world();
     const token = await w.signIn('ada@example.com');
@@ -112,8 +143,7 @@ describe('the model endpoint', () => {
     expect((await me()).daily_usd).toBe(0.2);
     await budgets(w, 'ada@example.com', { starter: 0 });
     expect((await me()).left).toEqual({ usd: { month: 0, today: 0.2, starter: 0, total: 0.2 }, builds: { low: 1, high: 2 } });
-    // Pro's $8 at $0.18 a build: about 40-50.
-    expect(aboutBuilds(ENV, MONTH)).toEqual({ low: 40, high: 50 });
+    expect(aboutBuilds(ENV, 8_000_000)).toEqual({ low: 40, high: 50 });
     expect(aboutBuilds(ENV, 0)).toEqual({ low: 0, high: 0 });
   });
 
@@ -154,7 +184,8 @@ describe('the model endpoint', () => {
     expect((await body(res)).error).toMatchObject({ code: 'out_of_credits', message: FREE_USED });
     expect(w.sent).toHaveLength(1); // only the sign-in mail
     await makePro(w, 'ada@example.com', 0);
-    expect((await body(await complete(w, token))).error).toMatchObject({ code: 'out_of_credits', message: PRO_USED });
+    // Pro: its month's cost backstop is spent.
+    expect((await body(await complete(w, token))).error.code).toBe('pro_budget_used');
   });
 
   it('starts a call only when a budget can hold the most it can cost, pictures included', async () => {
@@ -304,22 +335,48 @@ describe('the model endpoint', () => {
     await w.settled();
   });
 
-  it('charges a stream the caller left for the tokens it used, and frees its slot at once', async () => {
+  it('charges a stream the caller left for the tokens it used, and keeps its slot until the provider has ended', async () => {
     const w = world({ CALLS_AT_ONCE: '1' });
     const token = await w.signIn('ada@example.com');
     const events = [...Array.from({ length: 5 }, () => ({ choices: [{ delta: { content: 'x'.repeat(30) } }] })), { choices: [], usage: USAGE }];
-    w.reply({ events });
+    let go!: () => void;
+    w.reply({ events, pause: new Promise<void>((r) => (go = r)) });
     const res = await complete(w, token, { ...ask, stream: true });
     const reader = res.body!.getReader();
     await reader.read();
     await reader.cancel();
-    // A new call needn't wait for the drain.
     await new Promise((r) => setTimeout(r, 10));
+    // The provider is still writing: leaving doesn't free the slot for another call.
     w.reply({ json: { choices: [], usage: USAGE } });
-    expect((await complete(w, token)).status).toBe(200);
+    const busy = await complete(w, token);
+    expect(busy.status).toBe(429);
+    expect((await body(busy)).error.code).toBe('busy');
+    go();
     await w.settled();
+    expect((await complete(w, token)).status).toBe(200);
     // The rest was read without the caller, for its usage report: exactly what it cost.
     expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - 2 * COST);
+  });
+
+  it("can't be run past the free cap by many accounts calling at once", async () => {
+    const w = world({ FREE_CAP_USD: '0.05', CALLS_AT_ONCE: '50' });
+    const tokens: string[] = [];
+    for (let i = 0; i < 20; i++) tokens.push(await w.signIn(`u${i}@example.com`, `198.51.100.${i}`));
+    // Each call costs about what it holds.
+    const small = { prompt_tokens: 100, completion_tokens: 1000 };
+    let open!: () => void;
+    w.reply({ json: { choices: [], usage: small }, gate: new Promise<void>((r) => (open = r)) });
+    const calls = tokens.map((t) => complete(w, t));
+    await new Promise((r) => setTimeout(r, 50));
+    open();
+    const statuses = await Promise.all(calls.map((c) => c.then((r) => r.status)));
+    await w.settled();
+    const ran = statuses.filter((s) => s === 200).length;
+    expect(ran).toBeGreaterThan(0);
+    expect(ran).toBeLessThan(20);
+    // At most one call's worth past the cap.
+    expect(await spent(w)).toBeLessThanOrEqual(50_000 + holdOf(ask));
+    expect(await spent(w)).toBe(ran * (100 + 4000));
   });
 
   it('charges a stream cut off before its usage for its input and the more of what came and what it could write in the time', async () => {

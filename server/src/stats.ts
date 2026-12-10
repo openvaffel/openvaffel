@@ -9,7 +9,7 @@
 //   pro_micro_usd     what Pro use cost
 //   pro_new           subscriptions that became Pro
 //   pro_cancelled     subscriptions that went back to Free
-//   explore_gets      apps got from Explore (an account, app and day count once)
+//   explore_gets      apps got from the Gallery (an account, app and day count once)
 //   second_build      accounts that made their 2nd build
 //   third_build       accounts that made their 3rd build
 

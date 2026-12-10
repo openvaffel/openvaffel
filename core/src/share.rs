@@ -271,11 +271,14 @@ fn unique() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX - 1));
-    let n = LAST
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
-            Some(now.max(last.saturating_add(1)))
-        })
-        .map_or(now, |last| now.max(last.saturating_add(1)));
+    let mut last = LAST.load(Ordering::Acquire);
+    let n = loop {
+        let n = now.max(last.saturating_add(1));
+        match LAST.compare_exchange_weak(last, n, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break n,
+            Err(seen) => last = seen,
+        }
+    };
     format!("{}-{n}", std::process::id())
 }
 
