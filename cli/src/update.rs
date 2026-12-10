@@ -112,7 +112,7 @@ pub fn status() -> Value {
     let state = u.state();
     match place() {
         Place::Here(_) => {
-            if let Some(s) = u.staged() {
+            if let Some(s) = staged_for_status(&u) {
                 let version = s.version.to_string();
                 let tried = state.attempts.get(&version).cloned().unwrap_or_default();
                 if tried.count >= MAX_ATTEMPTS {
@@ -138,6 +138,56 @@ pub fn status() -> Value {
         }
         Place::NotUpdated => {}
     }
+    out
+}
+
+/// `u.staged()` for `status`, which the window asks every two minutes:
+/// checked again (signature and the whole file's hash) only when a file in
+/// the version folders changed (name, size, time or inode). Restart and
+/// installing always check afresh.
+fn staged_for_status(u: &Updater) -> Option<update::Staged> {
+    type Seen = (Vec<(String, u64, i128, u64)>, Option<update::Staged>);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let now = files_of(&u.dir);
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((files, staged)) = seen.as_ref() {
+        if *files == now {
+            return staged.clone();
+        }
+    }
+    let staged = u.staged();
+    *seen = Some((now, staged.clone()));
+    staged
+}
+
+/// Every file one level inside `dir`'s folders: its path, size, change time
+/// and inode.
+fn files_of(dir: &Path) -> Vec<(String, u64, i128, u64)> {
+    let mut out = Vec::new();
+    for folder in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(folder.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(m) = std::fs::symlink_metadata(f.path()) else {
+                continue;
+            };
+            let changed = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(-1, |d| d.as_nanos() as i128);
+            #[cfg(unix)]
+            let ino = std::os::unix::fs::MetadataExt::ino(&m);
+            #[cfg(not(unix))]
+            let ino = 0;
+            out.push((f.path().display().to_string(), m.len(), changed, ino));
+        }
+    }
+    out.sort();
     out
 }
 
@@ -284,4 +334,26 @@ pub fn verify_release(manifest: &Path, signature: &Path, file: &Path) -> Result<
     update::check_payload(&mut std::fs::File::open(file)?, &m)?;
     eprintln!("{} {} is signed with the update key.", m.file, m.version);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::files_of;
+
+    #[test]
+    fn a_changed_or_new_file_in_a_version_folder_is_seen() {
+        let dir = std::env::temp_dir().join(format!("ov-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("0.2.0")).unwrap();
+        std::fs::write(dir.join("0.2.0/OpenVaffel-mac.zip"), b"app").unwrap();
+        let first = files_of(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(files_of(&dir), first);
+        std::fs::write(dir.join("0.2.0/OpenVaffel-mac.zip"), b"other app").unwrap();
+        assert_ne!(files_of(&dir), first);
+        let second = files_of(&dir);
+        std::fs::write(dir.join("0.2.0/manifest.json"), b"{}").unwrap();
+        assert_ne!(files_of(&dir), second);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
