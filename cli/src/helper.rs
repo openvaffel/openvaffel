@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
+use openvaffel_core::account::{self, Vault};
 use openvaffel_core::{explore, make, model, paths};
 use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
@@ -277,6 +278,27 @@ pub enum Request {
         monthly: f64,
         per_app: f64,
     },
+    /// The account (`core::account`), for OpenVaffel's window only. Whether
+    /// a session is kept here, without asking the server.
+    AccountStatus,
+    /// Mail a sign-in code.
+    SignInStart {
+        email: String,
+    },
+    /// The code: the session is kept in the keychain, never answered.
+    SignInVerify {
+        email: String,
+        code: String,
+    },
+    SetProfile {
+        name: String,
+        handle: String,
+    },
+    SignOut,
+    /// Who, the plan, and about how many builds are left.
+    AccountSummary,
+    /// A checkout for Pro, opened in the default browser.
+    ProCheckout,
 }
 
 impl Request {
@@ -304,6 +326,13 @@ impl Request {
             Request::Connect { .. } => "connect",
             Request::SettingsSet { .. } => "settings_set",
             Request::LimitsSet { .. } => "limits_set",
+            Request::AccountStatus => "account_status",
+            Request::SignInStart { .. } => "sign_in_start",
+            Request::SignInVerify { .. } => "sign_in_verify",
+            Request::SetProfile { .. } => "set_profile",
+            Request::SignOut => "sign_out",
+            Request::AccountSummary => "account_summary",
+            Request::ProCheckout => "pro_checkout",
         }
     }
 
@@ -390,11 +419,17 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::Settings => {
             let s = model::settings();
-            // Whether a key is set, never the key.
+            let signed_in = account::signed_in(&account::Keychain);
+            // Whether a key is set, never the key. OpenVaffel's own model
+            // has none: it needs a session.
             let providers: Vec<Value> = model::providers()?
                 .into_iter()
                 .map(|(id, p)| {
-                    let has_key = p.key_env.as_ref().map(|v| model::key_for(&id, v).is_some()).unwrap_or(true);
+                    let has_key = if id == account::PROVIDER {
+                        signed_in
+                    } else {
+                        p.key_env.as_ref().map(|v| model::key_for(&id, v).is_some()).unwrap_or(true)
+                    };
                     json!({ "id": id, "name": p.name, "needs_key": p.key_env.is_some(), "has_key": has_key,
                             "base_url": p.base_url, "kind": p.kind, "key_url": p.key_url })
                 })
@@ -407,7 +442,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(
                 json!({ "provider": s.provider, "build_model": s.build_model, "providers": providers, "ready": ready,
                        "first_run": !configured, "monthly_limit": s.monthly_limit, "app_limit": s.app_limit,
-                       "spent_this_month": openvaffel_core::agent::spent_this_month() }),
+                       "spent_this_month": openvaffel_core::agent::spent_this_month(), "signed_in": signed_in }),
             )
         }
         Request::SharePeek { file } => {
@@ -446,10 +481,16 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::ExploreInstall { id, prompt } => {
             let words = explore::clean_words(&prompt)?;
-            let info = explore::install(&id)?;
-            // Installed either way; the window may still fail to open.
-            let opened = open_with_words(&info, &words).is_ok();
-            Ok(json!({ "id": info.id, "name": info.name, "opened": opened }))
+            let server = account::Server::current()?;
+            match account::get_app(&server, &account::Keychain, &id, explore::install_listed)? {
+                // The window signs in, then presses Get again.
+                account::Gate::NeedsSignIn => Ok(json!({ "needs_sign_in": true })),
+                account::Gate::Done(info) => {
+                    // Installed either way; the window may still fail to open.
+                    let opened = open_with_words(&info, &words).is_ok();
+                    Ok(json!({ "id": info.id, "name": info.name, "opened": opened }))
+                }
+            }
         }
         Request::ExploreLink { link } => {
             let link = explore::Link::parse(&link)?;
@@ -469,6 +510,15 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::Models { provider, key } => {
             // The ids a provider offers, with this key (or the saved one); never the key itself.
+            if provider == account::PROVIDER {
+                // The tiers this account may use.
+                return Ok(
+                    match account::models(&account::Server::current()?, &account::Keychain)? {
+                        Some(m) => json!({ "models": m }),
+                        None => json!({ "models": [], "message": account::SIGNED_OUT }),
+                    },
+                );
+            }
             let p = model::providers()?
                 .get(&provider)
                 .cloned()
@@ -498,6 +548,25 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             // Try the provider with this key (or the saved one) and model;
             // save both only if it answers.
             let model_id = model_id.trim().to_string();
+            if provider == account::PROVIDER {
+                // No key and no trial request (that would spend a build):
+                // signed in, and a tier this account may use.
+                let offered = account::models(&account::Server::current()?, &account::Keychain)?;
+                let refused = match offered {
+                    None => Some(account::SIGNED_OUT),
+                    Some(m) if m.contains(&model_id) => None,
+                    Some(_) if model_id == account::BEST => Some(account::PRO_ONLY),
+                    Some(_) => Some("OpenVaffel doesn't offer that model."),
+                };
+                if let Some(why) = refused {
+                    return Ok(json!({ "connected": false, "message": why }));
+                }
+                let mut s = model::settings();
+                s.provider = provider;
+                s.build_model = model_id;
+                model::save_settings(&s)?;
+                return Ok(json!({ "connected": true }));
+            }
             let fresh = typed_key(key);
             let p = model::providers()?
                 .get(&provider)
@@ -551,6 +620,40 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             s.app_limit = per_app;
             model::save_settings(&s)?;
             Ok(json!({ "saved": true }))
+        }
+        Request::AccountStatus => {
+            Ok(json!({ "signed_in": account::signed_in(&account::Keychain) }))
+        }
+        Request::SignInStart { email } => {
+            account::start(&account::Server::current()?, &email)?;
+            Ok(json!({ "sent": true }))
+        }
+        Request::SignInVerify { email, code } => {
+            let server = account::Server::current()?;
+            let (a, created) = account::verify(&server, &account::Keychain, &email, &code)?;
+            let mut v = a.view();
+            v["created"] = json!(created);
+            Ok(v)
+        }
+        Request::SetProfile { name, handle } => {
+            let server = account::Server::current()?;
+            Ok(account::set_profile(&server, &account::Keychain, &name, &handle)?.view())
+        }
+        Request::SignOut => {
+            let revoked = account::sign_out(&account::Server::current()?, &account::Keychain);
+            Ok(json!({ "signed_in": account::Keychain.get().is_some(), "revoked": revoked }))
+        }
+        Request::AccountSummary => {
+            let server = account::Server::current()?;
+            Ok(match account::summary(&server, &account::Keychain)? {
+                Some(a) => a.view(),
+                None => json!({ "signed_in": false }),
+            })
+        }
+        Request::ProCheckout => {
+            let url = account::checkout(&account::Server::current()?, &account::Keychain)?;
+            openvaffel_platform::open_url(&url);
+            Ok(json!({ "url": url }))
         }
     }
 }
@@ -925,5 +1028,30 @@ mod tests {
         }
         assert!(allowed(&Caller::Manager, "make", None));
         assert!(allowed(&Caller::Owner, "settings_set", None));
+    }
+
+    #[test]
+    fn only_openvaffels_window_may_use_the_account() {
+        let ops = [
+            json!({ "op": "account_status" }),
+            json!({ "op": "sign_in_start", "email": "a@b.co" }),
+            json!({ "op": "sign_in_verify", "email": "a@b.co", "code": "123456" }),
+            json!({ "op": "set_profile", "name": "Ada", "handle": "ada" }),
+            json!({ "op": "sign_out" }),
+            json!({ "op": "account_summary" }),
+            json!({ "op": "pro_checkout" }),
+            json!({ "op": "explore_install", "id": "plants" }),
+        ];
+        let app = Caller::App("plants".into());
+        for req in ops {
+            let r: Request = serde_json::from_value(req.clone()).unwrap();
+            assert_eq!(r.op(), req["op"], "{req}");
+            assert!(!allowed(&app, r.op(), r.app()), "{req}");
+            assert!(allowed(&Caller::Manager, r.op(), r.app()), "{req}");
+            // Refused before anything runs (no keychain, no server).
+            let say = |_: &str| {};
+            let e = handle(&app, &req, &make::Events::lines(&say)).unwrap_err();
+            assert_eq!(e.to_string(), format!("not allowed: {}", r.op()));
+        }
     }
 }

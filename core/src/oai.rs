@@ -25,6 +25,9 @@ pub struct Oai {
     /// Whether the model is served from elsewhere through the local server
     /// (Ollama's cloud models: `…:cloud`, `…-cloud` tags).
     forwarded: bool,
+    /// OpenVaffel's own model (`account`): the build's id, sent with each
+    /// call. Its server meters the calls and refuses them in its own codes.
+    build: Option<String>,
 }
 
 /// $ per million tokens (input, output) for a model. On the Hugging Face
@@ -240,7 +243,20 @@ impl Oai {
     /// A model served from this computer (nothing sent leaves it). A local
     /// server passing a cloud model on doesn't count.
     pub fn is_local(&self) -> bool {
-        local_base(&self.base) && !self.forwarded
+        self.build.is_none() && local_base(&self.base) && !self.forwarded
+    }
+
+    /// OpenVaffel's own model, metered by its server.
+    pub fn is_account(&self) -> bool {
+        self.build.is_some()
+    }
+
+    /// OpenVaffel's own model at `base` (`account::Server::model_base`),
+    /// with the account's session as the key, for the build `build`.
+    pub fn for_account(base: String, session: String, model: &str, build: &str) -> Self {
+        let mut o = Oai::new(base, session, model);
+        o.build = Some(build.to_string());
+        o
     }
 
     pub fn new(base: String, key: String, model: &str) -> Self {
@@ -258,26 +274,35 @@ impl Oai {
             vision,
             price,
             forwarded: forwarded(model),
+            build: None,
         }
     }
 
     /// One streamed turn. `body` is a Messages-API request.
     pub fn turn(&self, body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<Turn> {
         let req = to_chat(&body, self.vision);
-        let mut resp = self
+        let mut call = self
             .agent
             .post(&format!(
                 "{}/chat/completions",
                 self.base.trim_end_matches('/')
             ))
             .header("content-type", "application/json")
-            .header("authorization", &format!("Bearer {}", self.key))
-            .send_json(&req)
-            .context("calling the model")?;
+            .header("authorization", &format!("Bearer {}", self.key));
+        if let Some(b) = &self.build {
+            call = call.header("OpenVaffel-Build", b);
+        }
+        let mut resp = call.send_json(&req).context("calling the model")?;
         let status = resp.status().as_u16();
         if status != 200 {
             let t = resp.body_mut().read_to_string().unwrap_or_default();
             let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+            if self.is_account() {
+                bail!(
+                    "{}",
+                    crate::account::model_refusal(status, &v, || crate::account::is_pro(&self.key))
+                );
+            }
             let msg = v
                 .pointer("/error/message")
                 .or_else(|| v.get("error"))
@@ -404,11 +429,17 @@ impl Oai {
             .get("prompt_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let usage = json!({
+        let mut counted = json!({
             "input_tokens": prompt.saturating_sub(cached),
             "cache_read_input_tokens": cached,
             "output_tokens": usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
         });
+        // What the call cost, in dollars, when the server says (OpenRouter,
+        // and OpenVaffel's model if its provider reports it).
+        if let Some(c) = usage.get("cost").filter(|c| c.is_number()) {
+            counted["cost"] = c.clone();
+        }
+        let usage = counted;
         Ok(Turn {
             content,
             stop_reason,
@@ -565,6 +596,57 @@ mod tests {
             "qwen3:14b"
         )
         .is_local());
+    }
+
+    #[test]
+    fn openvaffels_model_gets_each_builds_id_and_its_refusals_in_words() {
+        use crate::account::test_server::serve;
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"cost\":0.001}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let refused = json!({ "error": { "code": "free_cap", "message": "x" } }).to_string();
+        let (base, seen) = serve(vec![
+            (200, "text/event-stream", sse.into()),
+            (200, "text/event-stream", sse.into()),
+            (200, "text/event-stream", sse.into()),
+            (402, "application/json", refused),
+        ]);
+        let body =
+            json!({ "model": "openvaffel", "messages": [{ "role": "user", "content": "hi" }] });
+        let session = "ab".repeat(32);
+        let ours = Oai::for_account(
+            format!("{base}/v1"),
+            session.clone(),
+            "openvaffel",
+            "build-1",
+        );
+        // A local test server is still not "on this computer" for the checks.
+        assert!(ours.is_account() && !ours.is_local());
+        for _ in 0..2 {
+            let t = ours.turn(body.clone(), &mut |_| Ok(())).unwrap();
+            assert_eq!(t.usage["cost"], json!(0.001));
+            let r = seen.recv().unwrap();
+            assert_eq!(r.path, "/v1/chat/completions");
+            // Every call of the build carries the same id.
+            assert_eq!(r.header("openvaffel-build"), Some("build-1"));
+            assert_eq!(
+                r.header("authorization"),
+                Some(format!("Bearer {session}").as_str())
+            );
+        }
+        // Your own provider never gets it.
+        let mine = Oai::new(format!("{base}/v1"), "key".into(), "m");
+        assert!(!mine.is_account());
+        mine.turn(body.clone(), &mut |_| Ok(())).unwrap();
+        assert_eq!(seen.recv().unwrap().header("openvaffel-build"), None);
+        // A refusal in OpenVaffel's words, not the provider's.
+        let e = ours.turn(body, &mut |_| Ok(())).err().unwrap().to_string();
+        assert_eq!(
+            e,
+            "Free builds are taken for today. Get Pro, or use your own key."
+        );
     }
 
     #[test]

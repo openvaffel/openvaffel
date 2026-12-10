@@ -287,9 +287,13 @@ summary: {}", f.summary);
                 println!("{}  v{}  {}  ({})", e.id, e.version, e.name, e.powers.join(", "));
             }
         }
+        // Like Get in OpenVaffel's window: it needs the account signed in there.
         ["explore-install", id] => {
-            let info = openvaffel_core::explore::install(id)?;
-            println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default());
+            use openvaffel_core::account;
+            match account::get_app(&account::Server::current()?, &account::Keychain, id, openvaffel_core::explore::install_listed)? {
+                account::Gate::NeedsSignIn => anyhow::bail!("Getting apps from Explore needs an account. Sign in in OpenVaffel's window first."),
+                account::Gate::Done(info) => println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default()),
+            }
         }
         // What the Helper would do with a link from the website, changing
         // nothing: open an unchanged copy with the words, or offer the

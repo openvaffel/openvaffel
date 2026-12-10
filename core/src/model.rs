@@ -81,7 +81,8 @@ pub fn save_settings(s: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// The presets, with any of the user's own (`<root>/providers.json`) on top.
+/// The presets, with any of the user's own (`<root>/providers.json`) on top,
+/// and OpenVaffel's own model, which no file can replace.
 pub fn providers() -> Result<BTreeMap<String, Provider>> {
     let mut all: BTreeMap<String, Provider> = serde_json::from_str(PRESETS)?;
     if let Ok(text) = std::fs::read_to_string(paths::root().join("providers.json")) {
@@ -89,6 +90,7 @@ pub fn providers() -> Result<BTreeMap<String, Provider>> {
             serde_json::from_str(&text).context("providers.json")?;
         all.extend(mine);
     }
+    all.insert(crate::account::PROVIDER.into(), crate::account::provider());
     Ok(all)
 }
 

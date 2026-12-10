@@ -280,18 +280,21 @@ fn verify(entry: &Entry, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Installs the listed app `id`: downloads its file, checks it against the
-/// listing, then installs it like any shared app, recording where it came from.
-pub fn install(id: &str) -> Result<make::AppInfo> {
-    let (source, apps) = list()?;
-    let entry = apps
-        .into_iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| anyhow!("Explore has no app called {id}"))?;
+/// Installs the app `entry` lists: downloads its file from the catalog,
+/// checks it against the listing, then installs it like any shared app,
+/// recording where it came from. Get goes through `account::get_app`,
+/// which asks the account server for the listing first.
+pub fn install_listed(entry: &Entry) -> Result<make::AppInfo> {
+    install_verified(entry, &download(entry)?, "")
+}
+
+/// The file `entry` lists, from the catalog, checked against the listing.
+pub fn download(entry: &Entry) -> Result<Vec<u8>> {
     // Read up to the most a listed file may be, so a file of the wrong size
     // is told apart from one too big to be an app (`verify`).
-    let bytes = source.get(&entry.file, MAX_FILE)?;
-    install_verified(&entry, &bytes, "")
+    let bytes = Source::current()?.get(&entry.file, MAX_FILE)?;
+    verify(entry, &bytes)?;
+    Ok(bytes)
 }
 
 /// Installs `bytes`, which must be the file `entry` lists, under `name`

@@ -105,6 +105,14 @@ pub fn get(provider: &str) -> Option<String> {
         .or_else(|| read(OLD_SERVICE, provider))
 }
 
+/// An item of this setup's own, with none of `get`'s fallbacks: for what
+/// must never be borrowed from another setup or an older name (the
+/// account's session).
+#[cfg(target_os = "macos")]
+pub fn get_own(item: &str) -> Option<String> {
+    read(&service(), item)
+}
+
 #[cfg(target_os = "macos")]
 pub fn set(provider: &str, key: &str) -> Result<()> {
     write(&service(), provider, key)
@@ -171,6 +179,12 @@ pub fn get(provider: &str) -> Option<String> {
                 .flatten()
         })
         .or_else(|| read(OPENAS_SERVICE, provider))
+}
+
+/// See the Mac's `get_own`.
+#[cfg(not(target_os = "macos"))]
+pub fn get_own(item: &str) -> Option<String> {
+    read(&service(), item)
 }
 
 #[cfg(not(target_os = "macos"))]

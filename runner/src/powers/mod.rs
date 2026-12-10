@@ -84,7 +84,7 @@ pub(crate) fn forget_fingerprint(folder: &Path) {
 }
 
 /// An Explore app's declared permissions, while its code is still what was
-/// installed (`app.json` "explore", written by core's `explore::install`). It
+/// installed (`app.json` "explore", written by core's `explore::install_verified`). It
 /// may ask for these and nothing else; once the person changes the app it is
 /// theirs, and `None`.
 pub(crate) fn declared(folder: &Path) -> Option<Vec<String>> {

@@ -87,7 +87,13 @@ impl Backend {
         matches!(self, Backend::Open(o) if o.is_local())
     }
 
-    fn for_model(m: &str) -> Result<Self> {
+    /// OpenVaffel's own model: its server meters what it costs.
+    fn is_account(&self) -> bool {
+        matches!(self, Backend::Open(o) if o.is_account())
+    }
+
+    /// The backend for model `m`, for the build `build` (`account::new_build_id`).
+    fn for_model(m: &str, build: &str) -> Result<Self> {
         if m.starts_with("claude-") {
             let key = crate::model::key_for("anthropic", "ANTHROPIC_API_KEY").ok_or_else(|| {
                 anyhow!("No Anthropic key yet. Choose a model in OpenVaffel first.")
@@ -102,6 +108,16 @@ impl Backend {
             return Ok(Backend::Open(crate::oai::Oai::new(base, key, m)));
         }
         let id = crate::model::settings().provider;
+        if id == crate::account::PROVIDER {
+            use crate::account::Vault;
+            let session = crate::account::Keychain
+                .get()
+                .ok_or_else(|| anyhow!(crate::account::SIGNED_OUT))?;
+            let base = crate::account::Server::current()?.model_base();
+            return Ok(Backend::Open(crate::oai::Oai::for_account(
+                base, session, m, build,
+            )));
+        }
         let p = crate::model::providers()?
             .get(&id)
             .cloned()
@@ -127,6 +143,8 @@ impl Backend {
     fn cost(&self, m: &str, u: &Value) -> f64 {
         match self {
             Backend::Claude(_) => claude::cost(m, u),
+            // What its server reports, if it does (it meters the rest).
+            Backend::Open(o) if o.is_account() => u["cost"].as_f64().unwrap_or(0.0),
             Backend::Open(o) => {
                 let _ = m;
                 crate::oai::cost(o.price, u)
@@ -143,9 +161,12 @@ pub(super) fn run_live(
     live: &Live,
 ) -> Result<Finished> {
     let (cap, app_cap) = limits();
-    let client = Backend::for_model(&model())?;
-    // A model on this Mac costs nothing, so no limit applies to it.
+    let client = Backend::for_model(&model(), &crate::account::new_build_id())?;
+    // A model on this Mac costs nothing, so no limit applies to it. Nor to
+    // OpenVaffel's model while its server reports no cost: the server
+    // meters it against the account's budget.
     let free = client.is_free();
+    let mut uncounted = client.is_account();
     // Whether what the checks show goes to a model on this computer, and so
     // whether they may show the app's saved data (`check::shows_real_data`).
     let local = client.is_local();
@@ -186,10 +207,10 @@ pub(super) fn run_live(
         }
         live.set_now("step", json!(turn));
         let month = spent_this_month();
-        if !free && month >= cap {
+        if !free && !uncounted && month >= cap {
             bail!("{LIMIT_MARK} You've reached this month's spending limit (${month:.2} of ${cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
         }
-        if !free && job_spent >= app_cap {
+        if !free && !uncounted && job_spent >= app_cap {
             bail!("{LIMIT_MARK} This app reached its spending limit (${job_spent:.2} of ${app_cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
         }
         let mut tools = tool_schemas();
@@ -271,6 +292,7 @@ pub(super) fn run_live(
         live.set("think_ms", json!(think.ms(at)));
         live.ack_notes(&said);
         let dollars = client.cost(&model(), &t.usage);
+        uncounted &= t.usage.get("cost").is_none();
         job_spent = add_spend(job, dollars, &t.usage)?;
         usd += dollars;
         live.set("usd", json!((usd * 100.0).round() / 100.0));
