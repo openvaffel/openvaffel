@@ -282,6 +282,13 @@
       if (typeof a.file !== "string" || !["x", "y", "w", "h"].every(k => typeof r[k] === "number")) W.problems.push("share_sheet sent without a file and a rect: " + JSON.stringify(a));
       return PCSTUB.sheetFails ? Promise.reject(PCSTUB.sheetFails) : Promise.resolve(null);
     },
+    // A saved app's own column: its Share button (runner/src/share.rs `share_this_app`).
+    share_this_app: a => {
+      const r = a.rect || {};
+      if (!["x", "y", "w", "h"].every(k => typeof r[k] === "number")) W.problems.push("share_this_app sent without a rect: " + JSON.stringify(a));
+      if (W.talk && W.talk.mode === "making") W.problems.push("share_this_app from a draft's column: the Runner refuses it");
+      return PCSTUB.sheetFails ? Promise.reject(PCSTUB.sheetFails) : Promise.resolve(null);
+    },
     // The column's own (runner/src/talk.rs), answered for talk.html.
     talk_state: () => W.talk ? Promise.resolve(JSON.parse(JSON.stringify(W.talk))) : Promise.reject("no state yet"),
     talk_ask: () => Promise.resolve(null), talk_choose: () => PCSTUB.chooseFails ? Promise.reject(PCSTUB.chooseFails) : Promise.resolve(null), talk_note: () => Promise.resolve(null),

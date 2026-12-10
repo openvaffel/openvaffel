@@ -148,3 +148,31 @@ PC.test("talkshare", "Share's save card closed, then saved from the menu: Share 
   t.click(btn());
   await t.until("the sheet opens", () => PCSTUB.calls("share_sheet").length === 1);
 });
+
+// A saved app's own column (not a draft): Share sits beside Hide.
+const saved = () => draft("done", { mode: "app", making: null, name: "Earth and Moon" });
+const hd = () => document.getElementById("hdShare");
+
+PC.test("talkshare", "a saved app's column: Share left of Hide, opening the sheet under it", W => { W.talk = saved(); }, async t => {
+  await t.until("Share shows", () => !hd().hidden);
+  t.eq("just before Hide", hd().nextElementSibling.id, "close");
+  t.eq("named Share", hd().getAttribute("aria-label"), "Share");
+  t.click(hd());
+  await t.until("the sheet is asked for", () => PCSTUB.calls("share_this_app").length === 1);
+  const r = PCSTUB.calls("share_this_app")[0].rect, b = hd().getBoundingClientRect();
+  t.ok("at the button", Math.abs(r.x - b.left) < 1 && Math.abs(r.y - b.top) < 1);
+  t.ok("nothing from OpenVaffel's window", t.count("share_export") === 0 && PCSTUB.calls("share_sheet").length === 0);
+  t.key(hd(), "Enter");
+  await t.until("and from the keyboard", () => PCSTUB.calls("share_this_app").length === 2);
+});
+
+PC.test("talkshare", "a draft's column has no Share beside Hide", W => { W.talk = draft("done"); }, async t => {
+  await t.until("the tools show", () => t.vis("tools"));
+  t.ok("hidden", hd().hidden);
+});
+
+PC.test("talkshare", "a saved app's sheet that can't open says so", W => { W.talk = saved(); PCSTUB.sheetFails = "OpenVaffel isn't where it was. Open it once, then try again."; }, async t => {
+  await t.until("Share shows", () => !hd().hidden);
+  t.click(hd());
+  await t.until("says why", () => t.text("hint").startsWith("Couldn't share Earth and Moon."));
+});

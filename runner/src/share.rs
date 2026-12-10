@@ -2,7 +2,8 @@
 //! icon, never its data). The Helper writes the file into the setup's
 //! sharing folder (`names::sharing_dir`); the sheet shows only files from
 //! there, so no page can share anything else. OpenVaffel's window shows it
-//! at the app's tile; an app's own menu, at the top of its window.
+//! at the app's tile; an app's own menu, at the top of its window; the Share
+//! button in a saved app's column, under that button (`share_this_app`).
 //!
 //! Save and Share, from the bar over a draft in OpenVaffel's window, saves
 //! the draft as Save as App does and marks it (`mark_on_open`); the new
@@ -54,34 +55,58 @@ pub(crate) fn share_sheet(
     show_at(&webview, file, rect)
 }
 
+/// This app as one file for sharing, written by the Helper (`share-export`
+/// with the app's own id): the file, checked, or None when File Explorer
+/// shows it already (Windows). Blocks while the Helper works.
+fn export_this_app(me: &App) -> Result<Option<PathBuf>, String> {
+    let helper = crate::helper::helper_path(me)
+        .ok_or("OpenVaffel isn't where it was. Open it once, then try again.")?;
+    let sharing = openvaffel_platform::names::sharing_dir(&crate::app::root(me));
+    let out = std::process::Command::new(&helper)
+        .arg("share-export")
+        .arg(me.app_id())
+        .envs(me.env.clone())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => exported(&o.stdout, &sharing),
+        Ok(o) => Err(helper_error(&String::from_utf8_lossy(&o.stderr))),
+        Err(e) => Err(format!("OpenVaffel couldn't be started ({e}).")),
+    }
+}
+
+/// The Share button in a saved app's own column: the sheet opens under the
+/// button (`rect`, in the column's CSS pixels). Only that column asks, and
+/// it shares only its own app; a draft's column shares through OpenVaffel's
+/// window (`share_sheet`).
+#[tauri::command]
+pub(crate) async fn share_this_app(
+    rect: CssRect,
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<(), String> {
+    crate::talk::only_talk(&webview)?;
+    let me = app.state::<App>();
+    if me.making || app.state::<Who>().home.manager {
+        return Err("not allowed".into());
+    }
+    let me = (*me).clone();
+    let file = tauri::async_runtime::spawn_blocking(move || export_this_app(&me))
+        .await
+        .map_err(|e| e.to_string())??;
+    match file {
+        Some(file) => show_at(&webview, file, rect),
+        None => Ok(()),
+    }
+}
+
 /// The app's own Share… menu item: the Helper writes the file, then the
 /// sheet opens at the top of the window. What goes wrong is said in a dialog.
 pub(crate) fn from_menu(app: &AppHandle) {
-    let me = app.state::<App>();
-    let name = me.name.clone();
-    let Some(helper) = crate::helper::helper_path(&me) else {
-        tell(
-            app,
-            &name,
-            "OpenVaffel isn't where it was. Open it once, then try again.",
-        );
-        return;
-    };
-    let (id, env) = (me.app_id(), me.env.clone());
-    let sharing = openvaffel_platform::names::sharing_dir(&crate::app::root(&me));
+    let me = (*app.state::<App>()).clone();
     let app = app.clone();
     std::thread::spawn(move || {
-        let out = std::process::Command::new(&helper)
-            .arg("share-export")
-            .arg(&id)
-            .envs(env)
-            .output();
-        let answer = match out {
-            Ok(o) if o.status.success() => exported(&o.stdout, &sharing),
-            Ok(o) => Err(helper_error(&String::from_utf8_lossy(&o.stderr))),
-            Err(e) => Err(format!("OpenVaffel couldn't be started ({e}).")),
-        };
-        match answer {
+        let name = me.name.clone();
+        match export_this_app(&me) {
             Ok(Some(file)) => show_in_window(&app, file),
             // Shown in File Explorer already (Windows).
             Ok(None) => {}
