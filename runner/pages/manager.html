@@ -531,7 +531,7 @@ $("t").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposin
 let S = null;
 const OV = "openvaffel", STANDARD = "openvaffel", BEST = "openvaffel-best";
 const CLAUDE = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
-  openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" };
+  openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's model" };
 // Suggested models per provider (the first is picked for you), with a warning where one is needed.
 const SUGGEST = {
   anthropic: [["claude-sonnet-5-5", "Sonnet 5.5", ""], ["claude-opus-5-5", "Opus 5.5", ""], ["claude-haiku-5-5", "Haiku 5.5", ""]],
@@ -1202,6 +1202,8 @@ $("siSave").onclick = async () => {
 $("siLater").onclick = () => signedIn();
 $("siBack").onclick = () => siStep("email");
 $("siAgain").onclick = async () => {
+  // A text button: `disabled` (set by siRun) holds it only if it's looked at here.
+  if ($("siAgain").disabled) return;
   if (await siRun("siAgain", { op: "sign_in_start", email: siEmailNow })) { $("siCode").value = ""; siAuto = true; $("siMsg").className = "hint"; $("siMsg").textContent = "We sent a new code. It works for 10 minutes."; $("siMsg").hidden = false; $("siCode").focus(); }
 };
 // Only the digits count ("381 122", "381-122" pasted). The 6th digit signs in
