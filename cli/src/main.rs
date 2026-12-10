@@ -430,7 +430,10 @@ summary: {}", f.summary);
             // Moves keys from an old .env into the Keychain, without printing them.
             for (id, p) in openvaffel_core::model::providers()? {
                 if let Some(var) = &p.key_env {
-                    if let Some(k) = openvaffel_core::model::legacy_key(var) {
+                    let k = openvaffel_core::model::legacy_key(var)
+                        .map(|k| openvaffel_core::keys::clean(&k))
+                        .filter(|k| !k.is_empty());
+                    if let Some(k) = k {
                         openvaffel_core::keys::set(&id, &k)?;
                         eprintln!("Saved the {} key in the Keychain.", p.name);
                     }

@@ -51,6 +51,12 @@ pub const PRO_ONLY: &str = "The best model comes with Pro.";
 const UNAVAILABLE: &str =
     "OpenVaffel's model isn't answering right now. Try again in a moment, or use your own key.";
 const UNREACHABLE: &str = "Couldn't reach OpenVaffel. Check your connection and try again.";
+const CODE_SHAPE: &str = "The code is the 6 digits in the email.";
+const SLOW: &str = "OpenVaffel's server is slow to answer right now.";
+/// How long a look (a GET: the account, the models, the sign-in choices)
+/// may take: someone is waiting at Build. Sending (sign-in, publish) keeps
+/// the minute.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(15);
 const UNREADABLE: &str = "OpenVaffel's server sent an answer that couldn't be read.";
 
 /// The account server's address: `OPENVAFFEL_ACCOUNT_URL` if set (checked
@@ -169,18 +175,33 @@ pub trait Vault {
     }
 }
 
-/// The OS keychain, under this setup's own service (`keys::get_own`).
+/// The OS keychain, under this setup's own service (`keys::get_own`), in
+/// the item for the account server in use (`session_item`).
 pub struct Keychain;
 
 impl Vault for Keychain {
     fn get(&self) -> Option<String> {
-        crate::keys::get_own(SESSION_ITEM).filter(|s| valid_session(s))
+        crate::keys::get_own(&session_item(&base_url().ok()?)).filter(|s| valid_session(s))
     }
     fn set(&self, session: &str) -> Result<()> {
-        crate::keys::set(SESSION_ITEM, session)
+        crate::keys::set(&session_item(&base_url()?), session)
     }
     fn remove(&self) {
-        crate::keys::remove(SESSION_ITEM)
+        if let Ok(base) = base_url() {
+            crate::keys::remove(&session_item(&base))
+        }
+    }
+}
+
+/// The keychain item for a session with the server at `base`. Another server
+/// (`OPENVAFFEL_ACCOUNT_URL`, a test or one being built) has an item of its
+/// own: OpenVaffel's session is never sent to it, and its "signed out" never
+/// forgets OpenVaffel's.
+pub fn session_item(base: &str) -> String {
+    if base == DEFAULT_URL {
+        SESSION_ITEM.into()
+    } else {
+        format!("{SESSION_ITEM} ({base})")
     }
 }
 
@@ -196,6 +217,7 @@ fn valid_session(s: &str) -> bool {
 pub struct Server {
     base: String,
     agent: ureq::Agent,
+    look_timeout: Duration,
 }
 
 impl Server {
@@ -214,7 +236,11 @@ impl Server {
             .max_redirects(0)
             .build()
             .into();
-        Ok(Server { base, agent })
+        Ok(Server {
+            base,
+            agent,
+            look_timeout: LOOK_TIMEOUT,
+        })
     }
 
     /// Where OpenVaffel's model answers (OpenAI-compatible).
@@ -234,7 +260,12 @@ impl Server {
         let auth = session.map(|s| format!("Bearer {s}"));
         let sent = match body {
             None => {
-                let mut r = self.agent.get(&url);
+                let mut r = self
+                    .agent
+                    .get(&url)
+                    .config()
+                    .timeout_global(Some(self.look_timeout))
+                    .build();
                 if let Some(a) = &auth {
                     r = r.header("authorization", a);
                 }
@@ -252,7 +283,10 @@ impl Server {
                 r.send_json(body)
             }
         };
-        let mut res = sent.map_err(|_| Refusal::new("unreachable", UNREACHABLE))?;
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::Timeout(_) => Refusal::new("unreachable", SLOW),
+            _ => Refusal::new("unreachable", UNREACHABLE),
+        })?;
         let status = res.status().as_u16();
         let answer: Value = res.body_mut().read_json().unwrap_or(Value::Null);
         if status == 200 {
@@ -279,6 +313,32 @@ pub struct Summary {
     #[serde(default)]
     pub past_due: bool,
     pub left: Left,
+    /// Pro's builds this period; None on Free, or from a server from
+    /// before Pro counted builds.
+    #[serde(default)]
+    pub pro_builds: Option<ProBuilds>,
+}
+
+/// Pro's builds as the server counts them. Each part may be missing (null,
+/// or an older server), so none of it is required.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProBuilds {
+    /// Builds left this period, of `of`.
+    #[serde(default)]
+    pub left: Option<i64>,
+    #[serde(default)]
+    pub of: Option<i64>,
+    /// Of those, how many may still use the best model, of `best_of`.
+    #[serde(default)]
+    pub best_left: Option<i64>,
+    #[serde(default)]
+    pub best_of: Option<i64>,
+    /// The model the next build gets (None once none are left).
+    #[serde(default)]
+    pub next_model: Option<String>,
+    /// When the period ends and its builds come back (Unix milliseconds).
+    #[serde(default)]
+    pub period_end: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,10 +399,19 @@ pub fn verify(
     email: &str,
     code: &str,
 ) -> Result<(Summary, bool)> {
+    // Only the digits ("381 122" pasted); anything else is never sent, as
+    // each try sent counts against the few the server allows.
+    let code: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(anyhow!(CODE_SHAPE));
+    }
     let v = server.post(
         "/v1/auth/verify",
         None,
-        json!({ "email": email.trim(), "code": code.trim() }),
+        json!({ "email": email.trim(), "code": code }),
     )?;
     keep_session(vault, v)
 }
@@ -387,7 +456,7 @@ pub fn set_profile(
 }
 
 /// What signing out says when the server couldn't be told.
-pub const SIGNED_OUT_HERE: &str = "Signed out here. We couldn't reach the server, so other sessions stay signed in until it ends.";
+pub const SIGNED_OUT_HERE: &str = "Signed out on this computer. We couldn't reach OpenVaffel, so this sign-in stays valid there until it ends.";
 
 /// Ends the session on the server and forgets it here, either way.
 /// Returns whether the server ended it (false: it couldn't be reached, or
@@ -571,12 +640,18 @@ pub const OAUTH_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// A sign-in waiting for the browser to come back.
 pub struct OAuthPending {
+    provider: &'static str,
     verifier: String,
     state: String,
     started: std::time::Instant,
 }
 
 impl OAuthPending {
+    /// "google" or "apple".
+    pub fn provider(&self) -> &'static str {
+        self.provider
+    }
+
     /// Whether `link_state` is this sign-in's, and it hasn't run out.
     pub fn expects(&self, link_state: &str) -> bool {
         !self.expired() && same(self.state.as_bytes(), link_state.as_bytes())
@@ -634,9 +709,9 @@ pub fn oauth_providers(server: &Server) -> Vec<String> {
 
 /// A new sign-in with `provider`: what to keep, and the address for the browser.
 pub fn oauth_begin(server: &Server, provider: &str) -> Result<(OAuthPending, String)> {
-    if !OAUTH_PROVIDERS.contains(&provider) {
+    let Some(provider) = OAUTH_PROVIDERS.iter().copied().find(|p| *p == provider) else {
         return Err(anyhow!("OpenVaffel can't sign in with {provider}."));
-    }
+    };
     let verifier = random_token(32)?;
     let state = random_token(24)?;
     let url = format!(
@@ -645,6 +720,7 @@ pub fn oauth_begin(server: &Server, provider: &str) -> Result<(OAuthPending, Str
         s256(&verifier)
     );
     let pending = OAuthPending {
+        provider,
         verifier,
         state,
         started: std::time::Instant::now(),
@@ -736,10 +812,11 @@ pub fn parse_signin_link(link: &str) -> Result<Returned> {
     }
 }
 
-/// A stopped sign-in in words.
-pub fn oauth_stopped(error: &str) -> &'static str {
+/// A stopped sign-in with `provider` ("google" or "apple") in words.
+pub fn oauth_stopped(provider: &str, error: &str) -> &'static str {
     match error {
         "cancelled" => "Sign-in was cancelled.",
+        "no_email" if provider == "google" => "Google didn't share an email address. Try again, or continue with email.",
         "no_email" => "Apple didn't share an email address. In your Apple Account settings, stop using Sign in with Apple for OpenVaffel, then try again. Or continue with email.",
         "unverified_email" => "Google hasn't verified that email address. Verify it with Google, or continue with email.",
         "use_email" => "This email already has an account. Continue with email to sign in to it.",
@@ -979,6 +1056,27 @@ mod tests {
         assert_eq!(a.view()["left"], "About 4-5 builds left today");
     }
 
+    /// A code that isn't 6 digits never reaches the server (each try counts there).
+    #[test]
+    fn only_a_six_digit_code_is_sent() {
+        let answer = json!({ "session": SESSION, "created": false, "account": account(None) });
+        let (base, seen) = serve(vec![json_answer(answer)]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        for bad in ["12345", "abcdef", "1234567", "12 34 5", ""] {
+            let e = verify(&server, &vault, "a@b.co", bad).unwrap_err();
+            assert_eq!(e.to_string(), CODE_SHAPE, "{bad}");
+        }
+        assert!(seen.try_recv().is_err());
+        // Pasted with a space or a dash: the digits are sent.
+        verify(&server, &vault, "a@b.co", " 381 122 ").unwrap();
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&r.body).unwrap()["code"],
+            "381122"
+        );
+    }
+
     #[test]
     fn a_strange_session_is_never_kept() {
         let (base, _seen) = serve(vec![json_answer(
@@ -1106,6 +1204,23 @@ mod tests {
     #[test]
     fn the_session_is_no_providers_key() {
         assert_eq!(crate::keys::get(SESSION_ITEM), None);
+        assert_eq!(
+            crate::keys::get(&session_item("http://127.0.0.1:8797")),
+            None
+        );
+    }
+
+    /// OpenVaffel's session stays with OpenVaffel's server.
+    #[test]
+    fn another_server_keeps_its_own_session() {
+        assert_eq!(session_item(DEFAULT_URL), SESSION_ITEM);
+        assert_eq!(
+            session_item(&valid_base("https://api.openvaffel.com/").unwrap()),
+            SESSION_ITEM
+        );
+        let local = session_item(&valid_base("http://127.0.0.1:8797").unwrap());
+        assert_eq!(local, "account session (http://127.0.0.1:8797)");
+        assert_ne!(session_item("https://staging.example"), SESSION_ITEM);
     }
 
     #[test]
@@ -1268,6 +1383,58 @@ mod tests {
         a.plan = "pro".into();
         a.left.builds = Builds { low: 40, high: 50 };
         assert_eq!(a.left_words(), "About 40-50 builds left this month");
+    }
+
+    /// A server that takes the connection and never answers: a look gives
+    /// up with plain words instead of a minute's silence.
+    #[test]
+    fn a_slow_server_is_said_plainly_and_soon() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let held = std::thread::spawn(move || {
+            let held: Vec<_> = (0..2).filter_map(|_| listener.accept().ok()).collect();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(held);
+        });
+        let mut server = Server::at(&base).unwrap();
+        assert_eq!(server.look_timeout, LOOK_TIMEOUT);
+        assert!(LOOK_TIMEOUT <= Duration::from_secs(15));
+        server.look_timeout = Duration::from_millis(300);
+        let vault = signed_in_vault();
+        let t = std::time::Instant::now();
+        let e = summary(&server, &vault).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(e.to_string(), SLOW);
+        // Still signed in: slow is not signed out.
+        assert!(vault.get().is_some());
+        assert!(oauth_providers(&server).is_empty());
+        held.join().unwrap();
+    }
+
+    #[test]
+    fn pro_builds_are_read_whole_partly_or_not_at_all() {
+        // Free, and a server from before Pro counted builds: none.
+        let mut v = account(Some("ada"));
+        let a: Summary = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(a.pro_builds, None);
+        v["pro_builds"] = Value::Null;
+        assert_eq!(summary_in(v.clone()).unwrap().pro_builds, None);
+        // Pro, all of it: passed on to the window as it came.
+        v["plan"] = json!("pro");
+        v["pro_builds"] = json!({ "left": 12, "of": 30, "best_left": 3, "best_of": 5,
+            "next_model": "openvaffel-best", "period_end": 1_767_225_600_000u64 });
+        let a = summary_in(v.clone()).unwrap();
+        let p = a.pro_builds.clone().unwrap();
+        assert_eq!(
+            (p.left, p.of, p.best_left, p.best_of),
+            (Some(12), Some(30), Some(3), Some(5))
+        );
+        assert_eq!(p.period_end, Some(1_767_225_600_000));
+        assert_eq!(a.view()["account"]["pro_builds"]["best_of"], json!(5));
+        // Nulls and gaps don't make the account unreadable.
+        v["pro_builds"] = json!({ "left": 0, "of": 30, "next_model": null, "period_end": null });
+        let p = summary_in(v).unwrap().pro_builds.unwrap();
+        assert_eq!((p.left, p.best_left, p.next_model), (Some(0), None, None));
     }
 
     #[test]
@@ -1454,8 +1621,14 @@ mod tests {
             assert!(
                 parse_signin_link(&format!("openvaffel://signin?error={e}&state={state}")).is_ok()
             );
-            assert!(!oauth_stopped(e).contains('—'));
+            for p in OAUTH_PROVIDERS {
+                assert!(!oauth_stopped(p, e).contains('—'));
+            }
         }
+        // Each provider is named only for its own sign-in.
+        assert!(oauth_stopped("google", "no_email").starts_with("Google "));
+        assert!(!oauth_stopped("google", "no_email").contains("Apple"));
+        assert!(oauth_stopped("apple", "no_email").starts_with("Apple "));
         for bad in [
             format!("openvaffel://signin?code={code}"),
             format!("openvaffel://signin?state={state}"),

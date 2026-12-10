@@ -391,7 +391,8 @@ impl Request {
 
 /// A key typed into a field: blank means "use the saved one".
 fn typed_key(key: Option<String>) -> Option<String> {
-    key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+    key.map(|k| openvaffel_core::keys::clean(&k))
+        .filter(|k| !k.is_empty())
 }
 
 /// Runs one request, telling the window how it goes through `ev`.
@@ -641,6 +642,10 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
                     model::save_settings(&s)?;
                     Ok(json!({ "connected": true }))
                 }
+                // `bad_key`: the key itself was refused, not the model or the account.
+                model::Test::BadKey(why) => {
+                    Ok(json!({ "connected": false, "message": why, "bad_key": true }))
+                }
                 model::Test::Refused(why) => Ok(json!({ "connected": false, "message": why })),
             }
         }
@@ -721,7 +726,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             match back {
                 account::Returned::Stopped { error, .. } => Ok(json!({
                     "stopped": error,
-                    "message": account::oauth_stopped(&error),
+                    "message": account::oauth_stopped(pending.provider(), &error),
                 })),
                 account::Returned::Code { code, .. } => {
                     let server = account::Server::current()?;
@@ -1124,6 +1129,11 @@ mod tests {
             panic!()
         };
         assert_eq!(typed_key(key), None);
+        // Spaces and line breaks that came with copying a key are dropped.
+        assert_eq!(
+            typed_key(Some(" sk-ant-go od\nkey\r\n\t".into())).as_deref(),
+            Some("sk-ant-goodkey")
+        );
         // A link from the website is read by the Helper, not the window.
         let r: Request = serde_json::from_value(
             json!({ "op": "explore_link", "link": "openvaffel://explore/a" }),
@@ -1251,6 +1261,16 @@ mod tests {
         assert!(oauth_waiting().is_none());
         // And only once.
         assert_eq!(finish(stopped(&state)), json!({ "waiting": false }));
+        // A stop is said for the provider that was asked (no Apple words for Google).
+        let (pending, url) = account::oauth_begin(&server, "google").unwrap();
+        let state = url.rsplit_once("state=").unwrap().1.to_string();
+        *oauth_waiting() = Some(pending);
+        let v = finish(format!("openvaffel://signin?error=no_email&state={state}"));
+        assert_eq!(v["stopped"], "no_email");
+        assert!(v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Google didn't share"));
     }
 
     #[test]
