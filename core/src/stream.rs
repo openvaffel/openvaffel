@@ -52,6 +52,16 @@ impl std::fmt::Display for Retry {
 impl std::error::Error for Retry {}
 
 impl Retry {
+    /// A reply cut off part way (the connection dropped, or the server
+    /// ended it with an error): nothing of it was used, so it is asked again.
+    pub fn cut(words: String) -> Self {
+        Retry {
+            words,
+            after: None,
+            tries: 2,
+        }
+    }
+
     /// A refusal or failure that usually passes in seconds.
     pub fn soon(words: String, after: Option<Duration>) -> Self {
         Retry {

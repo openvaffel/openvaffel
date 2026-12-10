@@ -233,7 +233,7 @@ pub(super) fn run_live(
         // conversation is still too large to send stops.
         if serde_json::to_string(&messages).map_or(0, |t| t.len()) > HISTORY_SOFT {
             compact(&mut messages);
-            if serde_json::to_string(&messages).map_or(0, |t| t.len()) > HISTORY_HARD {
+            if text_size(&json!(messages)) > HISTORY_HARD {
                 bail!("This build's conversation grew too large to send to the model. Continue starts afresh from what it has made so far.");
             }
         }
@@ -328,6 +328,11 @@ pub(super) fn run_live(
                 break got?;
             };
             tries += 1;
+            // A reply cut off part way is asked again from the start: what
+            // it showed so far goes.
+            said.clear();
+            thought.clear();
+            live.set("said", json!(""));
             let wait = r
                 .after
                 .unwrap_or(std::time::Duration::from_secs(2 << tries.min(4)))
@@ -516,6 +521,19 @@ const LOGGED: usize = 4000;
 /// The messages at the end that are always sent whole (the last two turns).
 const KEPT_WHOLE: usize = 4;
 
+/// About how many bytes of text `v` holds, pictures left out: what a
+/// model that sees no pictures is sent (OpenVaffel's server takes up to 4
+/// MiB), and what any model's context fills with.
+pub(super) fn text_size(v: &Value) -> usize {
+    match v {
+        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => 0,
+        Value::Object(o) => o.iter().map(|(k, x)| k.len() + text_size(x)).sum(),
+        Value::Array(a) => a.iter().map(text_size).sum(),
+        Value::String(t) => t.len(),
+        _ => 8,
+    }
+}
+
 /// `v` with every string longer than `max` cut, saying how long it was.
 pub(super) fn cut_strings(v: &Value, max: usize) -> Value {
     match v {
@@ -639,7 +657,7 @@ mod cost_tests {
 
 #[cfg(test)]
 mod size_tests {
-    use super::{compact, cut_strings};
+    use super::{compact, cut_strings, text_size};
     use serde_json::json;
 
     #[test]
@@ -686,6 +704,9 @@ mod size_tests {
             .as_str()
             .unwrap()
             .ends_with("(48 KB in all)"));
+        // Pictures don't count towards what a blind model is sent.
+        let with_picture = json!([{ "type": "text", "text": "ab" }, { "type": "image", "source": { "data": big } }]);
+        assert!(text_size(&with_picture) < 100);
     }
 }
 

@@ -366,8 +366,14 @@ impl Oai {
             let line = match answer.line(stopped)? {
                 Ok(l) => l,
                 Err(crate::stream::End::Done) => break,
-                Err(crate::stream::End::Cut { silent }) => {
-                    bail!("{}", crate::stream::cut_words(silent, self.idle))
+                Err(crate::stream::End::Cut { silent: true }) => {
+                    bail!("{}", crate::stream::cut_words(true, self.idle))
+                }
+                Err(crate::stream::End::Cut { silent: false }) => {
+                    return Err(crate::stream::Retry::cut(crate::stream::cut_words(
+                        false, self.idle,
+                    ))
+                    .into())
                 }
             };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
@@ -382,10 +388,8 @@ impl Oai {
             };
             events = true;
             if let Some(e) = v.get("error") {
-                bail!(
-                    "the model stopped: {}",
-                    e.get("message").and_then(Value::as_str).unwrap_or("error")
-                );
+                let m = e.get("message").and_then(Value::as_str).unwrap_or("error");
+                return Err(crate::stream::Retry::cut(format!("The model stopped: {m}.")).into());
             }
             if v.get("usage").is_some_and(|u| !u.is_null()) {
                 usage = v["usage"].clone();
@@ -457,7 +461,9 @@ impl Oai {
                 bail!("{who} sent something OpenVaffel can't read, not the model's answer. Try again, or choose another model.");
             }
             if !done {
-                bail!("{}", crate::stream::cut_words(false, self.idle));
+                return Err(
+                    crate::stream::Retry::cut(crate::stream::cut_words(false, self.idle)).into(),
+                );
             }
             bail!("{who} didn't say how much the answer cost, so OpenVaffel stopped rather than count it as free.");
         }
@@ -747,9 +753,15 @@ mod tests {
         let o = Oai::new(format!("{base}/v1"), "k".into(), "m");
         let body = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
         let words = || o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
-        assert!(words()
+        // Cut off part way: asked again (nothing of it was used).
+        let cut = words();
+        assert!(cut
             .to_string()
             .starts_with("The connection to the model dropped"));
+        assert_eq!(
+            cut.downcast_ref::<crate::stream::Retry>().map(|r| r.tries),
+            Some(2)
+        );
         assert!(words().to_string().contains("can't read"));
         assert!(words()
             .to_string()

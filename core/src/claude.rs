@@ -107,8 +107,15 @@ impl Claude {
             let line = match answer.line(stopped)? {
                 Ok(l) => l,
                 Err(crate::stream::End::Done) => break,
-                Err(crate::stream::End::Cut { silent }) => {
-                    bail!("{}", crate::stream::cut_words(silent, crate::stream::IDLE))
+                Err(crate::stream::End::Cut { silent: true }) => {
+                    bail!("{}", crate::stream::cut_words(true, crate::stream::IDLE))
+                }
+                Err(crate::stream::End::Cut { silent: false }) => {
+                    return Err(crate::stream::Retry::cut(crate::stream::cut_words(
+                        false,
+                        crate::stream::IDLE,
+                    ))
+                    .into())
                 }
             };
             if let Some(e) = line.strip_prefix("event:") {
@@ -222,14 +229,18 @@ impl Claude {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or("error");
-                    bail!("Claude stopped: {m}");
+                    return Err(crate::stream::Retry::cut(format!("Claude stopped: {m}.")).into());
                 }
                 _ => {}
             }
         }
         // Closed before the end of the message: cut off, not finished.
         if !ended {
-            bail!("{}", crate::stream::cut_words(false, crate::stream::IDLE));
+            return Err(crate::stream::Retry::cut(crate::stream::cut_words(
+                false,
+                crate::stream::IDLE,
+            ))
+            .into());
         }
         // A tool_use whose input never closed (cut off) still needs an input.
         for (i, b) in blocks.iter_mut().enumerate() {

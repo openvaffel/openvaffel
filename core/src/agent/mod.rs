@@ -50,7 +50,7 @@ impl LimitReached {
     /// build has the whole limit: carrying on is a new build.
     pub fn app(spent: f64, cap: f64) -> Self {
         Self(format!(
-            "This build reached its spending limit (${spent:.2} of ${cap:.2}). Continue to carry on with another ${cap:.2}, or raise the limit in OpenVaffel's settings, under Advanced, then Spending."
+            "This build reached its spending limit (${spent:.2} of ${cap:.2}). Each try may spend up to ${cap:.2}; to let one spend more, raise the limit in OpenVaffel's settings, under Advanced, then Spending."
         ))
     }
 }
