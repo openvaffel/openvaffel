@@ -78,13 +78,25 @@ pub fn notify(
     app: AppHandle,
     who: State<Who>,
 ) -> Result<bool, String> {
+    // A few at once, then one every few seconds: a loop can't flood the
+    // person's notifications.
+    static RATE: powers::Rate = powers::Rate::new(&[
+        (3, std::time::Duration::from_secs(5)),
+        (30, std::time::Duration::from_secs(600)),
+    ]);
     let me = who.me(&webview)?;
+    powers::only_app(&webview, &me)?;
     if me.check.is_some() || me.making {
         return Ok(true);
     }
-    if powers::state(&me.folder, "notifications") != powers::Grant::Yes {
-        return Err("not-allowed: call app.permissions.request(['notifications']) first".into());
+    powers::need(&me, "notifications")?;
+    if !RATE.allow() {
+        return Err(
+            "too-many: an app can send a few notifications at once, and at most 30 in ten minutes"
+                .into(),
+        );
     }
+    let text: String = text.chars().take(300).collect();
     app.notification()
         .builder()
         .title(&me.name)

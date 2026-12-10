@@ -14,10 +14,14 @@ pub fn menubar_set(
         return Ok(true);
     }
     need(&me, "menu-bar")?;
+    // Never an empty title: a Mac shows no icon up there, so the item (and
+    // the app, once its window is closed) would be out of sight.
     let title: String = spec
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&me.name)
         .chars()
         .take(40)
         .collect();
@@ -164,8 +168,13 @@ pub fn window_op(
     let w = app.get_window("main").ok_or("no window")?;
     match op.as_str() {
         "show" => {
+            // Coming forward takes the person's typing from whatever they
+            // are doing: now and then, never on a timer.
+            static FOCUS: Rate = Rate::new(&[(1, std::time::Duration::from_secs(10))]);
             w.show().map_err(|e| e.to_string())?;
-            w.set_focus().map_err(|e| e.to_string())?;
+            if FOCUS.allow() {
+                w.set_focus().map_err(|e| e.to_string())?;
+            }
         }
         "hide" => w.hide().map_err(|e| e.to_string())?,
         "alwaysOnTop" => {

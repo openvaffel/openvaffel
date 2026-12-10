@@ -206,6 +206,48 @@ pub(crate) fn grant(folder: &Path, set: &[(&str, Value)]) -> Result<(), String> 
     save(folder, &g)
 }
 
+/// How often a page may do something that reaches past its window (a
+/// notification, taking focus): at most `n` times in each window of time.
+pub(crate) struct Rate {
+    times: Mutex<std::collections::VecDeque<std::time::Instant>>,
+    limits: &'static [(usize, std::time::Duration)],
+}
+
+impl Rate {
+    pub(crate) const fn new(limits: &'static [(usize, std::time::Duration)]) -> Rate {
+        Rate {
+            times: Mutex::new(std::collections::VecDeque::new()),
+            limits,
+        }
+    }
+
+    /// Whether once more is allowed now (counted if so).
+    pub(crate) fn allow(&self) -> bool {
+        self.allow_at(std::time::Instant::now())
+    }
+
+    fn allow_at(&self, now: std::time::Instant) -> bool {
+        let mut t = self
+            .times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let longest = self.limits.iter().map(|l| l.1).max().unwrap_or_default();
+        while t.front().is_some_and(|f| now.duration_since(*f) >= longest) {
+            t.pop_front();
+        }
+        let full = self.limits.iter().any(|(n, within)| {
+            t.iter()
+                .filter(|f| now.duration_since(**f) < *within)
+                .count()
+                >= *n
+        });
+        if !full {
+            t.push_back(now);
+        }
+        !full
+    }
+}
+
 pub mod ask;
 pub mod extras;
 pub mod files;
@@ -744,6 +786,21 @@ mod tests {
         assert_eq!(e, "that isn't a file");
         assert!(t.elapsed().as_secs() < 2);
         assert!(read_capped(Path::new("/dev/zero"), 10, "big").is_err());
+    }
+
+    #[test]
+    fn rates_hold() {
+        use std::time::{Duration, Instant};
+        static LIMITS: [(usize, Duration); 2] =
+            [(2, Duration::from_secs(1)), (3, Duration::from_secs(60))];
+        let r = Rate::new(&LIMITS);
+        let t0 = Instant::now();
+        assert!(r.allow_at(t0));
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0));
+        assert!(r.allow_at(t0 + Duration::from_secs(2)));
+        assert!(!r.allow_at(t0 + Duration::from_secs(3)), "3 a minute");
+        assert!(r.allow_at(t0 + Duration::from_secs(61)));
     }
 
     /// A modifier named twice is one modifier: "Command+Command+C" is ⌘C.

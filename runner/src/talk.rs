@@ -671,10 +671,23 @@ mod carry_tests {
 /// sent from here.
 #[tauri::command]
 pub fn app_error_fix(text: String, webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
+    // Only the chip's own words, and not again and again: what lands in the
+    // box is sent by the person's next Return.
+    static RATE: crate::powers::Rate =
+        crate::powers::Rate::new(&[(1, std::time::Duration::from_secs(30))]);
     if webview.label() != "app" {
         return Err("not allowed".into());
     }
-    let text: String = text.chars().take(400).collect();
+    if !text.starts_with("The app hit an error: ") || !RATE.allow() {
+        return Ok(());
+    }
+    let text: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(400)
+        .collect();
     show_talk(&app, true);
     if let Some(t) = app.get_webview("talk") {
         let text = serde_json::to_string(&text).map_err(|e| e.to_string())?;
