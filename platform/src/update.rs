@@ -62,6 +62,18 @@ pub fn install(
     os::install(here, payload, version, window, check)
 }
 
+/// The version installed at `here` now, where it can be read (a Mac app's
+/// Info.plist); None on Windows.
+pub fn installed_version(here: &Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return mac::bundle_info(here).map(|(_, v)| v);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = here;
+        None
+    }
+}
+
 /// OpenVaffel's window in the installation `here`: the app itself on a Mac,
 /// the copy `openvaffel setup` makes in the install folder on Windows.
 pub fn window_of(here: &Path) -> PathBuf {
@@ -494,6 +506,7 @@ mod tests {
         install_at(&s.app, &s.zip, "0.2.0", &accept, &|_| true, &|| Ok(())).unwrap();
         assert_eq!(marker(&s.app), "new");
         assert_eq!(bundle_info(&s.app).unwrap().1, "0.2.0");
+        assert_eq!(installed_version(&s.app).as_deref(), Some("0.2.0"));
         assert!(leftovers(&s.app).is_empty(), "{:?}", leftovers(&s.app));
         let _ = std::fs::remove_dir_all(&s.dir);
     }

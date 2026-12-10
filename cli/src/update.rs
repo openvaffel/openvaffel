@@ -203,6 +203,11 @@ fn apply_locked(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
     {
         bail!("it failed {MAX_ATTEMPTS} times already");
     }
+    // A second Restart that waited for the lock: the first installed it.
+    if install::installed_version(here).as_deref() == Some(version.as_str()) {
+        eprintln!("{version} is installed already");
+        return Ok(());
+    }
     let manifest = staged.manifest.clone();
     if cfg!(windows) {
         // Setup outlives this process: whether it finished is seen later.
@@ -213,8 +218,10 @@ fn apply_locked(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
     });
     match &result {
         // Not a failed install: tried again at the next Restart.
-        Err(e) if e.to_string() == install::STILL_OPEN => {}
-        Err(e) => u.record_failure(&version, &e.to_string()),
+        Err(e) if e.to_string() == install::STILL_OPEN => u.clear_installing(),
+        // With its cause ("putting the new OpenVaffel in place: Operation
+        // not permitted"), not only the step.
+        Err(e) => u.record_failure(&version, &format!("{e:#}")),
         Ok(()) => {}
     }
     result

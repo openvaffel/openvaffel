@@ -864,7 +864,7 @@ fn restart_for_update(helper: &Arc<Shared>, caller: &Caller, stream: &Conn) -> R
     }
     // No new work from here on. This connection is one; the window's own
     // quick requests (the list, every few seconds) get a moment to finish.
-    helper.updating.store(true, Ordering::SeqCst);
+    begin_update(&helper.updating)?;
     let answer = (|| {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while helper.busy.load(Ordering::SeqCst) > 1 {
@@ -878,6 +878,15 @@ fn restart_for_update(helper: &Arc<Shared>, caller: &Caller, stream: &Conn) -> R
     .inspect_err(|_| helper.updating.store(false, Ordering::SeqCst))?;
     helper.step_aside();
     Ok(answer)
+}
+
+/// Raises the updating flag, or fails if a Restart raised it already: the
+/// second one leaves the flag (and the first one's install) be.
+fn begin_update(updating: &AtomicBool) -> Result<()> {
+    if updating.swap(true, Ordering::SeqCst) {
+        bail!("OpenVaffel is restarting to update already.");
+    }
+    Ok(())
 }
 
 /// Whether `exe` is the Helper the installed OpenVaffel window names.
@@ -1280,5 +1289,13 @@ mod tests {
             let e = handle(&app, &req, &make::Events::lines(&say)).unwrap_err();
             assert_eq!(e.to_string(), format!("not allowed: {}", r.op()));
         }
+    }
+
+    #[test]
+    fn a_second_restart_is_refused_and_keeps_the_first_ones_flag() {
+        let updating = AtomicBool::new(false);
+        begin_update(&updating).unwrap();
+        assert!(begin_update(&updating).is_err());
+        assert!(updating.load(Ordering::SeqCst));
     }
 }
