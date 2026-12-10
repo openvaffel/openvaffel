@@ -48,23 +48,48 @@ pub fn tick() {
     if !update::auto_checks(&paths::root()) {
         return;
     }
-    let mut state = u.state();
-    let at = update::now();
-    if !state.due(at) {
+    if !u.state().due(update::now()) {
         return;
     }
+    if let Err(e) = check_locked(&u) {
+        eprintln!("checking for an update: {e}");
+    }
+}
+
+/// Asks GitHub now, with the lock held, and notes when and what it found;
+/// downloads the update when it can be installed here.
+fn check_locked(u: &Updater) -> Result<()> {
+    let at = update::now();
+    let mut state = u.state();
     state.tried = at;
     let _ = u.save_state(&state);
     let download = matches!(place(), Place::Here(_));
-    match u.check(&update::Web::default(), download) {
-        Ok(newest) => {
-            let mut state = u.state();
-            state.checked = at;
-            state.newest = newest.map(|v| v.to_string());
-            let _ = u.save_state(&state);
-        }
-        Err(e) => eprintln!("checking for an update: {e}"),
+    let newest = u.check(&update::Web::default(), download)?;
+    let mut state = u.state();
+    state.checked = at;
+    state.newest = newest.map(|v| v.to_string());
+    let _ = u.save_state(&state);
+    Ok(())
+}
+
+/// "Check now", from OpenVaffel's window: asks GitHub at once, whether or
+/// not the daily check is on, and answers as `status` does.
+pub fn check_now() -> Result<Value> {
+    let u = updater().ok_or_else(|| anyhow!("This OpenVaffel doesn't update itself."))?;
+    let lock = u
+        .lock()?
+        .ok_or_else(|| anyhow!("OpenVaffel is checking already. Try again in a moment."))?;
+    if let Place::Here(here) = place() {
+        install::tidy(here);
     }
+    u.tidy_locked();
+    let checked = check_locked(&u);
+    drop(lock);
+    if let Err(e) = checked {
+        eprintln!("checking for an update: {e:#}");
+        bail!("OpenVaffel couldn't check for updates. Try again later.");
+    }
+    Ok(status())
 }
 
 /// What OpenVaffel's window shows about updates:

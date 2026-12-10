@@ -326,6 +326,8 @@ pub enum Request {
     UpdatesSet {
         auto: bool,
     },
+    /// Check for an update now (the "Check now" link).
+    UpdateCheck,
     /// Restart pressed: install the staged update once the window closes.
     /// Answered in `connection`, which knows the window's process.
     UpdateInstall,
@@ -369,6 +371,7 @@ impl Request {
             Request::ProCheckout => "pro_checkout",
             Request::UpdateStatus => "update_status",
             Request::UpdatesSet { .. } => "updates_set",
+            Request::UpdateCheck => "update_check",
             Request::UpdateInstall => "update_install",
         }
     }
@@ -762,6 +765,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::UpdateStatus => Ok(crate::update::status()),
         Request::UpdatesSet { auto } => crate::update::set_auto(auto),
+        Request::UpdateCheck => crate::update::check_now(),
         Request::UpdateInstall => bail!("update_install is answered by the Helper itself"),
     }
 }
@@ -1276,6 +1280,7 @@ mod tests {
             json!({ "op": "sign_out" }),
             json!({ "op": "account_summary" }),
             json!({ "op": "pro_checkout" }),
+            json!({ "op": "update_check" }),
             json!({ "op": "explore_install", "id": "plants", "shown": { "version": 1, "sha256": "ab", "powers": [] } }),
         ];
         let app = Caller::App("plants".into());
