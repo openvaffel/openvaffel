@@ -127,7 +127,7 @@ body.updbar main{padding-bottom:var(--updh,84px)}
 /* Settings (and the first run): which AI builds your apps. Three choices as cards; under them only
    the chosen one's details; one button at the bottom right does it. Nothing changes until it works. */
 button,input,textarea{-webkit-appearance:none;appearance:none}
-#setup{padding-top:76px}
+#setup{padding-top:60px}
 .pick{width:min(560px,100%)}
 #setup h1{text-align:left;font-size:30px;margin:0}
 .lead2{margin:8px 0 24px;color:var(--mute);font-size:15px;line-height:22px}
@@ -168,11 +168,11 @@ button,input,textarea{-webkit-appearance:none;appearance:none}
 #detKey .field:focus{border-color:var(--accent)}
 #olModel:empty{display:none}
 .det .buttons{margin-top:8px}
-.foot4{display:flex;align-items:center;gap:12px;margin-top:26px}
+.foot4{display:flex;align-items:center;gap:12px;margin-top:20px}
 .foot4 .msg{margin:0;text-align:left;flex:1;min-width:0}
 .foot4 .go,.foot4 .btn2{flex:none;min-height:38px;padding:0 20px;border-radius:11px;font-size:14px}
 .foot4 a.go{display:inline-flex;align-items:center;text-decoration:none}
-.quiet{margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);display:grid;gap:6px;font-size:12.5px;line-height:18px;color:var(--faint)}
+.quiet{margin-top:22px;padding-top:12px;border-top:1px solid var(--line2);display:grid;gap:6px;font-size:12.5px;line-height:18px;color:var(--faint)}
 .quiet .ql{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .quiet .act{font-size:12.5px}
 .quiet .usd{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--line);border-radius:7px;background:var(--card);padding:0 8px;color:var(--mute)}
@@ -231,6 +231,8 @@ svg.av{border-radius:0}
 .sheet.pd{width:min(860px,calc(100% - 40px));max-height:calc(100vh - 40px);overflow:auto;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(230px,1fr);gap:24px;padding:20px}
 .sheet.pd .frame{border-radius:12px}
 #exploreVeil,#signVeil,#outVeil{background:rgba(0,0,0,.5)}
+/* Signing in is its own moment: the page behind goes quiet */
+#signVeil{background:color-mix(in srgb,var(--bg) 88%,transparent);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
 .side{display:flex;flex-direction:column;min-width:0}
 .who{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:500;min-height:30px}
 .who span:not(.av){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -277,7 +279,7 @@ svg.av{border-radius:0}
 .siwait .now{display:flex;align-items:center;justify-content:center;gap:10px;font-size:13.5px;color:var(--fg)}
 .spin{width:14px;height:14px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite}
 /* The sign-in card: the app's tile, a title, the three ways in */
-.sheet.auth{position:relative;width:min(480px,calc(100% - 40px));border-radius:28px;padding:36px 36px 28px;text-align:center}
+.sheet.auth{position:relative;width:min(560px,calc(100% - 40px));border-radius:28px;padding:36px 36px 28px;text-align:center}
 .sheet.auth .x{position:absolute;right:18px;top:18px}
 .sheet.auth .svmark{width:56px;height:56px;display:block;margin:0 auto 18px}
 .sheet.auth h2{font:600 22px/28px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;letter-spacing:-.02em;margin:0}
@@ -654,7 +656,7 @@ function openSign(after, why, step) {
   $("signVeil").hidden = false; $("svOwn").hidden = svWhy !== "build";
   if ($("svForm").contains($("signin"))) return;
   svNew = true;
-  signIn($("svForm"), () => { shut("signVeil"); after(); }, step || "pick", null, { light: svWhy === "build", onStep: svWords });
+  signIn($("svForm"), () => { shut("signVeil"); after(); }, step || "pick", null, { light: svWhy === "build" || (S && S.first_run && step !== "profile"), onStep: svWords });
 }
 function svWords(step) {
   const build = svWhy === "build";
@@ -795,12 +797,14 @@ function showSetup(want, provider) {
   say($("cs"), ""); $("acHint").textContent = ""; spClose();
   setCard = want || viewOf(); kModel = {};
   kSel = !S.first_run && myKeys().some(p => p.id === S.provider) ? S.provider : null;
-  okProv = provider || null; okPicking = false; okHand = false; okModel = provider && provider === S.provider ? S.build_model : "";
+  // A key to paste again only on the key card; a local id would read as a key.
+  const again = setCard === "key" && provider ? provider : null;
+  okProv = again; okPicking = false; okHand = false; okModel = again && again === S.provider ? S.build_model : "";
   $("okKey").value = ""; $("okMsg").className = "hint"; $("okMsg").textContent = ""; drawKey();
   drawCards();
   loadAccount();
   findLocal();
-  if (provider) setTimeout(() => $("okKey").focus());
+  if (again) setTimeout(() => $("okKey").focus());
 }
 // Done: back to making apps; a build that waited goes on.
 function leave() { rowMenuClose(); $("setup").hidden = true; $("pBack").hidden = true; $("home").hidden = false; resume(); }
