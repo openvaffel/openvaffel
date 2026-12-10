@@ -14,7 +14,7 @@ pub fn new_draft(request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)
     std::fs::write(ws.join("prompt.txt"), request)?;
     std::fs::write(
         ws.join("draft.json"),
-        json!({ "provider": "anthropic", "model": model() }).to_string(),
+        json!({ "provider": provider_now(), "model": model() }).to_string(),
     )?;
     let f = run(&ws, &ws, request, &id, ev)?;
     Ok((ws, f))
@@ -26,6 +26,19 @@ pub fn new_draft(request: &str, ev: &make::Events) -> Result<(PathBuf, Finished)
 /// saved ones, until Save as App moves them in or Discard throws them away.
 pub fn pending_dir(folder: &Path) -> PathBuf {
     folder.join(".pending")
+}
+
+/// Who serves the model that builds now, as `Backend::for_model` picks it:
+/// for app.json's `provider`.
+fn provider_now() -> String {
+    if model().starts_with("claude-") {
+        return "anthropic".into();
+    }
+    if openvaffel_platform::names::var("AGENT_BASE").is_ok() {
+        return openvaffel_platform::names::var("AGENT_KEY")
+            .unwrap_or_else(|_| "huggingface".into());
+    }
+    crate::model::settings().provider
 }
 
 /// Makes a change as a try-out. The app shows it, but nothing is kept until
@@ -166,7 +179,7 @@ pub fn prepare_draft(request: &str) -> Result<PathBuf> {
     std::fs::write(ws.join("prompt.txt"), request)?;
     std::fs::write(
         ws.join("draft.json"),
-        json!({ "provider": "anthropic", "model": model() }).to_string(),
+        json!({ "provider": provider_now(), "model": model() }).to_string(),
     )?;
     let _ = Live::new(&ws, request, "new");
     Ok(ws)
@@ -282,19 +295,21 @@ pub fn make_run(ws: &Path) -> Result<()> {
         // unless a change was asked for meanwhile.
         let name = made["name"].as_str().unwrap_or("New App").to_string();
         if ws.join(CONTINUE).exists() {
-            change_draft(ws, name, |ws| Ok(build_once(ws, &id)?.name))?
+            change_draft(ws, name, |ws| Ok(build_once(ws, &id, false)?.name))?
         } else {
             name
         }
     } else {
-        build_once(ws, &id)?.name
+        // The first build, or one carried on after a stop: a new app.
+        build_once(ws, &id, true)?.name
     };
     keep_or_discard(ws, &id, name)
 }
 
 /// One run of the builder in the draft: the request in `continue.json` when
-/// carrying on, otherwise the first one.
-fn build_once(ws: &Path, id: &str) -> Result<Finished> {
+/// carrying on, otherwise the first one. `new_app`: still making it, not
+/// changing it once finished.
+fn build_once(ws: &Path, id: &str, new_app: bool) -> Result<Finished> {
     let cont = ws.join(CONTINUE);
     let (request, shown) = match std::fs::read_to_string(&cont) {
         Ok(t) => {
@@ -310,7 +325,15 @@ fn build_once(ws: &Path, id: &str) -> Result<Finished> {
         }
     };
     let say = |s: &str| eprintln!("{s}");
-    super::turn::run_shown(ws, ws, &request, &shown, id, &make::Events::lines(&say))
+    super::turn::run_shown(
+        ws,
+        ws,
+        &request,
+        &shown,
+        id,
+        new_app,
+        &make::Events::lines(&say),
+    )
 }
 
 /// A change to a finished draft, asked for before saving. The draft builds in
@@ -391,7 +414,7 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
             match wait_for_choice(ws, &name) {
                 Choice::Save(n) => n,
                 Choice::Change => {
-                    name = change_draft(ws, name, |ws| Ok(build_once(ws, id)?.name))?;
+                    name = change_draft(ws, name, |ws| Ok(build_once(ws, id, false)?.name))?;
                     continue;
                 }
                 Choice::Discard => {

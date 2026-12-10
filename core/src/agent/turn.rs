@@ -11,24 +11,27 @@ pub fn run(
     job: &str,
     ev: &make::Events,
 ) -> Result<Finished> {
-    run_shown(ws, state_dir, request, request, job, ev)
+    let new_app = !ws.join("app/index.html").exists();
+    run_shown(ws, state_dir, request, request, job, new_app, ev)
 }
 
 /// `run`, with `shown` as what the person asked, in the conversation, when
-/// the model is told more than that (carrying on after a stop).
+/// the model is told more than that (carrying on after a stop). `new_app`:
+/// it makes a new app (carried on after a stop or not), not a change to a
+/// finished one, whatever files it has already written.
 pub fn run_shown(
     ws: &Path,
     state_dir: &Path,
     request: &str,
     shown: &str,
     job: &str,
+    new_app: bool,
     ev: &make::Events,
 ) -> Result<Finished> {
-    let existing = ws.join("app/index.html").exists();
-    let live = Live::new(state_dir, shown, if existing { "change" } else { "new" });
+    let live = Live::new(state_dir, shown, if new_app { "new" } else { "change" });
     // Which model really builds it, shown in the column.
     live.set("model", json!(model()));
-    let r = run_live(ws, request, job, ev, &live);
+    let r = run_live(ws, request, job, new_app, ev, &live);
     match &r {
         Ok(f) => {
             let st = live
@@ -164,6 +167,7 @@ pub(super) fn run_live(
     ws: &Path,
     request: &str,
     job: &str,
+    new_app: bool,
     ev: &make::Events,
     live: &Live,
 ) -> Result<Finished> {
@@ -190,7 +194,9 @@ pub(super) fn run_live(
         }
     };
     let existing = ws.join("app/index.html").exists();
-    let first = if existing {
+    let first = if new_app && existing {
+        format!("You started building this app before and stopped (use `list` and `view` to see what is there).\n\n{request}")
+    } else if existing {
         format!("This app already exists (use `list` and `view` to see it). The person asks for this change:\n\n{request}\n\nMake the change carefully, keep everything else working and keep the person's saved data (same store keys). Check it, then call finish (keep the name unless the person asked otherwise).{}", if hidden { "\n\nThe saved data in your checks is a stand-in: the same keys and shape as the person's, with made-up values (their real data stays on their computer). Don't change how data is stored to suit it." } else { "" })
     } else {
         format!("The person describes the app they want:\n\n{request}")
@@ -209,7 +215,6 @@ pub(super) fn run_live(
     // Progress: the last failing call and how often it repeated, and steps
     // since a file last changed.
     let (mut last_fail, mut same_fail, mut idle) = (String::new(), 0usize, 0usize);
-    let new_app = !ws.join("app/index.html").exists();
     let mut think = super::live::ThinkClock::default();
     for turn in 1..=MAX_TURNS {
         if stopped() {
