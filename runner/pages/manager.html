@@ -1464,9 +1464,14 @@ async function manage(btn, msg, opened) {
 $("planManage").onclick = () => manage($("planManage"), $("cs"), "Pro's billing page is open in your browser.");
 // Delete account: asked once, in a sheet. While Pro still renews the server says no, and Manage is right there.
 const CANCEL_PRO_FIRST = "Cancel Pro first: Manage, then Cancel subscription.";
+const DEL_SUB = "Your account, your name and your apps' place in the Gallery go. Apps on this computer stay.";
 function askDelete() {
   if (goBusy || !(A && A.signed_in)) return;
   $("delMsg").className = "hint"; $("delMsg").textContent = ""; $("delManage").hidden = true;
+  // Pro set to end: the time still paid for goes with the account.
+  const a = A.account || {}, b = buildsLeft();
+  const left = b && b.pro && typeof a.cancels_at === "number" ? " Your Pro, paid until " + dayWords(a.cancels_at) + ", ends now too." : "";
+  $("delSub").textContent = DEL_SUB + left;
   $("delGo").disabled = $("delCancel").disabled = false; $("delVeil").hidden = false; $("delCancel").focus();
 }
 // Not while the deletion runs: its answer closes the sheet.

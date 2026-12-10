@@ -195,3 +195,11 @@ PC.test("account", "an account answer from before the delete doesn't bring the a
   await t.settle(150);
   t.eq("still signed out", t.text("acNow"), "Not signed in");
 });
+
+PC.test("account", "Pro set to end: Delete account says its paid time goes too", W => PCSTUB.signIn(Object.assign({}, PRO, { cancels_at: ENDS })), async t => {
+  await openSettings(t);
+  t.click("acDel");
+  await t.until("the sheet", () => t.vis("delVeil"));
+  const day = t.page("dayWords")(ENDS);
+  t.eq("what goes, Pro's time included", t.text("delSub"), "Your account, your name and your apps' place in the Gallery go. Apps on this computer stay. Your Pro, paid until " + day + ", ends now too.");
+});
