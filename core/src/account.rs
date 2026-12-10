@@ -250,31 +250,36 @@ impl Server {
         format!("{}/v1", self.base)
     }
 
-    /// One call: the answer's JSON, or a `Refusal`.
+    /// One call: the answer's JSON, or a `Refusal`. A GET is a look, with
+    /// the shorter timeout; POST and PUT send `body` (an empty object if
+    /// none); DELETE sends none.
     fn call(
         &self,
-        put: bool,
+        method: Method,
         path: &str,
         session: Option<&str>,
         body: Option<Value>,
     ) -> Result<Value> {
         let url = format!("{}{path}", self.base);
         let auth = session.map(|s| format!("Bearer {s}"));
-        let sent = match body {
-            None => {
-                let mut r = self
-                    .agent
-                    .get(&url)
-                    .config()
-                    .timeout_global(Some(self.look_timeout))
-                    .build();
+        let sent = match method {
+            Method::Get | Method::Delete => {
+                let mut r = if method == Method::Get {
+                    self.agent
+                        .get(&url)
+                        .config()
+                        .timeout_global(Some(self.look_timeout))
+                        .build()
+                } else {
+                    self.agent.delete(&url)
+                };
                 if let Some(a) = &auth {
                     r = r.header("authorization", a);
                 }
                 r.call()
             }
-            Some(body) => {
-                let mut r = if put {
+            Method::Post | Method::Put => {
+                let mut r = if method == Method::Put {
                     self.agent.put(&url)
                 } else {
                     self.agent.post(&url)
@@ -282,7 +287,7 @@ impl Server {
                 if let Some(a) = &auth {
                     r = r.header("authorization", a);
                 }
-                r.send_json(body)
+                r.send_json(body.unwrap_or_else(|| json!({})))
             }
         };
         let mut res = sent.map_err(|e| match e {
@@ -298,8 +303,21 @@ impl Server {
     }
 
     fn post(&self, path: &str, session: Option<&str>, body: Value) -> Result<Value> {
-        self.call(false, path, session, Some(body))
+        self.call(Method::Post, path, session, Some(body))
     }
+
+    fn get(&self, path: &str, session: Option<&str>) -> Result<Value> {
+        self.call(Method::Get, path, session, None)
+    }
+}
+
+/// How a call to the account server asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
 }
 
 /// What the app shows of an account (`GET /v1/account`).
@@ -314,6 +332,10 @@ pub struct Summary {
     pub plan: String,
     #[serde(default)]
     pub past_due: bool,
+    /// Pro set to cancel: when it ends (Unix milliseconds); None while it
+    /// renews, and on Free.
+    #[serde(default)]
+    pub cancels_at: Option<i64>,
     pub left: Left,
     /// Pro's builds this period; None on Free, or from a server from
     /// before Pro counted builds.
@@ -439,9 +461,7 @@ fn need_session<T>(r: Result<Option<T>>) -> Result<T> {
 
 /// The account, or None when signed out.
 pub fn summary(server: &Server, vault: &dyn Vault) -> Result<Option<Summary>> {
-    signed(vault, |s| {
-        summary_in(server.call(false, "/v1/account", Some(s), None)?)
-    })
+    signed(vault, |s| summary_in(server.get("/v1/account", Some(s))?))
 }
 
 /// Sets the name, and the handle (once).
@@ -453,7 +473,7 @@ pub fn set_profile(
 ) -> Result<Summary> {
     need_session(signed(vault, |s| {
         let body = json!({ "name": name.trim(), "handle": handle.trim().trim_start_matches('@') });
-        summary_in(server.call(true, "/v1/profile", Some(s), Some(body))?)
+        summary_in(server.call(Method::Put, "/v1/profile", Some(s), Some(body))?)
     }))
 }
 
@@ -475,26 +495,62 @@ pub fn sign_out(server: &Server, vault: &dyn Vault) -> bool {
     }
 }
 
+/// The answer's `url`, if it is one to give the browser: `https://`, of a
+/// sane length, with no spaces or control characters.
+fn browser_url(v: &Value) -> Result<String> {
+    v["url"]
+        .as_str()
+        .filter(|u| {
+            u.starts_with("https://")
+                && u.len() <= 2000
+                && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!(UNREADABLE))
+}
+
 /// A Paddle checkout for Pro: its `https://` address, for the browser.
 pub fn checkout(server: &Server, vault: &dyn Vault) -> Result<String> {
     need_session(signed(vault, |s| {
-        let v = server.post("/v1/checkout", Some(s), json!({}))?;
-        v["url"]
-            .as_str()
-            .filter(|u| {
-                u.starts_with("https://")
-                    && u.len() <= 2000
-                    && !u.chars().any(|c| c.is_whitespace() || c.is_control())
-            })
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!(UNREADABLE))
+        browser_url(&server.post("/v1/checkout", Some(s), json!({}))?)
     }))
+}
+
+/// Paddle's customer portal for the account (cancel Pro, change the card,
+/// see invoices): its `https://` address, for the browser.
+pub fn billing_portal(server: &Server, vault: &dyn Vault) -> Result<String> {
+    need_session(signed(vault, |s| {
+        browser_url(&server.post("/v1/billing/portal", Some(s), json!({}))?)
+    }))
+}
+
+/// The server's code for an account that can't be deleted while Pro still
+/// renews (`DELETE /v1/account`).
+pub const CANCEL_PRO_FIRST: &str = "cancel_pro_first";
+
+/// Deletes the account on the server; once it is gone, its session is
+/// forgotten here too. A refusal (Pro still renewing: `CANCEL_PRO_FIRST`)
+/// or not reaching the server keeps the session: the account is still
+/// there.
+pub fn delete_account(server: &Server, vault: &dyn Vault) -> Result<()> {
+    need_session(signed(vault, |s| {
+        server.call(Method::Delete, "/v1/account", Some(s), None)?;
+        vault.forget(s);
+        Ok(())
+    }))
+}
+
+/// Whether `e` is the server refusing to delete the account until Pro is
+/// cancelled.
+pub fn is_cancel_pro_first(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refusal>()
+        .is_some_and(|r| r.code == CANCEL_PRO_FIRST)
 }
 
 /// The model tiers this account may use, or None when signed out.
 pub fn models(server: &Server, vault: &dyn Vault) -> Result<Option<Vec<String>>> {
     signed(vault, |s| {
-        let v = server.call(false, "/v1/models", Some(s), None)?;
+        let v = server.get("/v1/models", Some(s))?;
         Ok(v["data"]
             .as_array()
             .into_iter()
@@ -507,7 +563,7 @@ pub fn models(server: &Server, vault: &dyn Vault) -> Result<Option<Vec<String>>>
 /// Whether the session's account is on Pro (false if that can't be told).
 pub fn is_pro(session: &str) -> bool {
     Server::current()
-        .and_then(|s| summary_in(s.call(false, "/v1/account", Some(session), None)?))
+        .and_then(|s| summary_in(s.get("/v1/account", Some(session))?))
         .is_ok_and(|a| a.pro())
 }
 
@@ -696,7 +752,7 @@ pub fn s256(verifier: &str) -> String {
 /// The providers the server has set up. Anything going wrong (an older
 /// server, no network) means none: email still works.
 pub fn oauth_providers(server: &Server) -> Vec<String> {
-    let Ok(v) = server.call(false, "/v1/oauth/providers", None, None) else {
+    let Ok(v) = server.get("/v1/oauth/providers", None) else {
         return vec![];
     };
     OAUTH_PROVIDERS
@@ -1276,6 +1332,125 @@ mod tests {
         );
         assert!(checkout(&server, &vault).is_err());
         assert!(checkout(&server, &Memory::default()).is_err());
+    }
+
+    #[test]
+    fn the_billing_portal_is_asked_with_the_session_and_gives_only_an_https_address() {
+        let (base, seen) = serve(vec![
+            json_answer(json!({ "url": "https://customer-portal.paddle.com/cpl_1?token=t" })),
+            json_answer(json!({ "url": "http://customer-portal.paddle.com/cpl_1" })),
+            json_answer(json!({ "url": "https://x.test/a b" })),
+            refusal(
+                404,
+                "no_subscription",
+                "This account has no Pro subscription to manage.",
+            ),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        assert_eq!(
+            billing_portal(&server, &vault).unwrap(),
+            "https://customer-portal.paddle.com/cpl_1?token=t"
+        );
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("POST", "/v1/billing/portal")
+        );
+        assert_eq!(
+            r.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
+        assert!(billing_portal(&server, &vault).is_err());
+        assert!(billing_portal(&server, &vault).is_err());
+        let e = billing_portal(&server, &vault).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "This account has no Pro subscription to manage."
+        );
+        // A refusal keeps the session.
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        // Signed out: nothing is asked.
+        let e = billing_portal(
+            &Server::at("http://127.0.0.1:1").unwrap(),
+            &Memory::default(),
+        )
+        .unwrap_err();
+        assert!(is_signed_out(&e));
+    }
+
+    #[test]
+    fn deleting_the_account_forgets_the_session_only_once_it_is_gone() {
+        let (base, seen) = serve(vec![
+            refusal(
+                409,
+                CANCEL_PRO_FIRST,
+                "Cancel OpenVaffel Pro first, then delete the account.",
+            ),
+            (500, "text/plain", "down".into()),
+            json_answer(json!({ "ok": true })),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        // Pro still renews: refused, said so, and still signed in.
+        let e = delete_account(&server, &vault).unwrap_err();
+        assert!(is_cancel_pro_first(&e));
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("DELETE", "/v1/account")
+        );
+        assert_eq!(
+            r.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
+        assert_eq!(r.body, "");
+        // The server failing: not deleted, not that refusal, still signed in.
+        let e = delete_account(&server, &vault).unwrap_err();
+        assert!(!is_cancel_pro_first(&e));
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        // Deleted: the session goes here too.
+        delete_account(&server, &vault).unwrap();
+        assert_eq!(vault.get(), None);
+    }
+
+    #[test]
+    fn deleting_with_the_server_out_of_reach_keeps_the_session() {
+        let vault = signed_in_vault();
+        let e = delete_account(&Server::at("http://127.0.0.1:1").unwrap(), &vault).unwrap_err();
+        assert!(!is_cancel_pro_first(&e));
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+    }
+
+    #[test]
+    fn deleting_a_session_the_server_already_ended_signs_out_here_and_asks_to_sign_in() {
+        let (base, _seen) = serve(vec![refusal(401, "signed_out", "Sign in.")]);
+        let vault = signed_in_vault();
+        let e = delete_account(&Server::at(&base).unwrap(), &vault).unwrap_err();
+        assert!(is_signed_out(&e));
+        assert_eq!(vault.get(), None);
+        // With no session, nothing is asked.
+        let e = delete_account(&Server::at("http://127.0.0.1:1").unwrap(), &vault).unwrap_err();
+        assert!(is_signed_out(&e));
+    }
+
+    #[test]
+    fn the_summary_says_when_a_cancelled_pro_ends() {
+        let mut v = account(None);
+        assert_eq!(summary_in(v.clone()).unwrap().cancels_at, None);
+        v["plan"] = json!("pro");
+        v["cancels_at"] = json!(1_767_916_800_000_i64);
+        let a = summary_in(v).unwrap();
+        assert_eq!(a.cancels_at, Some(1_767_916_800_000));
+        assert_eq!(
+            a.view()["account"]["cancels_at"],
+            json!(1_767_916_800_000_i64)
+        );
+        // An older server that doesn't send it: None.
+        let mut old = account(None);
+        old.as_object_mut().unwrap().remove("cancels_at");
+        assert_eq!(summary_in(old).unwrap().cancels_at, None);
     }
 
     #[test]

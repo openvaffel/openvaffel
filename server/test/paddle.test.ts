@@ -485,3 +485,65 @@ describe('Paddle', () => {
     expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM subscriptions WHERE account_id IS NOT NULL OR customer IS NOT NULL').first('n')).toBe(0);
   });
 });
+
+describe("Paddle's customer portal", () => {
+  const PORTAL = 'https://paddle.test/customers/ctm_1/portal-sessions';
+  const portalAnswer = () => Response.json({ data: { id: 'cpls_1', urls: { general: { overview: 'https://customer-portal.paddle.test/cpl_1?token=t' } } } }, { status: 201 });
+
+  it('opens on the account\'s own subscription, for an account Paddle knows', async () => {
+    const { w, token, id } = await setup();
+    await send(w, sub(id, 'active', w.t.now));
+    await send(w, paid(id, w.t.now));
+    w.route(PORTAL, portalAnswer);
+    const res = await w.call('POST', '/v1/billing/portal', { token });
+    expect(res.status).toBe(200);
+    expect(await body(res)).toEqual({ url: 'https://customer-portal.paddle.test/cpl_1?token=t' });
+    const out = w.sent.at(-1)!;
+    expect(out.url).toBe(PORTAL);
+    expect(out.auth).toBe('Bearer paddle-key');
+    expect(out.body).toEqual({ subscription_ids: ['sub_1'] });
+  });
+
+  it('opens without a subscription when the account has none on record', async () => {
+    const { w, token, id } = await setup();
+    // Paid, but no subscription named: Paddle knows the customer only.
+    await w.env.DB.prepare("UPDATE accounts SET paddle_customer = 'ctm_1' WHERE id = ?").bind(id).run();
+    w.route(PORTAL, portalAnswer);
+    expect((await w.call('POST', '/v1/billing/portal', { token })).status).toBe(200);
+    expect(w.sent.at(-1)!.body).toEqual({});
+  });
+
+  it('is refused signed out, and for an account that never paid', async () => {
+    const { w, token } = await setup();
+    expect((await w.call('POST', '/v1/billing/portal')).status).toBe(401);
+    const res = await w.call('POST', '/v1/billing/portal', { token });
+    expect(res.status).toBe(404);
+    expect((await body(res)).error.code).toBe('no_subscription');
+    expect(w.sent.some((s) => s.url.includes('/portal-sessions'))).toBe(false);
+  });
+
+  it('says so when Paddle fails, or answers without a link', async () => {
+    const { w, token, id } = await setup();
+    await send(w, sub(id, 'active', w.t.now));
+    await send(w, paid(id, w.t.now));
+    w.route(PORTAL, () => new Response('{"error":{"detail":"secret"}}', { status: 500 }));
+    let res = await w.call('POST', '/v1/billing/portal', { token });
+    expect(res.status).toBe(502);
+    expect((await body(res)).error).toMatchObject({ code: 'portal_failed', message: "Pro's billing page couldn't be opened. Try again in a moment." });
+    w.route(PORTAL, () => Response.json({ data: { urls: { general: {} } } }));
+    expect((await w.call('POST', '/v1/billing/portal', { token })).status).toBe(502);
+    w.route(PORTAL, () => Response.json({ data: { urls: { general: { overview: 'http://not-https.test/' } } } }));
+    expect((await w.call('POST', '/v1/billing/portal', { token })).status).toBe(502);
+  });
+
+  it('limits how many portal links one account asks for', async () => {
+    const { w, token, id } = await setup();
+    await send(w, sub(id, 'active', w.t.now));
+    await send(w, paid(id, w.t.now));
+    w.route(PORTAL, portalAnswer);
+    let last = 0;
+    for (let i = 0; i < 25; i++) last = (await w.call('POST', '/v1/billing/portal', { token })).status;
+    expect(last).toBe(429);
+    expect(w.sent.filter((s) => s.url === PORTAL).length).toBe(20);
+  });
+});

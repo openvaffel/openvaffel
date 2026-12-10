@@ -161,7 +161,13 @@ button,input,textarea{-webkit-appearance:none;appearance:none}
 .plan.pro[aria-checked="true"]{border-color:#F6B93B}
 .plan[aria-disabled="true"]{opacity:.45}
 .plan:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.plan .tx{min-width:0;display:flex;flex-direction:column}
+.plan .tx{min-width:0;display:flex;flex-direction:column;flex:1}
+/* Manage, on the Pro card when the account has Pro; Delete account at the dropdown's foot. Text buttons. */
+.plan .manage,.acdel{flex:none;background:none;border:0;padding:4px 0;font:500 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--fg);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line)}
+.plan .manage:hover{text-decoration-color:var(--faint)}
+.acfoot{display:flex;justify-content:flex-end}
+.acdel{color:var(--bad);text-decoration:none}.acdel:hover{text-decoration:underline}
+#delMsg:empty{display:none}
 .plan b{font-weight:600;font-size:14px;line-height:20px}
 .plan span{color:var(--mute);font-size:13px;line-height:18px}
 .go.gold{background:#F6B93B;color:#2A1D0A}
@@ -332,8 +338,9 @@ svg.av{border-radius:0}
         <div class="acbtns"><button class="btn2" id="acName" hidden>Choose a name</button><button class="btn2" id="acIn" hidden>Sign in</button><button class="btn2" id="acNew" hidden>Create account</button><button class="btn2" id="acOut" hidden>Sign out</button><button class="btn2" id="acRetry" hidden>Try again</button></div></div>
       <div class="plans" id="plans" role="radiogroup" aria-label="Plan">
         <div class="plan" data-plan="free" role="radio" aria-checked="true" tabindex="0"><i class="ring"></i><div class="tx"><b>Free</b><span id="planFree">3 builds to start, then 1 a day</span></div></div>
-        <div class="plan pro" data-plan="pro" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Pro · $15 a month</b><span id="planPro">30 builds a month</span></div></div>
+        <div class="plan pro" data-plan="pro" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Pro · $15 a month</b><span id="planPro">30 builds a month</span></div><button class="manage" id="planManage" hidden>Manage</button></div>
       </div>
+      <div class="acfoot" id="acFoot" hidden><button class="acdel" id="acDel">Delete account…</button></div>
     </div>
     <div class="opt" data-v="key" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Your own AI key</b><span>Claude, OpenRouter and others. You pay them.</span></div></div>
     <div class="drop" id="detKey" hidden>
@@ -405,6 +412,12 @@ svg.av{border-radius:0}
   <h2 id="rmTitle"></h2>
   <p class="sub" id="rmSub"></p>
   <div class="buttons end"><button class="btn2" id="rmCancel">Cancel</button><button class="go sm danger" id="rmGo">Remove</button></div>
+</div></div>
+<div class="veil" id="delVeil" hidden><div class="sheet sm" aria-modal="true" role="alertdialog" aria-labelledby="delTitle" aria-describedby="delSub">
+  <h2 id="delTitle">Delete your account?</h2>
+  <p class="sub" id="delSub">Your account, your name and your apps' place in the Gallery go. Apps on this computer stay.</p>
+  <div class="hint" id="delMsg" role="status"></div>
+  <div class="buttons end"><button class="btn2" id="delCancel">Cancel</button><button class="btn2" id="delManage" hidden>Manage</button><button class="go sm danger" id="delGo">Delete account</button></div>
 </div></div>
 <main id="home" hidden>
 <div class="hero">
@@ -671,7 +684,9 @@ function buildsLeft() {
 // The same number the chip shows (`count`).
 const proLeft = b => (b.of !== null ? count(b) + " of " + b.of + " builds" : builds(count(b))) + " left this month";
 // The day a Pro period's builds come back, if known.
-const proBack = b => b.ends && b.ends > Date.now() ? new Date(b.ends).toLocaleDateString([], { month: "long", day: "numeric" }) : "";
+const proBack = b => b.ends && b.ends > Date.now() ? dayWords(b.ends) : "";
+// A day as people say it here ("9 January", or "January 9"), from Unix milliseconds.
+const dayWords = ms => new Date(ms).toLocaleDateString([], { month: "long", day: "numeric" });
 // One number, never a range: the builds sure to be left (the server may allow one more).
 const count = b => String(b.low > 0 ? b.low : b.high);
 const builds = n => n + (n === "1" ? " build" : " builds");
@@ -1111,7 +1126,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("rmVeil
 // The sheets: Escape closes the one on top (as its own close does), Tab
 // stays inside it, and focus goes in when it opens and back when it closes.
 // (rmVeil has its own Escape above.)
-const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null]];
+const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null], ["delVeil", "delCancel"]];
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea, a[href], [tabindex="0"]';
 const topSheet = () => SHEETS.map(([v, x]) => [$(v), x]).filter(([v]) => !v.hidden).pop();
 const onScreen = el => el.getClientRects().length > 0;
@@ -1387,7 +1402,10 @@ function drawAccount() {
   // Signed in, the plan cards say what's left.
   $("ovLeft").textContent = "To build with our AI."; $("ovLeft").hidden = on || !!AErr;
   $("planFree").textContent = on && b && !pro ? (b.high ? builds(count(b)) + " left today" : "None left today · next one at " + nextFree()) : "3 builds to start, then 1 a day";
-  $("planPro").textContent = pro ? proLeft(b) : "30 builds a month";
+  // Pro set to cancel says when it ends; Manage (Paddle's portal) is on Pro's card.
+  const ends = pro && typeof a.cancels_at === "number" ? " · Pro ends on " + dayWords(a.cancels_at) : "";
+  $("planPro").textContent = pro ? proLeft(b) + ends : "30 builds a month";
+  $("planManage").hidden = !pro;
   for (const c of $("plans").children) {
     const on2 = c.dataset.plan === plan;
     c.setAttribute("aria-checked", on2); c.tabIndex = on2 ? 0 : -1;
@@ -1395,6 +1413,7 @@ function drawAccount() {
   }
   $("acName").hidden = !on || !!a.handle;
   $("acOut").hidden = !on; $("acRetry").hidden = on || !AErr;
+  $("acFoot").hidden = !on;
   drawGo();
 }
 $("acRetry").onclick = () => loadAccount();
@@ -1408,8 +1427,10 @@ function pickPlan(v) {
   plan = v; say($("cs"), ""); drawAccount();
 }
 for (const c of $("plans").children) {
-  c.onclick = () => pickPlan(c.dataset.plan);
+  // Manage, inside Pro's card, is its own button: the card leaves its clicks and keys alone.
+  c.onclick = e => { if (!e.target.closest(".manage")) pickPlan(c.dataset.plan); };
   c.onkeydown = e => {
+    if (e.target !== c) return;
     if (e.key === " " || e.key === "Enter") { e.preventDefault(); pickPlan(c.dataset.plan); }
     const step = arrow(e.key);
     if (step) { e.preventDefault(); e.stopPropagation(); const n = c.dataset.plan === "free" ? "pro" : "free"; pickPlan(n); $("plans").querySelector(`[data-plan="${n}"]`).focus(); }
@@ -1420,12 +1441,62 @@ $("acOut").onclick = async () => {
   if (goBusy || $("acOut").disabled) return;
   $("acOut").disabled = true; const r = await run({ op: "sign_out" }); $("acOut").disabled = false;
   if (r.error) { $("acHint").className = "hint bad"; $("acHint").textContent = r.error; return; }
+  await signedOut(r.ok && r.ok.note);
+};
+// Signed out here (Sign out, or the account deleted): the settings say so, with `note` if any.
+async function signedOut(note) {
+  // An account answer still on its way is from before: it doesn't count.
+  accAsk++;
   A = { signed_in: false }; AErr = ""; drawAccount();
   await loadSettings();
   if (!$("setup").hidden) drawCards();
   // Last, so redrawing the account doesn't take it away.
-  const note = r.ok && r.ok.note;
   $("acHint").className = "hint bad"; $("acHint").textContent = note || ""; drawMore();
+}
+// Manage: Paddle's page for Pro (cancel, change the card, invoices) opens in the browser.
+async function manage(btn, msg, opened) {
+  if (btn.dataset.busy) return;
+  btn.dataset.busy = "1"; const r = await run({ op: "billing_portal" }); delete btn.dataset.busy;
+  if (!r.error && !opened) return;
+  msg.className = (msg.classList.contains("msg") ? "msg" : "hint") + (r.error ? " bad" : "");
+  msg.textContent = r.error || opened;
+}
+$("planManage").onclick = () => manage($("planManage"), $("cs"), "Pro's billing page is open in your browser.");
+// Delete account: asked once, in a sheet. While Pro still renews the server says no, and Manage is right there.
+const CANCEL_PRO_FIRST = "Cancel Pro first: Manage, then Cancel subscription.";
+function askDelete() {
+  if (goBusy || !(A && A.signed_in)) return;
+  $("delMsg").className = "hint"; $("delMsg").textContent = ""; $("delManage").hidden = true;
+  $("delGo").disabled = $("delCancel").disabled = false; $("delVeil").hidden = false; $("delCancel").focus();
+}
+// Not while the deletion runs: its answer closes the sheet.
+function delCancel() { if (!$("delVeil").hidden && !$("delGo").disabled) shut("delVeil"); }
+$("acDel").onclick = askDelete;
+$("delCancel").onclick = delCancel;
+$("delVeil").onclick = e => { if (e.target === $("delVeil")) delCancel(); };
+// The refusal stays as it is: the browser opening is the answer.
+$("delManage").onclick = () => manage($("delManage"), $("delMsg"), null);
+$("delGo").onclick = async () => {
+  if ($("delGo").disabled) return;
+  $("delGo").disabled = $("delCancel").disabled = true; $("delMsg").className = "hint"; $("delMsg").textContent = "";
+  const r = await run({ op: "delete_account" });
+  $("delGo").disabled = $("delCancel").disabled = false;
+  if (r.ok && r.ok.cancel_pro_first) {
+    $("delMsg").className = "hint bad"; $("delMsg").textContent = CANCEL_PRO_FIRST;
+    $("delManage").hidden = false; $("delManage").focus();
+    return;
+  }
+  if (r.error || !(r.ok && r.ok.deleted)) {
+    $("delMsg").className = "hint bad"; $("delMsg").textContent = r.error || "The account couldn't be deleted. Try again in a moment.";
+    $("delGo").focus();
+    // A session that had already ended shows as signed out, and there is nothing left here to delete.
+    await loadAccount();
+    if (!(A && A.signed_in)) shut("delVeil");
+    return;
+  }
+  shut("delVeil");
+  await signedOut(null);
+  $("acIn").focus();
 };
 // Back from the browser (a checkout): the plan as it is now.
 window.addEventListener("focus", () => { if (!$("setup").hidden && A && A.signed_in) loadAccount(); });
