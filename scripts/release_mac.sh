@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds OpenVaffel for download: dist/OpenVaffel-<version>.dmg, holding the
+# Builds OpenVaffel for download: dist/v<version>/OpenVaffel-mac.dmg (the name
+# the website links, releases/latest/download/OpenVaffel-mac.dmg), holding the
 # one app people drag to Applications (no Rust, git or Xcode tools needed).
 #
 #   OpenVaffel.app/Contents/MacOS/OpenVaffel     the OpenVaffel window
@@ -15,7 +16,17 @@
 #
 # Built from what is committed: the checkout must be clean. ALLOW_DIRTY=1
 # builds what is there now, for trying it out; never with SIGN_IDENTITY.
+#
+# Updates (docs/updates.md): with OPENVAFFEL_UPDATE_KEY holding the update
+# key's secret key file (minisign, made without a password), it also makes
+# dist/update-<version>/: OpenVaffel-mac.zip (the stapled app),
+# OpenVaffel-mac.json and its SLH-DSA signature OpenVaffel-mac.json.minisig2, to
+# upload with the dmg. Once the app carries an update key, a signed release
+# needs them.
 set -euo pipefail
+# The update key, kept in this script only: not exported, so it never
+# reaches cargo or anything the build runs.
+update_key="${OPENVAFFEL_UPDATE_KEY:-}"
 # A test setup's settings must not reach the build or the programs it runs.
 for var in $(compgen -e | grep -E '^(OPENVAFFEL|OPENAS)_' || true); do unset "$var"; done
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,7 +35,9 @@ identity="${SIGN_IDENTITY:--}"
 dist="$root/dist"
 stage="$dist/stage"
 app="$stage/OpenVaffel.app"
-dmg="$dist/OpenVaffel-$version.dmg"
+# Named as the website links it: any other name is a 404 once this is the
+# latest release.
+dmg="$dist/v$version/OpenVaffel-mac.dmg"
 triples=(aarch64-apple-darwin x86_64-apple-darwin)
 
 fail() { echo "$*" >&2; exit 1; }
@@ -32,6 +45,25 @@ if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
   [ "${ALLOW_DIRTY:-}" = 1 ] || fail "The checkout has changes that aren't committed (ALLOW_DIRTY=1 builds them anyway, unsigned)."
   [ "$identity" = - ] || fail "A signed release is built only from a clean checkout: ALLOW_DIRTY can't be used with SIGN_IDENTITY."
   echo "Building with changes that aren't committed (ALLOW_DIRTY=1)." >&2
+fi
+
+# The app checks updates with the key compiled into it: once there is one,
+# a signed release without update files would leave everyone behind.
+key_in_app=0
+# SLH-DSA (post-quantum) keys only: minisign 2's base64 starts "U0".
+grep -Eq '^[[:space:]]*U0' "$root/core/update-key.pub" && key_in_app=1
+if [ -n "$update_key" ]; then
+  # Signed update files for an app only this Mac signed would be offered to
+  # everyone, and refused by every Mac.
+  [ "$identity" != - ] || fail "OPENVAFFEL_UPDATE_KEY needs SIGN_IDENTITY: update files are only made for a signed release."
+  [ "$key_in_app" = 1 ] || fail "OPENVAFFEL_UPDATE_KEY is set, but the app has no update key yet (core/update-key.pub)."
+  command -v minisign >/dev/null || fail "Signing the update needs minisign 2: brew install minisign"
+  case "$(minisign -v 2>&1)" in
+    "minisign "[2-9]*) ;;
+    *) fail "Signing the update needs minisign 2 or later (SLH-DSA): brew upgrade minisign" ;;
+  esac
+elif [ "$key_in_app" = 1 ] && [ "$identity" != - ]; then
+  fail "Set OPENVAFFEL_UPDATE_KEY to the update key's secret key file (see docs/updates.md)."
 fi
 
 installed="$(rustup target list --installed)"
@@ -172,7 +204,7 @@ if [ "$identity" != - ]; then
 fi
 
 rm -rf "$stage/dmg" "$dmg"
-mkdir -p "$stage/dmg"
+mkdir -p "$stage/dmg" "$(dirname "$dmg")"
 /usr/bin/ditto "$app" "$stage/dmg/OpenVaffel.app"
 ln -s /Applications "$stage/dmg/Applications"
 hdiutil create -volname OpenVaffel -srcfolder "$stage/dmg" -format UDZO -ov "$dmg" >/dev/null
@@ -186,5 +218,30 @@ if [ "$identity" != - ]; then
   spctl -a -vv "$app"
   spctl -a -t open --context context:primary-signature -vv "$dmg"
 fi
+
+# The update: the stapled app as GitHub serves it, and a manifest signed with
+# the update key, checked with the Helper just built (so it has this key).
+updates=""
+if [ -n "$update_key" ]; then
+  updates="$dist/update-$version"
+  rm -rf "$updates"
+  mkdir -p "$updates"
+  /usr/bin/ditto -c -k --keepParent "$app" "$updates/OpenVaffel-mac.zip"
+  printf '{"product":"openvaffel","platform":"mac","version":"%s","file":"OpenVaffel-mac.zip","size":%s,"sha256":"%s"}\n' \
+    "$version" "$(stat -f %z "$updates/OpenVaffel-mac.zip")" \
+    "$(shasum -a 256 "$updates/OpenVaffel-mac.zip" | cut -d' ' -f1)" >"$updates/OpenVaffel-mac.json"
+  (umask 077 && printf '%s\n' "$update_key" >"$work/update.key")
+  minisign -S -s "$work/update.key" -m "$updates/OpenVaffel-mac.json" \
+    -x "$updates/OpenVaffel-mac.json.minisig2" -t "OpenVaffel $version mac" </dev/null
+  rm -f "$work/update.key"
+  "$stage/bin/openvaffel" update-verify "$updates/OpenVaffel-mac.json" \
+    "$updates/OpenVaffel-mac.json.minisig2" "$updates/OpenVaffel-mac.zip"
+fi
 rm -rf "$stage"
 echo "$dmg"
+if [ -n "$updates" ]; then
+  echo "$updates"
+  echo "Upload: gh release upload v$version \"$dmg\" $updates/*" >&2
+else
+  echo "Upload: gh release upload v$version \"$dmg\"" >&2
+fi

@@ -7,7 +7,19 @@
 // plain ASCII unless the zip marks them UTF-8 (unmarked ones are CP437,
 // which the app would read differently). Unpacking runs against a byte
 // budget, so a small file can't unpack into a huge one.
+//
+// The layout must be exactly the plain one, so every zip reader sees the same
+// files: entries one after another from the first byte, then the central
+// directory, then one end record with no comment as the file's last 22 bytes,
+// each local header agreeing with its central one. Nothing else may be in
+// the file (a second end record, a prefix, gaps, a tail), so no reader can
+// find other entries than the ones checked here. Names must also be ones
+// Windows can hold (no trailing dot or space, none of < > : " | ? *, no
+// CON, PRN, AUX, NUL, COM1-9 or LPT1-9) and hold no invisible formatting
+// characters (bidi controls, zero-width ones, tags) that could make one name
+// look like another.
 
+import { INVISIBLE } from './listing';
 import { strictUtf8 } from './util';
 
 export class ZipError extends Error {}
@@ -35,15 +47,11 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
   const bad = (why: string): never => {
     throw new ZipError(why);
   };
-  // The end record: its comment must run exactly to the end of the file.
-  let end = -1;
-  for (let i = zip.length - 22; i >= Math.max(0, zip.length - 22 - 0xffff); i--) {
-    if (v.getUint32(i, true) === EOCD && i + 22 + v.getUint16(i + 20, true) === zip.length) {
-      end = i;
-      break;
-    }
-  }
-  if (end === -1) bad('not a zip file');
+  // The end record: the file's last 22 bytes, with no comment.
+  if (zip.length < 22) bad('not a zip file');
+  const end = zip.length - 22;
+  if (v.getUint32(end, true) !== EOCD) bad('not a zip file');
+  if (v.getUint16(end + 20, true) !== 0) bad('a zip with a comment');
   const count = v.getUint16(end + 10, true);
   const cdSize = v.getUint32(end + 12, true);
   const cdStart = v.getUint32(end + 16, true);
@@ -76,6 +84,7 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
     const nameBytes = zip.subarray(p + 46, p + 46 + nameLen);
     p += 46 + nameLen + extraLen + commentLen;
     if (p > end) bad('a malformed zip');
+    if (commentLen !== 0) bad('a zip with a comment');
     if (flags & 0x1) bad('an encrypted zip');
     if (method !== 0 && method !== 8) bad('a zip compressed in an unknown way');
     if (packed === 0xffffffff || size === 0xffffffff || offset === 0xffffffff) bad('zip64 is not supported');
@@ -92,6 +101,8 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
     const parts = (dir ? name.slice(0, -1) : name).split('/');
     if (name.length === 0 || name.includes('\\') || /\p{Cc}/u.test(name) || parts.some((s) => s === '' || s === '.' || s === '..'))
       bad('a file name that leaves its folder');
+    if (HIDDEN.test(name)) bad('a file name with hidden characters');
+    if (parts.some((s) => !windowsSafe(s))) bad('a file name Windows can\'t hold');
     // One file on a disk that ignores case and Unicode form (APFS, NTFS).
     const key = name.normalize('NFC').toLowerCase();
     if (names.has(key)) bad('a file listed twice');
@@ -106,14 +117,31 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
     if (madeBy === 3 && kind !== 0 && kind !== (dir ? S_IFDIR : S_IFREG)) bad('a link or a special file');
     if (dir && size !== 0) bad('a folder with contents');
 
-    // The local header must agree on the name; its data may not overlap another's.
+    // The local header must agree with the central one: name, flags, method, CRC and sizes.
     if (offset + 30 > cdStart || v.getUint32(offset, true) !== LOCAL) bad('a malformed zip');
     const localName = zip.subarray(offset + 30, offset + 30 + v.getUint16(offset + 26, true));
     if (localName.length !== nameBytes.length || localName.some((b, i) => b !== nameBytes[i])) bad('a malformed zip');
+    if (v.getUint16(offset + 6, true) !== flags || v.getUint16(offset + 8, true) !== method) bad('a malformed zip');
+    // With a data descriptor (bit 3) the local header may leave CRC and sizes as 0; they follow the data instead.
+    const described = (flags & 0x8) !== 0;
+    const lCrc = v.getUint32(offset + 14, true);
+    const lPacked = v.getUint32(offset + 18, true);
+    const lSize = v.getUint32(offset + 22, true);
+    const agrees = lCrc === crc && lPacked === packed && lSize === size;
+    if (!agrees && !(described && lCrc === 0 && lPacked === 0 && lSize === 0)) bad('a malformed zip');
     const dataStart = offset + 30 + localName.length + v.getUint16(offset + 28, true);
     const dataEnd = dataStart + packed;
-    if (dataEnd > cdStart) bad('a malformed zip');
-    spans.push([offset, dataEnd]);
+    let spanEnd = dataEnd;
+    if (described) {
+      // CRC and sizes, after an optional signature, exactly as the central directory says.
+      const sig = dataEnd + 16 <= cdStart && v.getUint32(dataEnd, true) === 0x08074b50 ? 4 : 0;
+      const at = dataEnd + sig;
+      if (at + 12 > cdStart || v.getUint32(at, true) !== crc || v.getUint32(at + 4, true) !== packed || v.getUint32(at + 8, true) !== size)
+        bad('a malformed zip');
+      spanEnd = at + 12;
+    }
+    if (spanEnd > cdStart) bad('a malformed zip');
+    spans.push([offset, spanEnd]);
 
     if (size > left) bad('it unpacks too big');
     const raw = zip.subarray(dataStart, dataEnd);
@@ -130,9 +158,29 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
   }
   if (p !== end) bad('a malformed zip');
   if (files.some((f) => folders.has(f))) bad('a name that is both a file and a folder');
+  // The entries fill the file from its first byte to the central directory, one after another, with nothing between.
   spans.sort((a, b) => a[0] - b[0]);
-  for (let i = 1; i < spans.length; i++) if (spans[i]![0] < spans[i - 1]![1]) bad('entries that overlap');
+  let at = 0;
+  for (const [from, to] of spans) {
+    if (from < at) bad('entries that overlap');
+    if (from > at) bad('a zip with something hidden in it');
+    at = to;
+  }
+  if (at !== cdStart) bad('a zip with something hidden in it');
   return out;
+}
+
+/** Characters that change how a name reads without showing themselves, as
+ *  for listing text (listing.ts): bidi controls, zero-width space, tags, the
+ *  BOM, line and paragraph separators. ZWJ and ZWNJ stay: emoji and some
+ *  scripts need them. */
+export const HIDDEN = INVISIBLE;
+
+/** Whether Windows can hold `part` as one file or folder name. */
+function windowsSafe(part: string): boolean {
+  if (/[<>:"|?*]/.test(part) || /[. ]$/.test(part)) return false;
+  // Reserved device names, with any extension (con.txt is CON too).
+  return !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i.test(part);
 }
 
 /** Deflated bytes unpacked, stopping as soon as they pass `expected`. */

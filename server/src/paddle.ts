@@ -5,15 +5,24 @@
 //
 // - subscription.created / activated / updated / past_due / canceled carry
 //   the subscription's status and period: Pro holds while it is active or
-//   trialing, to the period's end.
+//   trialing, to the end of the newest period paid for. A period Paddle has
+//   moved on to but no payment has completed for extends nothing.
 // - transaction.completed is a payment, the first or a renewal: it ties the
-//   account to its customer and subscription and, for a new period, fills
-//   Pro's month (PRO_MONTHLY_USD of model cost; what the last month
-//   overspent is taken from it). Budgets come with payments.
+//   account to its customer and subscription, marks its billing period paid
+//   (subscriptions.paid_start, paid_end), extends Pro to that period's end
+//   and, for a new period, gives Pro's builds for it (PRO_BUILDS, counted
+//   per period in pro_builds) and fills the month's cost backstop
+//   (PRO_MONTHLY_MAX_USD; what the last month overspent is taken from it).
+//   Pro and its builds come only with payments.
 // - past_due (a renewal failed, Paddle retries the card): Pro keeps what it
 //   has for PAST_DUE_GRACE past the paid period's end (the best model, no
 //   free cap, any builds left), but gets no new month until a payment
 //   completes; Paddle then sends canceled or a completed transaction.
+// - adjustment.created / updated: a refund (once approved) or a chargeback,
+//   in full, of the transaction that paid for the subscription's newest
+//   period: that period is no longer paid for, so Pro and its month end now
+//   (the subscription itself goes on, or ends, as Paddle says). A partial
+//   refund, or one of an older period, changes nothing.
 // - canceled: back to Free at once (Paddle sends it when a cancellation
 //   takes effect, at the period's end); Pro's builds left go.
 //
@@ -99,6 +108,26 @@ export async function checkout(env: Env, deps: Deps, a: Account) {
   return { url, price_id: env.PADDLE_PRO_PRICE_ID, custom_data };
 }
 
+/**
+ * Paddle's customer portal for the account: a link, good for a short while,
+ * where the person can cancel Pro, change the card or see invoices. Opened
+ * on the account's own subscription when one is known.
+ */
+export async function portal(env: Env, deps: Deps, a: Account): Promise<{ url: string }> {
+  if (!a.paddle_customer) throw new Error('paddle portal: no customer');
+  const body: Record<string, unknown> = {};
+  if (a.paddle_subscription) body.subscription_ids = [a.paddle_subscription];
+  const res = await deps.fetch(`${env.PADDLE_API_URL}/customers/${encodeURIComponent(a.paddle_customer)}/portal-sessions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.PADDLE_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const answer = (await res.json().catch(() => null)) as { data?: { urls?: { general?: { overview?: unknown } } } } | null;
+  const url = answer?.data?.urls?.general?.overview;
+  if (!res.ok || typeof url !== 'string' || !url.startsWith('https://')) throw new Error(`paddle portal ${res.status}`);
+  return { url };
+}
+
 interface Period {
   starts_at?: unknown;
   ends_at?: unknown;
@@ -117,6 +146,12 @@ export interface PaddleEvent {
     current_billing_period?: Period | null;
     billing_period?: Period | null;
     scheduled_change?: { action?: unknown; effective_at?: unknown } | null;
+    /** An adjustment's: what it does (refund, chargeback, ...), how much (full or partial), and of which transaction. */
+    action?: unknown;
+    type?: unknown;
+    transaction_id?: unknown;
+    /** A transaction's totals (amounts as strings of the smallest unit). */
+    details?: { totals?: { total?: unknown } | null } | null;
   };
 }
 
@@ -139,7 +174,7 @@ export async function applyEvent(env: Env, event: PaddleEvent, now: number): Pro
     throw e;
   }
   // One that found no account is tried again (Paddle retries), in case the account's row comes later.
-  if (result.startsWith('no account')) await unclaim();
+  if (result.startsWith('no account') || result.startsWith('no period')) await unclaim();
   return result;
 }
 
@@ -150,6 +185,12 @@ interface Subscription {
   period_start: number | null;
   period_end: number | null;
   cancels_at: number | null;
+  /** The newest period a completed transaction paid for, and that transaction. */
+  paid_start: number | null;
+  paid_end: number | null;
+  paid_txn: string | null;
+  /** 1 once that period's payment was refunded or charged back in full. */
+  paid_revoked: number;
 }
 
 const LIVE = ['active', 'trialing', 'past_due'];
@@ -160,6 +201,7 @@ async function apply(env: Env, event: PaddleEvent, now: number): Promise<string>
   const type = String(event.event_type ?? '');
   const data = event.data ?? {};
   const isSub = type.startsWith('subscription.');
+  if (type === 'adjustment.created' || type === 'adjustment.updated') return reverse(env, data, now);
   if (!isSub && type !== 'transaction.completed') return `ignored ${type}`;
   // Only Pro's price counts: anything else bought is not ours to act on.
   const items = Array.isArray(data.items) ? data.items : [];
@@ -202,13 +244,39 @@ async function apply(env: Env, event: PaddleEvent, now: number): Promise<string>
       .run();
     if (saved.meta.changes !== 1) return 'stale';
   } else {
-    // A payment: its period is paid for. (Its subscription's events may come after it.)
+    // A payment: the period it paid for is its billing period, or, if it
+    // names none, the subscription's current one. (Its subscription's events
+    // may come after it: with neither, Paddle tries it again later.)
+    const paidStart = starts ?? known?.period_start ?? null;
+    const paidEnd = ends ?? known?.period_end ?? null;
+    if (paidStart === null || paidEnd === null) {
+      console.error('paddle: a completed payment with no billing period, and none known for its subscription');
+      return `no period for ${type}`;
+    }
+    // Only a payment for a period ending after the one last paid for is a
+    // new paid period (a renewal, or a period started afresh): a mid-period
+    // charge, or a second payment for the same period, gives no new month and
+    // changes nothing. A payment that named no period, taken as one already
+    // paid for, is more likely a renewal whose subscription news hasn't come
+    // yet: Paddle tries it again later.
+    if (known?.paid_end && paidEnd <= known.paid_end) {
+      if (starts === null || ends === null) {
+        console.error('paddle: a completed payment with no billing period, for a period already paid for');
+        return `no period for ${type} yet`;
+      }
+      return 'paid, not a new period';
+    }
+    // A payment of nothing keeps no transaction to refund.
+    const total = data.details?.totals?.total;
+    const txn = total === '0' || total === 0 ? null : str(data.id);
     await db
       .prepare(
-        `INSERT INTO subscriptions (id, account_id, customer, status, period_start, period_end) VALUES (?1, ?2, ?3, 'active', ?4, ?5)
-         ON CONFLICT (id) DO UPDATE SET period_start = MAX(COALESCE(period_start, 0), COALESCE(?4, 0)), period_end = MAX(COALESCE(period_end, 0), COALESCE(?5, 0))`,
+        `INSERT INTO subscriptions (id, account_id, customer, status, period_start, period_end, paid_start, paid_end, paid_txn) VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET period_start = MAX(COALESCE(period_start, 0), ?4), period_end = MAX(COALESCE(period_end, 0), ?5),
+           paid_start = ?4, paid_end = ?5, paid_txn = ?6, paid_revoked = 0
+         WHERE COALESCE(subscriptions.paid_end, 0) < ?5`,
       )
-      .bind(subId, a.id, customer, starts, ends)
+      .bind(subId, a.id, customer, paidStart, paidEnd, txn)
       .run();
   }
   const sub = (await subOf(subId))!;
@@ -221,6 +289,58 @@ async function apply(env: Env, event: PaddleEvent, now: number): Promise<string>
   }
   if (!isSub && sub.status === 'canceled') return 'paid, subscription cancelled';
   return follow(env, a, sub, customer, !isSub, now);
+}
+
+/**
+ * A refund or chargeback: if it takes back, in full, the payment for the
+ * newest period of the subscription an account follows, that period is no
+ * longer paid for, and Pro ends now. A refund counts once Paddle approves it.
+ */
+async function reverse(env: Env, data: NonNullable<PaddleEvent['data']>, now: number): Promise<string> {
+  const db = env.DB;
+  const action = str(data.action);
+  const status = str(data.status);
+  const txn = str(data.transaction_id);
+  const paidBy = (revoked: number) =>
+    txn ? db.prepare('SELECT * FROM subscriptions WHERE paid_txn = ? AND paid_revoked = ?').bind(txn, revoked).first<Subscription>() : Promise.resolve(null);
+  // A refund counts once approved; a chargeback is the bank's and needs no approval, unless Paddle says it was rejected or reversed.
+  const counts = action === 'refund' ? status === 'approved' : status !== 'rejected' && status !== 'reversed';
+  if (action === 'chargeback_reverse') {
+    if (!counts) return `adjustment not approved (${status ?? 'no status'})`;
+    // The chargeback was reversed: the period is paid for again.
+    const sub = await paidBy(1);
+    if (!sub) return 'adjustment of no charged-back period';
+    await db.prepare('UPDATE subscriptions SET paid_revoked = 0 WHERE id = ?').bind(sub.id).run();
+    const a = sub.account_id ? await db.prepare('SELECT * FROM accounts WHERE id = ? AND paddle_subscription = ?').bind(sub.account_id, sub.id).first<Account>() : null;
+    if (!a || !isLive(sub)) return 'chargeback reversed';
+    return `chargeback reversed: ${await follow(env, a, { ...sub, paid_revoked: 0 }, null, true, now)}`;
+  }
+  if (action !== 'refund' && action !== 'chargeback') return `adjustment ignored (${action ?? 'no action'})`;
+  if (!counts) return `adjustment not approved (${status ?? 'no status'})`;
+  if (data.type !== 'full') return `adjustment not in full (${str(data.type) ?? 'no type'})`;
+  const sub = await paidBy(0);
+  if (!sub) return 'adjustment of no newest paid period';
+  const steps = [db.prepare('UPDATE subscriptions SET paid_revoked = 1 WHERE id = ?').bind(sub.id)];
+  if (sub.account_id) {
+    const a = await db.prepare('SELECT * FROM accounts WHERE id = ? AND paddle_subscription = ?').bind(sub.account_id, sub.id).first<Account>();
+    if (a) {
+      // Another subscription of the account still paid for carries on.
+      const other = await db
+        .prepare(`SELECT * FROM subscriptions WHERE account_id = ? AND id != ? AND status IN ('active', 'trialing', 'past_due') AND paid_revoked = 0 ORDER BY period_end DESC LIMIT 1`)
+        .bind(a.id, sub.id)
+        .first<Subscription>();
+      if (other) {
+        await db.batch(steps);
+        // From that one's own paid end, not the refunded period's.
+        await db.prepare('UPDATE accounts SET pro_until = NULL WHERE id = ?').bind(a.id).run();
+        return `${action}: ${await follow(env, { ...a, pro_until: null }, other, null, false, now)}`;
+      }
+      if (a.plan === 'pro') steps.push(bumpStatement(env, dayOf(now), 'pro_cancelled'));
+      steps.push(db.prepare("UPDATE accounts SET plan = 'free', pro_until = NULL, monthly_micro = 0, period_start = NULL WHERE id = ?").bind(a.id));
+    }
+  }
+  await db.batch(steps);
+  return `${action}: Pro ended`;
 }
 
 /** The account as `sub` says (its own subscription from now on); if `sub`
@@ -239,7 +359,7 @@ async function follow(env: Env, a: Account, sub: Subscription, customer: string 
   const became = (to: 'pro' | 'free') =>
     (to === 'pro') !== (a.plan === 'pro') ? [bumpStatement(env, dayOf(now), to === 'pro' ? 'pro_new' : 'pro_cancelled')] : [];
   const link = db
-    .prepare('UPDATE accounts SET paddle_subscription = ?, paddle_customer = COALESCE(?, paddle_customer), paddle_status = ?, cancels_at = ? WHERE id = ?')
+    .prepare('UPDATE accounts SET paddle_subscription = ?, paddle_customer = COALESCE(paddle_customer, ?), paddle_status = ?, cancels_at = ? WHERE id = ?')
     .bind(s.id, customer, s.status, s.cancels_at, a.id);
 
   if (!isLive(s)) {
@@ -251,21 +371,26 @@ async function follow(env: Env, a: Account, sub: Subscription, customer: string 
     ]);
     return `free (${s.status})`;
   }
-  const steps = [link, ...became('pro')];
-  // Active or trialing: Pro to its period's end. Past due: the paid period
-  // stands, and a period not paid for doesn't extend Pro.
-  // Carrying on with another subscription (this one ended): Pro to that one's end, not the ended one's.
-  if (s !== sub) steps.push(db.prepare("UPDATE accounts SET plan = 'pro', pro_until = ? WHERE id = ?").bind(s.period_end, a.id));
-  else if (s.status !== 'past_due' || paid)
-    steps.push(db.prepare("UPDATE accounts SET plan = 'pro', pro_until = MAX(COALESCE(pro_until, 0), COALESCE(?, 0)) WHERE id = ?").bind(s.period_end, a.id));
-  else steps.push(db.prepare("UPDATE accounts SET plan = 'pro' WHERE id = ?").bind(a.id));
-  // A new paid period (a payment, or the subscription carrying on after
-  // another ended): a new month, less what the last one overspent.
-  if ((paid || s !== sub) && s.period_start !== null)
+  // Live (active, trialing or past due): Pro to the end of the newest period
+  // paid for (and not refunded), never a period only Paddle's status speaks
+  // of (a renewal not paid yet, or failed). Carrying on with another
+  // subscription (this one ended): Pro to that one's paid end, not the
+  // ended one's. Pro only if that end, with its grace, is still ahead.
+  const paidEnd = s.paid_revoked ? null : s.paid_end;
+  const until = s !== sub ? (paidEnd ?? 0) : Math.max(a.pro_until ?? 0, paidEnd ?? 0);
+  const grace = s.status === 'past_due' ? PAST_DUE_GRACE : RENEWAL_GRACE;
+  if (!(until > 0 && until + grace > now)) {
+    await db.batch([link, ...became('free'), db.prepare("UPDATE accounts SET plan = 'free', pro_until = ? WHERE id = ?").bind(until || null, a.id)]);
+    return `not paid for (${s.status})`;
+  }
+  const steps = [link, ...became('pro'), db.prepare("UPDATE accounts SET plan = 'pro', pro_until = ? WHERE id = ?").bind(until, a.id)];
+  // A new paid period: a new month, less what the last one overspent. Its
+  // builds start from none claimed (they are counted per period_start).
+  if (s.paid_start && !s.paid_revoked)
     steps.push(
       db
         .prepare('UPDATE accounts SET period_start = ?, monthly_micro = MIN(monthly_micro, 0) + ? WHERE id = ? AND (period_start IS NULL OR period_start < ?)')
-        .bind(s.period_start, monthlyBudget(env), a.id, s.period_start),
+        .bind(s.paid_start, monthlyBudget(env), a.id, s.paid_start),
     );
   await db.batch(steps);
   return paid ? 'paid' : `pro (${s.status})`;

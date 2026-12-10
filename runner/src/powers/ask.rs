@@ -69,7 +69,28 @@ pub async fn perm_request(
         }
         return Ok(Value::Object(out));
     }
+    // One question at a time: the others wait their turn without holding a
+    // thread (an open dialog does).
+    static ASKING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _asking = ASKING.lock().await;
     let folder = me.folder.clone();
+    // Asked once per launch: a "Don't Allow" stands until the app is opened
+    // again (or changed), so a loop can't keep putting the question back.
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| {
+            let now = if n == "internet" {
+                net_state(&folder)
+            } else {
+                state(&folder, n)
+            };
+            let no = now != Grant::Yes && refused(&folder, n);
+            if no {
+                out.insert(n.clone(), json!(false));
+            }
+            !no
+        })
+        .collect();
     // An Explore app asks only for what its listing declares; anything else is
     // refused without asking.
     let names: Vec<String> = match super::declared(&folder) {
@@ -85,11 +106,7 @@ pub async fn perm_request(
             .collect(),
         None => names,
     };
-    let why = why
-        .unwrap_or_default()
-        .chars()
-        .take(300)
-        .collect::<String>();
+    let why = app_says(&me.name, &why.unwrap_or_default());
     let mut plain = vec![];
     for n in &names {
         match KNOWN.iter().find(|(k, _)| k == n) {
@@ -142,13 +159,14 @@ pub async fn perm_request(
         });
         let mut text = list.join("\n");
         if !why.is_empty() {
-            text = format!("{text}\n\n“{why}”");
+            text = format!("{text}\n\n{why}");
         }
         if changed {
             text = format!(
                 "{text}\n\nYou allowed this before. The app has changed since, so it asks again."
             );
         }
+        let asked = version_key(&folder);
         let mut d = app
             .dialog()
             .message(text)
@@ -165,6 +183,14 @@ pub async fn perm_request(
             MessageDialogResult::Custom(s) => s == "Allow",
             _ => false,
         };
+        if !yes {
+            for n in &plain {
+                refuse(&folder, &asked, n);
+            }
+        }
+        // The answer is about the code that asked: a change saved or tried
+        // while the dialog was open asks for itself.
+        let yes = yes && version_key(&folder) == asked;
         let set: Vec<(&str, Value)> = plain
             .iter()
             .filter(|n| *n != "internet")
@@ -189,24 +215,12 @@ pub async fn perm_request(
 
 /// The strongest ask: its own dialog that says plainly what it means.
 pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> bool {
-    let changed = state(folder, "full") == Grant::Stale;
-    let mut text = format!(
-        "{} could run programs, and read, change or delete any of your files, without asking each time.",
-        me.name
-    );
-    if !why.is_empty() {
-        text = format!("{text}\n\n“{why}”");
-    }
-    text = format!("{text}\n\nOnly allow this if you trust what the app does. It asks again after every change to the app.");
-    if changed {
-        text = format!(
-            "{text}\n\nYou allowed this before. The app has changed since, so it asks again."
-        );
-    }
+    let asked = version_key(folder);
+    let text = full_text(&me.name, why, state(folder, "full") == Grant::Stale);
     let mut d = app
         .dialog()
         .message(text)
-        .title(format!("Give {} full access to your Mac?", me.name))
+        .title(format!("Give {} full access to this computer?", me.name))
         .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
         // "Don't Allow" is the default (Return), so full access always takes a deliberate click.
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -218,12 +232,85 @@ pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> b
     }
     let r = d.blocking_show_with_result();
     eprintln!("full access dialog: {r:?}");
-    let yes = matches!(r, MessageDialogResult::Custom(ref s) if s == "Allow Full Access");
+    let allowed = matches!(r, MessageDialogResult::Custom(ref s) if s == "Allow Full Access");
+    if !allowed {
+        refuse(folder, &asked, "full");
+    }
+    let yes = allowed && version_key(folder) == asked;
     if yes {
         let _ = grant(folder, &[("full", json!(true))]);
     }
     yes
 }
+
+/// Powers the person refused this launch, for the code that asked
+/// (folder, version, power).
+static REFUSED: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
+
+pub(crate) fn refused(folder: &Path, name: &str) -> bool {
+    let k = (folder.to_path_buf(), version_key(folder), name.to_string());
+    REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&k)
+}
+
+/// The person declined `name` for the code at version `asked` (the
+/// version when the question was put).
+pub(crate) fn refuse(folder: &Path, asked: &str, name: &str) {
+    let k = (folder.to_path_buf(), asked.to_string(), name.to_string());
+    let mut r = REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !r.contains(&k) {
+        r.push(k);
+    }
+}
+
+/// What the full-access warning says. `why` is the app's own words
+/// (`app_says`), set apart from OpenVaffel's.
+pub(crate) fn full_text(name: &str, why: &str, changed: bool) -> String {
+    let mut text = format!(
+        "{name} could run programs, and read, change or delete any of your files, without asking each time. That includes the keys and sign-ins saved on this computer, OpenVaffel's too."
+    );
+    if !why.is_empty() {
+        text = format!("{text}\n\n{why}");
+    }
+    text = format!("{text}\n\nOnly allow this if you trust what the app does. It asks again after every change to the app.");
+    if changed {
+        text = format!(
+            "{text}\n\nYou allowed this before. The app has changed since, so it asks again."
+        );
+    }
+    text
+}
+
+/// The reason an app gives, as its own words on one line: no line breaks or
+/// quotes to make it read like OpenVaffel's text, and short. Empty if none.
+pub(crate) fn app_says(name: &str, why: &str) -> String {
+    let words: String = why
+        .chars()
+        .filter(|c| !matches!(c, '“' | '”' | '"') && !openvaffel_platform::hidden_char(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    format!("{name} says: “{words}”")
+}
+
+/// Where deleted files go, as the system names it.
+const TRASH: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 pub(crate) fn ask_folder(
     app: &AppHandle,
@@ -231,7 +318,12 @@ pub(crate) fn ask_folder(
     folder: &Path,
     why: &str,
 ) -> Result<Option<String>, String> {
-    let g = load(folder);
+    let asked = version_key(folder);
+    // A change being tried offers the saved version's folder again.
+    let g = match load(folder) {
+        g if g.get("folder").is_some() => g,
+        _ => load_saved(folder),
+    };
     let win = app.get_window("main");
     // A folder that may no longer be chosen (it holds OpenVaffel's own code)
     // isn't offered again: the person picks another.
@@ -275,12 +367,17 @@ pub(crate) fn ask_folder(
             }
             MessageDialogResult::No => {}
             MessageDialogResult::Custom(s) if s.starts_with("Choose") => {}
-            _ => return Ok(None),
+            _ => {
+                // Declined (not a picker closed or a folder too wide): not
+                // asked again this launch.
+                refuse(folder, &asked, "folder");
+                return Ok(None);
+            }
         }
     } else {
-        let mut text = "It can see, change and move to the Trash what's inside the folder you choose, and nothing else on your Mac.".to_string();
+        let mut text = format!("It can see, change and move to the {TRASH} what's inside the folder you choose, and nothing else on this computer.");
         if !why.is_empty() {
-            text = format!("“{why}”\n\n{text}");
+            text = format!("{why}\n\n{text}");
         }
         let mut d = app
             .dialog()
@@ -296,7 +393,12 @@ pub(crate) fn ask_folder(
         match d.blocking_show_with_result() {
             MessageDialogResult::Ok | MessageDialogResult::Yes => {}
             MessageDialogResult::Custom(s) if s.starts_with("Choose") => {}
-            _ => return Ok(None),
+            _ => {
+                // Declined (not a picker closed or a folder too wide): not
+                // asked again this launch.
+                refuse(folder, &asked, "folder");
+                return Ok(None);
+            }
         }
     }
     // Starts in Downloads, the folder people most often mean (tests start elsewhere).
@@ -319,7 +421,7 @@ pub(crate) fn ask_folder(
     if too_wide(&p, folder) {
         let _ = app
             .dialog()
-            .message("That folder covers too much of your Mac. Choose a folder inside it.")
+            .message("That folder covers too much of this computer. Choose a folder inside it.")
             .title("Choose a smaller folder")
             .blocking_show();
         return Ok(None);
@@ -357,9 +459,19 @@ pub fn too_wide(p: &Path, app_folder: &Path) -> bool {
             rest.components().count() >= if c.ends_with("CloudStorage") { 2 } else { 1 }
         })
     });
+    // Hidden folders in home hold keys and settings (.ssh, .aws, .gnupg,
+    // .config) and scripts the shell runs (.oh-my-zsh, .local/bin).
+    let hidden_in_home = p
+        .strip_prefix(&home)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+    let volumes = Path::new("/Volumes");
     home.starts_with(p)
-        // A disk itself (D:\ on Windows, / on a Mac).
+        // A disk itself (D:\ on Windows, / on a Mac, or a Mac's other disks).
         || p.parent().is_none()
+        || cfg!(target_os = "macos") && (p == volumes || p.parent() == Some(volumes))
+        || hidden_in_home
         || (p.starts_with(home.join("Library")) && !in_cloud)
         || openvaffel_platform::closed_folders(&home)
             .iter()
@@ -394,34 +506,33 @@ pub async fn files_op(
     if me.check.is_some() || me.making {
         return Err("no-folder: no folder has been chosen yet".into());
     }
-    // With full access, a path may be absolute (/…) or start at home (~/…).
-    let abs = |v: &Value| {
-        v.as_str()
-            .is_some_and(|p| p.starts_with('/') || p == "~" || p.starts_with("~/"))
-    };
-    if ["path", "from", "to"]
-        .iter()
-        .any(|k| args.get(k).is_some_and(abs))
-    {
+    // With full access, a path may be absolute (/…, C:\…) or start at home (~/…).
+    let home = dirs::home_dir().unwrap_or_default();
+    if ["path", "from", "to"].iter().any(|k| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|p| full_path(p, &home).is_some())
+    }) {
         need(&me, "full").map_err(|_| "not-allowed: full paths need full access; call app.permissions.request(['full']) from a click, or use a path inside the chosen folder".to_string())?;
-        let home = dirs::home_dir().unwrap_or_default();
         let mut a = args.clone();
+        let mut root: Option<PathBuf> = None;
         for k in ["path", "from", "to"] {
             if let Some(p) = args.get(k).and_then(Value::as_str) {
-                let full = if p == "~" {
-                    home.clone()
-                } else if let Some(r) = p.strip_prefix("~/") {
-                    home.join(r)
-                } else {
-                    PathBuf::from(p)
-                };
-                a[k] = json!(full.to_string_lossy().trim_start_matches('/'));
+                let (r, rel) = full_path(p, &home).ok_or_else(|| {
+                    format!("“{p}” needs to be a full path too, like the other one")
+                })?;
+                if root.as_ref().is_some_and(|x| *x != r) {
+                    return Err("both paths need to be on the same disk".into());
+                }
+                a[k] = json!(rel);
+                root = Some(r);
             }
         }
+        let root = root.unwrap_or_else(|| PathBuf::from("/"));
         if op == "folder" {
-            return Ok(json!({ "name": "/" }));
+            return Ok(json!({ "name": root.to_string_lossy() }));
         }
-        return file_op(Path::new("/"), &op, &a);
+        return file_op(&root, &op, &a);
     }
     let root = match (state(&me.folder, "folder"), load(&me.folder).get("folder").and_then(Value::as_str)) {
         (Grant::Yes, Some(p)) => {
@@ -442,10 +553,45 @@ pub async fn files_op(
     file_op(&root, &op, &args)
 }
 
+/// A full path an app gives (with full access): absolute, or from home
+/// ("~", "~/…", and "~\\…" on Windows). The disk it starts at, and the rest
+/// as a path inside it; None for a path inside the chosen folder.
+pub(crate) fn full_path(p: &str, home: &Path) -> Option<(PathBuf, String)> {
+    let full = if p == "~" {
+        home.to_path_buf()
+    } else if let Some(r) = p
+        .strip_prefix("~/")
+        .or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows)))
+    {
+        home.join(r)
+    } else if Path::new(p).is_absolute()
+        || p.starts_with('/')
+        || cfg!(windows) && p.starts_with('\\')
+    {
+        PathBuf::from(p)
+    } else {
+        return None;
+    };
+    let mut root = PathBuf::new();
+    let mut rest = PathBuf::new();
+    for c in full.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir if rest.as_os_str().is_empty() => {
+                root.push(c)
+            }
+            _ => rest.push(c),
+        }
+    }
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    Some((root, rest.to_string_lossy().into_owned()))
+}
+
 pub(crate) fn need(me: &App, name: &str) -> Result<(), String> {
     if !super::listed(&me.folder, name) {
         return Err(format!(
-            "not-allowed: this app's Explore listing doesn't include '{name}'"
+            "not-allowed: this app's Gallery listing doesn't include '{name}'"
         ));
     }
     match state(&me.folder, name) {
@@ -455,7 +601,14 @@ pub(crate) fn need(me: &App, name: &str) -> Result<(), String> {
     }
 }
 
+/// Coming forward takes the person's typing from whatever they are doing:
+/// now and then, never on a timer (`window.show()`), and always right after
+/// they used the app's menu bar item or shortcut (`emit`).
+pub(crate) static FOCUS: Rate = Rate::new(&[(1, std::time::Duration::from_secs(10))]);
+
+/// Sends the page an event; each is something the person just did.
 pub fn emit(app: &AppHandle, event: &str, data: Value) {
+    FOCUS.reset();
     if let Some(w) = app.get_webview("app").or_else(|| app.get_webview("main")) {
         let _ = w.eval(format!(
             "window.__oaEmit && window.__oaEmit({}, {})",

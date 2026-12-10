@@ -143,10 +143,15 @@ fn slug(name: &str) -> String {
 }
 
 fn unique_id(name: &str) -> String {
+    unique_in(&paths::apps(), name)
+}
+
+/// A folder name in `apps` that no app has yet.
+fn unique_in(apps: &Path, name: &str) -> String {
     let base = slug(name);
     let mut id = base.clone();
     let mut n = 2;
-    while paths::apps().join(&id).exists() {
+    while apps.join(&id).exists() {
         id = format!("{base}-{n}");
         n += 1;
     }
@@ -227,22 +232,83 @@ fn free_name(name: &str, folder: &Path) -> String {
     n
 }
 
+/// Held while an app's folder and .app name are chosen and taken, so two
+/// installs at once (two builds of "Mood Journal") never pick the same one.
+/// Released when dropped.
+fn install_lock(apps: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(apps)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(apps.join(".install.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Whether `e` is Windows refusing a file: access denied (5) or a file in
+/// use (32). The same numbers mean other things elsewhere, and Windows
+/// words its messages in the system's language, so it is told by number.
+fn windows_refused(e: &anyhow::Error, windows: bool) -> bool {
+    windows
+        && e.chain().any(|c| {
+            c.downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error)
+                .is_some_and(|n| n == 5 || n == 32)
+        })
+}
+
+/// An install that failed, in words the person can act on.
+fn install_failed(e: &anyhow::Error) -> anyhow::Error {
+    install_failed_on(e, cfg!(windows))
+}
+
+fn install_failed_on(e: &anyhow::Error, windows: bool) -> anyhow::Error {
+    let raw = format!("{e:#}");
+    let dir = paths::install_dir();
+    let why = if raw.contains("Permission denied")
+        || raw.contains("Operation not permitted")
+        || windows_refused(e, windows)
+    {
+        "OpenVaffel isn't allowed to write there".to_string()
+    } else if raw.contains("No space left") {
+        "the disk is full".to_string()
+    } else {
+        raw.lines().next().unwrap_or("").chars().take(200).collect()
+    };
+    anyhow!(
+        "Couldn't add the app to {}: {why}. Nothing was lost: it's still a draft, ready to save again.",
+        dir.display()
+    )
+}
+
 /// Makes a draft a real app: its own folder, installed, with this name.
+/// The copy is made first and the draft becomes the app's folder only once
+/// it's in place, so a failed install leaves the draft as it was.
 pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
+    install_draft_with(dir, name, &paths::apps(), &install::install)
+}
+
+/// `install_draft`, with the step that makes the copy given (tests make
+/// it fail).
+fn install_draft_with(
+    dir: &Path,
+    name: &str,
+    apps: &Path,
+    install: &dyn Fn(&Path, &str, &str, &str) -> Result<PathBuf>,
+) -> Result<AppInfo> {
     let name = &install::clean_name(name);
     let made: Value = std::fs::read_to_string(dir.join("draft.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let id = unique_id(name);
-    let folder = paths::apps().join(&id);
+    let _held = install_lock(apps)?;
+    let id = unique_in(apps, name);
+    let folder = apps.join(&id);
     let name = &free_name(name, &folder);
-    std::fs::rename(dir, &folder)?;
-    let _ = std::fs::remove_file(folder.join("draft.json"));
-    // Tried online in OpenVaffel; the installed app asks the person itself.
-    let _ = std::fs::remove_file(folder.join(".preview-internet"));
-    let svg = std::fs::read_to_string(folder.join("icon.svg"))
+    let svg = std::fs::read_to_string(dir.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&id));
+    let app = install(&folder, &id, name, &svg).map_err(|e| install_failed(&e))?;
     let s = |k: &str| {
         made.get(k)
             .and_then(Value::as_str)
@@ -261,21 +327,50 @@ pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
         shared: false,
         explore: None,
     };
-    let app = install::install(&folder, &id, name, &svg)?;
-    info.set_installed(app);
-    write_info(&folder, &info)?;
+    info.set_installed(app.clone());
+    // app.json goes in before the move, so the app's folder is never
+    // without it; a move that fails takes the copy back out.
+    let moved = write_info(dir, &info).and_then(|()| Ok(move_dir(dir, &folder)?));
+    if let Err(e) = moved {
+        let _ = std::fs::remove_file(dir.join("app.json"));
+        openvaffel_platform::remove_install(&app);
+        return Err(install_failed(&e));
+    }
+    let _ = install::render_png(&svg, &folder.join("icon.png"));
+    let _ = std::fs::remove_file(folder.join("draft.json"));
+    // Tried online in OpenVaffel; the installed app asks the person itself.
+    let _ = std::fs::remove_file(folder.join(".preview-internet"));
+    // The build's own mark doesn't go with the app.
+    let _ = std::fs::remove_file(folder.join("build.lock"));
     Ok(info)
+}
+
+/// Renames a folder. On Windows a file opened in it for a moment (OpenVaffel's
+/// window looking at the build's lock, a virus scanner) makes the rename fail
+/// for that moment, so it is tried a few more times first.
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if cfg!(windows) && tries < 10 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Leftovers nobody installed (a crash, a closed window) go after a day. A
 /// draft from the step-wise builder (it has making.json) is on OpenVaffel's shelf,
-/// finished or not, and stays until the person saves or discards it.
+/// finished or not, and stays until the person saves or discards it. A
+/// draft's own files beside it (its log, `.moved`) go a day after the draft.
 pub fn sweep_drafts() {
-    for e in std::fs::read_dir(paths::apps())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    sweep_drafts_in(&paths::apps())
+}
+
+fn sweep_drafts_in(apps: &Path) {
+    for e in std::fs::read_dir(apps).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         let old = e
             .metadata()
@@ -283,9 +378,18 @@ pub fn sweep_drafts() {
             .ok()
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|d| d.as_secs() > 86_400);
+        if !old {
+            continue;
+        }
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            let p = e.path();
+            if n.starts_with(".draft-") && !p.with_extension("").exists() {
+                let _ = std::fs::remove_file(p);
+            }
+            continue;
+        }
         let on_shelf = n.starts_with(".draft-") && e.path().join("making.json").exists();
         if (n.starts_with(".draft-") || n.starts_with(".stage-") || n.starts_with(".new-"))
-            && old
             && !on_shelf
         {
             let _ = std::fs::remove_dir_all(e.path());
@@ -307,6 +411,7 @@ pub fn rename(app: &str, name: &str) -> Result<AppInfo> {
     if info.name == name {
         return Ok(info);
     }
+    let _naming = install_lock(&paths::apps())?;
     let name = &free_name(name, &folder);
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
@@ -428,6 +533,7 @@ pub fn versions(app: &str) -> Result<Vec<Value>> {
 /// this can be undone like any change.
 pub fn restore(app: &str, version: u64) -> Result<()> {
     let folder = find(app)?;
+    let _held = lock_to_edit(&folder)?;
     let dir = history(&folder).join(version.to_string());
     if !dir.join("app").is_dir() && !dir.join("index.html").exists() {
         bail!("that version is gone");
@@ -599,6 +705,7 @@ pub fn undo(app: &str) -> Result<PathBuf> {
     } else {
         find(app)?
     };
+    let _held = lock_to_edit(&folder)?;
     let last = *snapshots(&folder)
         .last()
         .ok_or_else(|| anyhow!("nothing to undo"))?;
@@ -676,6 +783,7 @@ pub fn create_from(html: &str, svg: Option<&str>, source: &str) -> Result<Outcom
             warning: None,
         });
     }
+    let _held = install_lock(&paths::apps())?;
     let id = unique_id(&name);
     let folder = paths::apps().join(&id);
     let name = free_name(&name, &folder);
@@ -802,11 +910,23 @@ pub fn reinstall(app: &str) -> Result<AppInfo> {
 
 /// `reinstall`, for a caller holding the app's lock.
 fn reinstall_held(folder: &Path) -> Result<AppInfo> {
-    let folder = folder.to_path_buf();
-    let mut info = read_info(&folder)?;
+    let info = read_info(folder)?;
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
-    let path = install::install(&folder, &info.id, &info.name, &svg)?;
+    reinstall_with(folder, info, &svg, &install::install)
+}
+
+/// Installs the app kept in `folder` (`info`) again, with `svg` as its
+/// icon and `install` making the copy (tests give a stand-in), and records
+/// the new copy. For a caller holding the app's lock.
+pub(crate) fn reinstall_with(
+    folder: &Path,
+    mut info: AppInfo,
+    svg: &str,
+    install: &dyn Fn(&Path, &str, &str, &str) -> Result<PathBuf>,
+) -> Result<AppInfo> {
+    let folder = folder.to_path_buf();
+    let path = install(&folder, &info.id, &info.name, svg)?;
     // A copy in the install folder from before the rename (Windows moved it
     // from Programs\OpenAs) goes once the new one is in place.
     if let Some(old) = info
@@ -833,7 +953,39 @@ pub(crate) fn lock_app(folder: &Path) -> Result<Option<std::fs::File>> {
         .truncate(false)
         .write(true)
         .open(folder.join(APP_LOCK))?;
+    // A process another thread is starting can hold a copy of a lock let go
+    // a moment ago until it has started; a change holds it for minutes. So
+    // the lock is asked for again for a quarter second before it counts as
+    // held.
+    for _ in 0..10 {
+        if lock.try_lock().is_ok() {
+            return Ok(Some(lock));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    Ok(None)
+}
+
+/// `lock_app` asked once, for going over every app (held: that one is
+/// skipped this time).
+fn lock_app_now(folder: &Path) -> Result<Option<std::fs::File>> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(APP_LOCK))?;
     Ok(lock.try_lock().is_ok().then_some(lock))
+}
+
+/// What Undo, Go back, Keep and Discard say while a change is being made.
+pub const BEING_CHANGED: &str =
+    "This app is being changed. Wait for it to finish, or stop it first.";
+
+/// The app's lock for Undo, Go back, Keep or Discard. Refused while a change
+/// is being made: it started from the version there before, and would bring
+/// that back when it finished.
+pub(crate) fn lock_to_edit(folder: &Path) -> Result<std::fs::File> {
+    lock_app(folder)?.ok_or_else(|| anyhow!(BEING_CHANGED))
 }
 
 /// What bringing one app's copy up to date came to.
@@ -884,7 +1036,7 @@ fn refresh(folder: &Path, info: &AppInfo) -> Refreshed {
     {
         return Refreshed::Open;
     }
-    match lock_app(folder) {
+    match lock_app_now(folder) {
         Ok(Some(_held)) => match reinstall_held(folder) {
             Ok(_) => Refreshed::Updated,
             Err(e) => Refreshed::Failed(e.to_string()),
@@ -896,6 +1048,34 @@ fn refresh(folder: &Path, info: &AppInfo) -> Refreshed {
 
 #[cfg(test)]
 mod tests {
+    /// Runs the test `name` again in a process of its own with `vars` set,
+    /// and answers whether this call was the outer one (which then has
+    /// nothing more to do). Setting them in this process would change the
+    /// data folder for every test running beside it.
+    fn alone(name: &str, vars: &[(&str, &std::path::Path)]) -> bool {
+        if std::env::var_os("OPENVAFFEL_TEST_ALONE").is_some() {
+            // Never on the person's own folders.
+            for (k, _) in vars {
+                assert!(std::env::var_os(k).is_some(), "{k} isn't set");
+            }
+            return false;
+        }
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([name, "--exact", "--test-threads=1"])
+            .env("OPENVAFFEL_TEST_ALONE", "1");
+        for (k, v) in vars {
+            c.env(k, v);
+        }
+        let out = c.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{name}: {said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        true
+    }
+
     use super::{lock_app, stale, AppInfo};
 
     fn scratch(tag: &str) -> std::path::PathBuf {
@@ -950,8 +1130,13 @@ mod tests {
 
     #[test]
     fn versions_are_named_capped_and_reversible() {
-        let root = std::env::temp_dir().join(format!("oa-versions-{}", std::process::id()));
-        std::env::set_var("OPENVAFFEL_ROOT", &root);
+        let root = std::env::temp_dir().join("oa-versions");
+        if alone(
+            "make::tests::versions_are_named_capped_and_reversible",
+            &[("OPENVAFFEL_ROOT", &root)],
+        ) {
+            return;
+        }
         // A brand-new setup has nothing to carry over and says so at once,
         // so an app made before the next command is never stamped online.
         let _ = std::fs::remove_dir_all(&root);
@@ -1054,7 +1239,6 @@ mod tests {
         .unwrap();
         migrate_internet().unwrap();
         assert!(read_net(&later).is_none());
-        std::env::remove_var("OPENVAFFEL_ROOT");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1086,6 +1270,44 @@ mod tests {
     }
 
     #[test]
+    fn versions_wait_while_a_change_is_made() {
+        let f = std::env::temp_dir().join(format!("oa-edit-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&f);
+        std::fs::create_dir_all(f.join("app")).unwrap();
+        std::fs::create_dir_all(f.join(".pending/app")).unwrap();
+        std::fs::create_dir_all(f.join("history/1")).unwrap();
+        std::fs::write(f.join("app.json"), "{}").unwrap();
+        std::fs::write(f.join("app/index.html"), "v2").unwrap();
+        std::fs::write(f.join(".pending/app/index.html"), "v3").unwrap();
+        std::fs::write(f.join("history/1/index.html"), "v1").unwrap();
+        let app = f.to_str().unwrap();
+        {
+            let _changing = lock_app(&f).unwrap().unwrap();
+            for e in [
+                undo(app).map(|_| ()),
+                restore(app, 1),
+                crate::agent::save_change(app),
+                crate::agent::discard_change(app),
+            ] {
+                assert_eq!(e.unwrap_err().to_string(), BEING_CHANGED);
+            }
+            let read = |p: &str| std::fs::read_to_string(f.join(p)).unwrap();
+            assert_eq!(read("app/index.html"), "v2");
+            assert_eq!(read(".pending/app/index.html"), "v3");
+            assert_eq!(read("history/1/index.html"), "v1");
+        }
+        // Once the change is done they work again.
+        crate::agent::discard_change(app).unwrap();
+        assert!(!f.join(".pending").exists());
+        undo(app).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(f.join("app/index.html")).unwrap(),
+            "v1"
+        );
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
     fn a_new_app_never_takes_another_apps_name() {
         let dir = std::env::temp_dir().join(format!("oa-names-{}", std::process::id()));
         let apps = dir.join("Applications");
@@ -1112,15 +1334,106 @@ mod tests {
             )
             .unwrap();
         }
-        std::env::set_var("OPENVAFFEL_INSTALL_DIR", &apps);
+        if alone(
+            "make::tests::a_new_app_never_takes_another_apps_name",
+            &[("OPENVAFFEL_INSTALL_DIR", &apps)],
+        ) {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
         assert_eq!(free_name("Habits", Path::new("/x/apps/other")), "Habits 2");
         assert_eq!(free_name("Habits", Path::new("/x/apps/habits")), "Habits"); // its own copy
         assert_eq!(free_name("Notes", Path::new("/x/apps/other")), "Notes");
-        std::env::remove_var("OPENVAFFEL_INSTALL_DIR");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     use super::*;
+
+    #[test]
+    fn a_failed_install_leaves_the_draft_as_it_was() {
+        let apps = std::env::temp_dir().join(format!("oa-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&apps);
+        let draft = apps.join(".draft-1");
+        let _ = std::fs::remove_dir_all(&draft);
+        std::fs::create_dir_all(draft.join("app")).unwrap();
+        std::fs::write(draft.join("app/index.html"), "<title>x</title>").unwrap();
+        std::fs::write(draft.join("draft.json"), r#"{"provider":"p","model":"m"}"#).unwrap();
+        let name = format!("Install Test {}", std::process::id());
+        let refused = |_: &Path, _: &str, _: &str, _: &str| -> Result<PathBuf> {
+            bail!("\"cp\" failed: cp: /Applications/.X.app.new: Permission denied")
+        };
+        let e = install_draft_with(&draft, &name, &apps, &refused)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("Couldn't add the app to "), "{e}");
+        assert!(e.contains("isn't allowed to write there"), "{e}");
+        assert!(!e.contains("cp"), "{e}");
+        // Still a draft, whole, and no app folder without its app.json.
+        assert!(draft.join("app/index.html").exists());
+        assert!(draft.join("draft.json").exists());
+        assert!(!apps.join(slug(&name)).exists());
+        // Saved again, it becomes the app.
+        let made = std::cell::RefCell::new(None);
+        let ok = |f: &Path, _: &str, _: &str, _: &str| -> Result<PathBuf> {
+            *made.borrow_mut() = Some(f.to_path_buf());
+            Ok(PathBuf::from("/nowhere/X.app"))
+        };
+        let info = install_draft_with(&draft, &name, &apps, &ok).unwrap();
+        let folder = apps.join(&info.id);
+        assert_eq!(made.borrow().as_deref(), Some(folder.as_path()));
+        assert!(!draft.exists());
+        assert_eq!(read_info(&folder).unwrap().provider, "p");
+        std::fs::remove_dir_all(apps).unwrap();
+    }
+
+    #[test]
+    fn windows_refusing_a_file_is_said_plainly_there_only() {
+        for n in [5, 32] {
+            let e = anyhow::Error::from(std::io::Error::from_raw_os_error(n)).context("rename");
+            let w = install_failed_on(&e, true).to_string();
+            assert!(w.contains("isn't allowed to write there"), "{w}");
+            // On a Mac these numbers are other errors, said as they are.
+            let m = install_failed_on(&e, false).to_string();
+            assert!(!m.contains("isn't allowed to write there"), "{m}");
+        }
+        let e = anyhow::Error::from(std::io::Error::from_raw_os_error(2));
+        assert!(!install_failed_on(&e, true)
+            .to_string()
+            .contains("isn't allowed"));
+    }
+
+    #[test]
+    fn the_sweep_takes_a_drafts_old_files_once_the_draft_is_gone() {
+        let apps = std::env::temp_dir().join(format!("oa-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&apps);
+        std::fs::create_dir_all(apps.join(".draft-2")).unwrap();
+        std::fs::write(apps.join(".draft-2/making.json"), "{}").unwrap();
+        for f in [
+            ".draft-1.log",
+            ".draft-1.moved",
+            ".draft-2.log",
+            ".draft-3.log",
+        ] {
+            std::fs::write(apps.join(f), "").unwrap();
+        }
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
+        for f in [".draft-1.log", ".draft-1.moved", ".draft-2.log"] {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(apps.join(f))
+                .unwrap();
+            f.set_modified(day_ago).unwrap();
+        }
+        sweep_drafts_in(&apps);
+        // Old and its draft gone: swept.
+        assert!(!apps.join(".draft-1.log").exists());
+        assert!(!apps.join(".draft-1.moved").exists());
+        // Its draft still there, or new: kept.
+        assert!(apps.join(".draft-2.log").exists());
+        assert!(apps.join(".draft-2/making.json").exists());
+        assert!(apps.join(".draft-3.log").exists());
+        std::fs::remove_dir_all(apps).unwrap();
+    }
 
     #[test]
     fn shape_hides_values() {

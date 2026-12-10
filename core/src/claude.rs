@@ -3,10 +3,7 @@
 //! blocks exactly as the API sent them, so the loop can pass them back
 //! unchanged (thinking blocks carry signatures and must not be edited).
 
-use std::io::{BufRead, BufReader};
-use std::time::Duration;
-
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
 
 pub const API: &str = "https://api.anthropic.com/v1/messages";
@@ -36,39 +33,84 @@ pub struct Turn {
 pub struct Claude {
     key: String,
     agent: ureq::Agent,
+    /// Where the calls go: `API`, or a test server.
+    api: String,
+    /// How long Claude may send nothing before a call is given up.
+    idle: std::time::Duration,
 }
 
 impl Claude {
     pub fn new(key: String) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(1800)))
-            .http_status_as_error(false)
-            .build()
-            .into();
-        Claude { key, agent }
+        let idle = crate::stream::idle(false);
+        Claude {
+            key,
+            agent: crate::stream::agent(idle, true, 0),
+            api: API.into(),
+            idle,
+        }
+    }
+
+    /// Claude at a test server's address.
+    #[cfg(test)]
+    pub(crate) fn at(api: String) -> Self {
+        let idle = crate::stream::IDLE;
+        Claude {
+            key: "k".into(),
+            agent: crate::stream::agent(idle, false, 0),
+            api,
+            idle,
+        }
     }
 
     /// One streamed request. `body` is the full Messages request without
     /// `stream`. Returning an error from `on` stops the request.
-    pub fn turn(&self, mut body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<Turn> {
+    pub fn turn(&self, body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<Turn> {
+        self.turn_until(&body, on, &|| false)
+    }
+
+    /// `turn`, ended at once (with "Stopped.") when `stopped` says so, even
+    /// while Claude is silent. A refusal that may pass comes back as
+    /// `stream::Retry`.
+    pub fn turn_until(
+        &self,
+        body: &Value,
+        on: &mut dyn FnMut(Ev) -> Result<()>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Turn> {
+        let mut body = serde_json::to_value(body)?;
         body["stream"] = json!(true);
-        let mut resp = self
+        let call = self
             .agent
-            .post(API)
-            .header("content-type", "application/json")
+            .post(&self.api)
             .header("x-api-key", &self.key)
-            .header("anthropic-version", VERSION)
-            .send_json(&body)
-            .context("calling Anthropic")?;
-        let status = resp.status().as_u16();
+            .header("anthropic-version", VERSION);
+        let mut answer =
+            crate::stream::send(call, serde_json::to_vec(&body)?, "Anthropic", stopped)?;
+        // A reply cut off part way is billed even so: what it used as far as
+        // Claude said (its input comes with message_start), else a guess.
+        let guess = crate::stream::estimated_usage(&body);
+        let spent = |usage: &Map<String, Value>| {
+            if usage.is_empty() {
+                guess.clone()
+            } else {
+                Value::Object(usage.clone())
+            }
+        };
+        drop(body);
+        let status = answer.status;
         if status != 200 {
-            let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
+            let v: Value = serde_json::from_str(&answer.body).unwrap_or(Value::Null);
             let msg = v
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            bail!("{}", crate::oai::plain_error("Anthropic", status, &msg));
+            let words = crate::oai::plain_error("Anthropic", status, &msg);
+            // Rate-limited, overloaded (529) or a problem on its side.
+            if status == 429 || (500..=599).contains(&status) {
+                return Err(crate::stream::Retry::soon(words, answer.retry_after).into());
+            }
+            bail!("{words}");
         }
         let mut blocks: Vec<Value> = vec![];
         let mut partial: Vec<String> = vec![];
@@ -76,8 +118,22 @@ impl Claude {
         let mut stop_reason = String::new();
         let mut written = 0usize;
         let mut event = String::new();
-        for line in BufReader::new(resp.body_mut().as_reader()).lines() {
-            let line = line.context("reading Claude's reply")?;
+        let mut ended = false;
+        loop {
+            let line = match answer.line(stopped)? {
+                Ok(l) => l,
+                Err(crate::stream::End::Done) => break,
+                Err(crate::stream::End::Cut { silent: true }) => {
+                    let words = crate::stream::cut_words(true, self.idle);
+                    return Err(crate::stream::Retry::silent(words)
+                        .spent(spent(&usage))
+                        .into());
+                }
+                Err(crate::stream::End::Cut { silent: false }) => {
+                    let words = crate::stream::cut_words(false, self.idle);
+                    return Err(crate::stream::Retry::cut(words).spent(spent(&usage)).into());
+                }
+            };
             if let Some(e) = line.strip_prefix("event:") {
                 event = e.trim().to_string();
                 continue;
@@ -171,6 +227,7 @@ impl Claude {
                         }
                     }
                 }
+                "message_stop" => ended = true,
                 "message_delta" => {
                     if let Some(r) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
                         stop_reason = r.to_string();
@@ -188,10 +245,17 @@ impl Claude {
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or("error");
-                    bail!("Claude stopped: {m}");
+                    return Err(crate::stream::Retry::cut(format!("Claude stopped: {m}."))
+                        .spent(spent(&usage))
+                        .into());
                 }
                 _ => {}
             }
+        }
+        // Closed before the end of the message: cut off, not finished.
+        if !ended {
+            let words = crate::stream::cut_words(false, self.idle);
+            return Err(crate::stream::Retry::cut(words).spent(spent(&usage)).into());
         }
         // A tool_use whose input never closed (cut off) still needs an input.
         for (i, b) in blocks.iter_mut().enumerate() {
@@ -237,4 +301,82 @@ pub fn cost(model: &str, u: &Value) -> f64 {
         + n("cache_creation_input_tokens") * inp * 1.25
         + n("cache_read_input_tokens") * read
         + n("output_tokens") * out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::test_server::serve;
+
+    const WHOLE: &str = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"view\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a\\\"}\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n",
+    );
+
+    #[test]
+    fn reads_a_stream_and_tells_a_cut_one_and_a_busy_one() {
+        let whole = format!("{WHOLE}event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n");
+        let (base, seen) = serve(vec![
+            (200, "text/event-stream", whole),
+            (200, "text/event-stream", WHOLE.into()),
+            (
+                529,
+                "application/json",
+                "{\"error\":{\"message\":\"Overloaded\"}}".into(),
+            ),
+        ]);
+        let c = Claude::at(format!("{base}/v1/messages"));
+        let body = json!({ "model": "claude-opus-5-5", "messages": [] });
+        let t = c.turn(body.clone(), &mut |_| Ok(())).unwrap();
+        assert_eq!(t.stop_reason, "tool_use");
+        assert_eq!(t.content[0]["input"]["path"], "a");
+        assert_eq!(
+            (
+                t.usage["input_tokens"].as_u64(),
+                t.usage["output_tokens"].as_u64()
+            ),
+            (Some(10), Some(5))
+        );
+        let r = seen.recv().unwrap();
+        assert!(r.body.contains("\"stream\":true"));
+        let cut = c.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
+        assert!(
+            cut.to_string()
+                .starts_with("The connection to the model dropped"),
+            "{cut}"
+        );
+        let busy = c.turn(body, &mut |_| Ok(())).err().unwrap();
+        assert!(busy.downcast_ref::<crate::stream::Retry>().is_some());
+    }
+
+    #[test]
+    fn a_cut_off_reply_carries_what_it_used() {
+        let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900}}}\n\n";
+        let (base, _seen) = serve(vec![
+            (200, "text/event-stream", start.into()),
+            (200, "text/event-stream", "event: ping\ndata: {}\n\n".into()),
+            (
+                529,
+                "application/json",
+                "{\"error\":{\"message\":\"Overloaded\"}}".into(),
+            ),
+        ]);
+        let c = Claude::at(format!("{base}/v1/messages"));
+        let body = json!({ "model": "claude-opus-5-5", "messages": [{ "role": "user", "content": "x".repeat(4000) }] });
+        let retry = |e: anyhow::Error| e.downcast::<crate::stream::Retry>().unwrap();
+        // What Claude said it read, as it said it.
+        let r = retry(c.turn(body.clone(), &mut |_| Ok(())).err().unwrap());
+        assert_eq!(r.usage["input_tokens"], 10);
+        assert_eq!(r.usage["cache_read_input_tokens"], 900);
+        // Cut before it said: a guess from the request, marked so.
+        let r = retry(c.turn(body.clone(), &mut |_| Ok(())).err().unwrap());
+        assert_eq!(r.usage["estimated"], true);
+        assert!(r.usage["input_tokens"].as_u64().unwrap() >= 1000);
+        // Refused: nothing used.
+        let r = retry(c.turn(body, &mut |_| Ok(())).err().unwrap());
+        assert!(r.usage.is_null());
+    }
 }

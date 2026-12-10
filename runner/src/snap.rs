@@ -91,7 +91,6 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let network = switched_on || asks_for_internet(&dir);
     let given = Some(arg(6)).filter(|p| !p.is_empty()).map(PathBuf::from);
     let seed = seed(&parent, network, given.as_deref());
-    let csp = policy(network);
     let desk = DESK.replace("__OA_SEED__", &seed).replace(
         "__OA_GRANTS__",
         if network { "{ internet: true }" } else { "{}" },
@@ -112,6 +111,8 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     let mut app = tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("app", move |_ctx, req, responder| {
             let rel = req.uri().path().trim_start_matches('/').to_string();
+            // Asked per request: a page's web waits for the rules (`page_web`).
+            let csp = policy(network);
             // The app's requests (desk.js `app.fetch`): made off this thread,
             // only when the check is online, as the real app's would be.
             if rel == "__snap/fetch" {
@@ -172,7 +173,26 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let seen_l = seen.clone();
-    let win = tauri::WebviewWindowBuilder::new(&app, "main", url("/index.html"))
+    // The page's own requests: only to public addresses, as an app's.
+    crate::powers::start_gate(std::sync::Arc::new(move || network));
+    let b = tauri::WebviewWindowBuilder::new(&app, "main", url("/index.html"));
+    #[cfg(target_os = "macos")]
+    let b = match crate::powers::no_peers_config(true, network) {
+        Some(c) => b.with_webview_configuration(c),
+        None => b,
+    };
+    // Pictures can be taken side by side (and beside a check), each with its
+    // own gate: each keeps its own browser data.
+    #[cfg(windows)]
+    let b = {
+        crate::powers::own_profile();
+        let b = b.additional_browser_args(&crate::powers::browser_args());
+        match crate::powers::profile() {
+            Some(d) => b.data_directory(d),
+            None => b,
+        }
+    };
+    let win = b
         .title("snap")
         .inner_size(w, h)
         .decorations(false)

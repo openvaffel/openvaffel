@@ -3,13 +3,20 @@ resolver = "2"
 members = ["runner", "core", "cli", "platform"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 homepage = "https://openvaffel.com"
 repository = "https://github.com/openvaffel/openvaffel"
 keywords = ["macos", "tauri", "llm", "app-builder", "desktop"]
 categories = ["command-line-utilities", "gui"]
+
+# SLH-DSA (update signatures) is slow unoptimized: tests and debug builds
+# sign and check in milliseconds, not seconds.
+[profile.dev.package.minisign]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

@@ -6,7 +6,6 @@
 //! completion request, streams the reply, and turns it back into content
 //! blocks, so the loop doesn't know which kind of model it is talking to.
 
-use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -28,6 +27,8 @@ pub struct Oai {
     /// OpenVaffel's own model (`account`): the build's id, sent with each
     /// call. Its server meters the calls and refuses them in its own codes.
     build: Option<String>,
+    /// How long the server may send nothing before a call is given up.
+    idle: Duration,
 }
 
 /// $ per million tokens (input, output) for a model. On the Hugging Face
@@ -119,9 +120,18 @@ pub fn known_price(base: &str, model: &str) -> Option<(f64, f64)> {
     None
 }
 
+/// The most tool calls one answer may hold (more is a broken server).
+const MAX_TOOL_CALLS: usize = 64;
+
 /// The model ids a provider offers (its `/models` list), for the picker.
 pub fn list_models(base: &str, key: Option<&str>) -> Result<Vec<String>> {
-    let mut req = ureq::get(&format!("{}/models", base.trim_end_matches('/')));
+    // A provider that takes the call and never answers can't hold the picker up.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .into();
+    let mut req = agent.get(&format!("{}/models", base.trim_end_matches('/')));
     if let Some(k) = key {
         req = req.header("Authorization", &format!("Bearer {k}"));
     }
@@ -257,64 +267,96 @@ impl Oai {
         let mut o = Oai::new(base, session, model);
         o.build = Some(build.to_string());
         // Like `account::Server`: the build is never re-sent elsewhere.
-        o.agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(1800)))
-            .http_status_as_error(false)
-            .https_only(o.base.starts_with("https://"))
-            .max_redirects(0)
-            .build()
-            .into();
+        o.agent = crate::stream::agent(o.idle, o.base.starts_with("https://"), 0);
         o
     }
 
     pub fn new(base: String, key: String, model: &str) -> Self {
         let vision = sees_images(model);
         let price = price(&base, model);
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(1800)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let forwarded = forwarded(model);
+        let idle = crate::stream::idle(local_base(&base) && !forwarded);
         Oai {
             base,
             key,
-            agent,
+            agent: crate::stream::agent(idle, false, 10),
             vision,
             price,
-            forwarded: forwarded(model),
+            forwarded,
             build: None,
+            idle,
         }
     }
 
     /// One streamed turn. `body` is a Messages-API request.
     pub fn turn(&self, body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<Turn> {
-        let req = to_chat(&body, self.vision);
+        self.turn_until(&body, on, &|| false)
+    }
+
+    /// `turn`, ended at once (with "Stopped.") when `stopped` says so, even
+    /// while the model is silent. A refusal that may pass comes back as
+    /// `stream::Retry`.
+    pub fn turn_until(
+        &self,
+        body: &Value,
+        on: &mut dyn FnMut(Ev) -> Result<()>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Turn> {
+        let req = to_chat(body, self.vision);
+        let who = who(&self.base, self.forwarded);
         let mut call = self
             .agent
             .post(&format!(
                 "{}/chat/completions",
                 self.base.trim_end_matches('/')
             ))
-            .header("content-type", "application/json")
             .header("authorization", &format!("Bearer {}", self.key));
         if let Some(b) = &self.build {
             call = call.header("OpenVaffel-Build", b);
         }
-        let mut resp = call.send_json(&req).context("calling the model")?;
-        let status = resp.status().as_u16();
+        let mut answer = crate::stream::send(call, serde_json::to_vec(&req)?, &who, stopped)?;
+        // A reply cut off part way is billed even so, but such servers say
+        // what a call used only at its end: a guess from what was sent.
+        // (From the request as the loop wrote it, where pictures are marked
+        // as such and left out.)
+        let guess = || crate::stream::estimated_usage(body);
+        let status = answer.status;
         if status != 200 {
-            let t = resp.body_mut().read_to_string().unwrap_or_default();
+            let t = std::mem::take(&mut answer.body);
             let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+            let after = answer.retry_after;
             if self.is_account() {
                 // An ended session is forgotten, so OpenVaffel asks to sign in.
                 if status == 401 {
                     use crate::account::Vault;
                     crate::account::Keychain.forget(&self.key);
                 }
-                bail!(
-                    "{}",
-                    crate::account::model_refusal(status, &v, || crate::account::is_pro(&self.key))
-                );
+                let words =
+                    crate::account::model_refusal(status, &v, || crate::account::is_pro(&self.key));
+                let code = v.pointer("/error/code").and_then(Value::as_str);
+                // Pro's other builds hold the month's room; the first to end
+                // gives it back, within minutes: waited out for five.
+                if code == Some("pro_busy") {
+                    return Err(crate::stream::Retry {
+                        after: Some(after.unwrap_or(Duration::from_secs(30))),
+                        tries: 10,
+                        ..crate::stream::Retry::soon(words, None)
+                    }
+                    .into());
+                }
+                // Its other calls (two at once per account) end in moments.
+                if code == Some("busy") {
+                    return Err(crate::stream::Retry {
+                        after: Some(after.unwrap_or(Duration::from_secs(10))),
+                        tries: 18,
+                        ..crate::stream::Retry::soon(words, None)
+                    }
+                    .into());
+                }
+                if (500..=599).contains(&status) {
+                    return Err(crate::stream::Retry::soon(words, after).into());
+                }
+                bail!("{words}");
             }
             let msg = v
                 .pointer("/error/message")
@@ -322,10 +364,11 @@ impl Oai {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| t.chars().take(300).collect());
-            bail!(
-                "{}",
-                plain_error(&who(&self.base, self.forwarded), status, &msg)
-            );
+            let words = plain_error(&who, status, &msg);
+            if status == 429 || (500..=599).contains(&status) {
+                return Err(crate::stream::Retry::soon(words, after).into());
+            }
+            bail!("{words}");
         }
         let mut text = String::new();
         // (id, name, arguments) per tool call index.
@@ -333,21 +376,39 @@ impl Oai {
         let mut finish = String::new();
         let mut usage = Value::Null;
         let mut written = 0usize;
-        for line in BufReader::new(resp.body_mut().as_reader()).lines() {
-            let line = line.context("reading the model's reply")?;
+        // Whether any event came, and whether the stream said it was done.
+        let (mut events, mut done) = (false, false);
+        let mut refused = false;
+        loop {
+            let line = match answer.line(stopped)? {
+                Ok(l) => l,
+                Err(crate::stream::End::Done) => break,
+                Err(crate::stream::End::Cut { silent: true }) => {
+                    let words = crate::stream::cut_words(true, self.idle);
+                    return Err(crate::stream::Retry::silent(words).spent(guess()).into());
+                }
+                Err(crate::stream::End::Cut { silent: false }) => {
+                    let words = crate::stream::cut_words(false, self.idle);
+                    return Err(crate::stream::Retry::cut(words).spent(guess()).into());
+                }
+            };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
             if data == "[DONE]" {
+                done = true;
                 break;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            events = true;
             if let Some(e) = v.get("error") {
-                bail!(
-                    "the model stopped: {}",
-                    e.get("message").and_then(Value::as_str).unwrap_or("error")
+                let m = e.get("message").and_then(Value::as_str).unwrap_or("error");
+                return Err(
+                    crate::stream::Retry::cut(format!("The model stopped: {m}."))
+                        .spent(guess())
+                        .into(),
                 );
             }
             if v.get("usage").is_some_and(|u| !u.is_null()) {
@@ -358,8 +419,16 @@ impl Oai {
             };
             if let Some(r) = c.get("finish_reason").and_then(Value::as_str) {
                 finish = r.to_string();
+                done = true;
             }
             let d = c.get("delta").cloned().unwrap_or(Value::Null);
+            // OpenAI's way of declining: words in `refusal`, not `content`.
+            if d.get("refusal")
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.is_empty())
+            {
+                refused = true;
+            }
             for k in ["reasoning_content", "reasoning"] {
                 if let Some(t) = d.get(k).and_then(Value::as_str) {
                     if !t.is_empty() {
@@ -383,7 +452,12 @@ impl Oai {
                 let i = tc
                     .get("index")
                     .and_then(Value::as_u64)
-                    .unwrap_or(calls.len() as u64) as usize;
+                    .unwrap_or(calls.len() as u64);
+                // From the server: a huge index must not grow the list without end.
+                let Ok(i) = usize::try_from(i) else { continue };
+                if i >= MAX_TOOL_CALLS {
+                    continue;
+                }
                 while calls.len() <= i {
                     calls.push(Default::default());
                 }
@@ -405,6 +479,18 @@ impl Oai {
                 }
             }
         }
+        // No usage means no way to count the cost: stop rather than count it
+        // as free. Said by what went wrong.
+        if usage.get("prompt_tokens").and_then(Value::as_u64).is_none() {
+            if !events {
+                bail!("{who} sent something OpenVaffel can't read, not the model's answer. Try again, or choose another model.");
+            }
+            if !done {
+                let words = crate::stream::cut_words(false, self.idle);
+                return Err(crate::stream::Retry::cut(words).spent(guess()).into());
+            }
+            bail!("{who} didn't say how much the answer cost, so OpenVaffel stopped rather than count it as free.");
+        }
         let mut content = vec![];
         if !text.trim().is_empty() {
             content.push(json!({ "type": "text", "text": text }));
@@ -425,15 +511,14 @@ impl Oai {
         }
         let has_tools = content.iter().any(|b| b["type"] == "tool_use");
         let stop_reason = match finish.as_str() {
+            // The provider's filter, or the model, declined.
+            "content_filter" => "refusal",
+            _ if refused && !has_tools => "refusal",
             "length" => "max_tokens",
             _ if has_tools => "tool_use",
             _ => "end_turn",
         }
         .to_string();
-        // No usage means no way to count the cost: stop rather than count it as free.
-        if usage.get("prompt_tokens").and_then(Value::as_u64).is_none() {
-            bail!("the model's server didn't report token usage, so the cost can't be counted; stopping");
-        }
         let cached = usage
             .pointer("/prompt_tokens_details/cached_tokens")
             .and_then(Value::as_u64)
@@ -660,6 +745,96 @@ mod tests {
             e,
             "Free builds are taken for today. Get Pro, or use your own key."
         );
+    }
+
+    #[test]
+    fn a_reply_that_goes_wrong_is_said_by_what_went_wrong() {
+        use crate::account::test_server::serve;
+        let part = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+        let end =
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let usage =
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n";
+        let filtered =
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n";
+        let (base, _seen) = serve(vec![
+            // Cut off: no end, no usage.
+            (200, "text/event-stream", part.into()),
+            // Not a stream at all.
+            (200, "text/html", "<html>gateway says hi</html>".into()),
+            // Whole, but without usage.
+            (200, "text/event-stream", format!("{part}{end}")),
+            // The provider's filter stopped it.
+            (
+                200,
+                "text/event-stream",
+                format!("{filtered}{usage}data: [DONE]\n\n"),
+            ),
+            // Busy for a moment, and a refusal that won't pass.
+            (429, "application/json", "{}".into()),
+            (401, "application/json", "{}".into()),
+        ]);
+        let o = Oai::new(format!("{base}/v1"), "k".into(), "m");
+        let body = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
+        let words = || o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
+        // Cut off part way: asked again (nothing of it was used).
+        let cut = words();
+        assert!(cut
+            .to_string()
+            .starts_with("The connection to the model dropped"));
+        assert_eq!(
+            cut.downcast_ref::<crate::stream::Retry>().map(|r| r.tries),
+            Some(2)
+        );
+        // Billed even so: a guess from what was sent.
+        let used = &cut.downcast_ref::<crate::stream::Retry>().unwrap().usage;
+        assert_eq!(used["estimated"], true);
+        assert!(used["input_tokens"].as_u64().unwrap() > 0);
+        assert!(words().to_string().contains("can't read"));
+        assert!(words()
+            .to_string()
+            .contains("didn't say how much the answer cost"));
+        let t = o.turn(body.clone(), &mut |_| Ok(())).unwrap();
+        assert_eq!(t.stop_reason, "refusal");
+        let busy = o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
+        assert!(busy.downcast_ref::<crate::stream::Retry>().is_some());
+        let key = o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
+        assert!(key.downcast_ref::<crate::stream::Retry>().is_none());
+    }
+
+    #[test]
+    fn openvaffels_server_busy_is_waited_out_and_its_limits_are_not() {
+        use crate::account::test_server::serve;
+        let busy = json!({ "error": { "code": "busy", "message": "Still answering your other requests." } });
+        let spent = json!({ "error": { "code": "build_limit", "message": "x" } });
+        let (base, _seen) = serve(vec![
+            (429, "application/json", busy.to_string()),
+            (402, "application/json", spent.to_string()),
+        ]);
+        let o = Oai::for_account(format!("{base}/v1"), "s".into(), "openvaffel", "b");
+        let body = json!({ "model": "openvaffel", "messages": [] });
+        let e = o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
+        let r = e.downcast_ref::<crate::stream::Retry>().unwrap();
+        assert!(r.tries >= 10 && r.after.is_some());
+        let e = o.turn(body, &mut |_| Ok(())).err().unwrap();
+        assert!(e.downcast_ref::<crate::stream::Retry>().is_none());
+    }
+
+    #[test]
+    fn too_many_pro_builds_at_once_is_said_plainly_and_waited_out() {
+        use crate::account::test_server::serve;
+        let busy = json!({ "error": { "code": "pro_busy", "message": "x\ny" } });
+        let (base, _seen) = serve(vec![(429, "application/json", busy.to_string())]);
+        let o = Oai::for_account(format!("{base}/v1"), "s".into(), "openvaffel", "b");
+        let body = json!({ "model": "openvaffel", "messages": [] });
+        let e = o.turn(body, &mut |_| Ok(())).err().unwrap();
+        let r = e.downcast_ref::<crate::stream::Retry>().unwrap();
+        assert_eq!(
+            r.words,
+            "Too many builds at once. Try again in a few minutes."
+        );
+        assert!(r.tries >= 10 && r.after >= Some(Duration::from_secs(30)));
+        assert!(r.usage.is_null());
     }
 
     #[test]

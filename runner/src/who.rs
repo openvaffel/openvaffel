@@ -306,8 +306,15 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
         None => {
             let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html"))
                 .initialization_script(oa_bridge("OpenVaffel"))
-                .on_navigation(|u| u.scheme() == "app" || u.host_str() == Some("app.localhost"))
+                .on_navigation(crate::talk::is_talk_page)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            #[cfg(windows)]
+            let tb = tb.additional_browser_args(&crate::powers::browser_args());
+            #[cfg(windows)]
+            let tb = match crate::powers::profile() {
+                Some(d) => tb.data_directory(d),
+                None => tb,
+            };
             win.add_child(
                 tb,
                 tauri::LogicalPosition::new(0.0, 0.0),
@@ -329,6 +336,13 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
             Some(c) => ab.with_webview_configuration(c),
             None => ab,
         };
+    #[cfg(windows)]
+    let ab = ab.additional_browser_args(&crate::powers::browser_args());
+    #[cfg(windows)]
+    let ab = match crate::powers::profile() {
+        Some(d) => ab.data_directory(d),
+        None => ab,
+    };
     let ab = ab
         .incognito(true)
         .initialization_script(bridge())

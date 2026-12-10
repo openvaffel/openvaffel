@@ -35,16 +35,57 @@ pub fn estimate(provider: &str, model: &str) -> Option<Value> {
     Some(json!({ "low": each[0], "typical": each[1], "high": each[2] }))
 }
 
-/// One ledger for every run on this Mac, whatever OPENVAFFEL_ROOT says, so a
-/// scratch root can't start the count again at zero.
+/// Where the spend ledger is: `OPENVAFFEL_LEDGER_DIR` when set; else a test
+/// setup's own root (`OPENVAFFEL_ROOT`), so a scratch setup never reads or
+/// adds to the person's real spending; else the OpenVaffel folder.
 pub(super) fn ledger_dir() -> PathBuf {
-    if let Ok(d) = openvaffel_platform::names::var("LEDGER_DIR") {
+    use openvaffel_platform::names::env;
+    ledger_dir_from(env("LEDGER_DIR"), env("ROOT"), default_ledger_dir)
+}
+
+/// The OpenVaffel folder, as the rest of the app finds it. On a Mac it is
+/// spelt out from HOME, as it always was, so the count goes on in the same
+/// file.
+fn default_ledger_dir() -> PathBuf {
+    default_ledger_dir_on(
+        cfg!(target_os = "macos"),
+        || PathBuf::from(std::env::var("HOME").unwrap_or_default()),
+        paths::root,
+    )
+}
+
+fn default_ledger_dir_on(
+    mac: bool,
+    home: impl FnOnce() -> PathBuf,
+    root: impl FnOnce() -> PathBuf,
+) -> PathBuf {
+    if mac {
+        home().join("Library/Application Support/OpenVaffel")
+    } else {
+        root()
+    }
+}
+
+/// `ledger_dir`, with the settings and the default folder given (asked for
+/// only when neither setting is there).
+fn ledger_dir_from(
+    ledger: Option<String>,
+    root: Option<String>,
+    default: impl FnOnce() -> PathBuf,
+) -> PathBuf {
+    if let Some(d) = ledger {
         return PathBuf::from(d);
     }
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let dir = home.join("Library/Application Support/OpenVaffel");
-    // The ledger from before the rename comes along once, so the count goes on.
-    let old = home.join("Library/Application Support/Open Apps POC");
+    // A set root is a setup of its own: nothing is copied into it.
+    if let Some(r) = root {
+        return PathBuf::from(r);
+    }
+    let dir = default();
+    // The ledger from before the rename (beside it, on a Mac) comes along
+    // once, so the count goes on.
+    let Some(old) = dir.parent().map(|p| p.join("Open Apps POC")) else {
+        return dir;
+    };
     if !dir.join("spend.json").exists() && old.join("spend.json").exists() {
         let _ = std::fs::create_dir_all(&dir);
         for f in ["spend.json", "spend.jsonl"] {
@@ -77,13 +118,14 @@ pub fn spent_this_month() -> f64 {
         .sum()
 }
 
-/// The limits in force: the person's settings, unless the environment
-/// overrides them (tests and comparisons do).
+/// The limits in force: the person's monthly limit, and the fixed safety
+/// limit for one build, unless the environment overrides them (tests and
+/// comparisons do).
 pub fn limits() -> (f64, f64) {
     let s = crate::model::settings();
     (
         env_f("SPEND_CAP", s.monthly_limit),
-        env_f("APP_CAP", s.app_limit),
+        env_f("BUILD_CAP", BUILD_SAFETY),
     )
 }
 
@@ -145,5 +187,68 @@ mod month_tests {
         assert_eq!(month_of(1_709_164_800), "2024-02"); // 29 Feb 2024
         assert_eq!(month_of(1_709_251_200), "2024-03"); // 1 Mar 2024, 00:00 UTC
         assert_eq!(month_of(1_798_675_200 - 1), "2026-12");
+    }
+}
+
+#[cfg(test)]
+mod ledger_tests {
+    use super::ledger_dir_from;
+    use std::path::PathBuf;
+
+    fn home(tag: &str) -> PathBuf {
+        let h = std::env::temp_dir().join(format!("ov-ledger-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        let old = h.join("Library/Application Support/Open Apps POC");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("spend.json"), "{}").unwrap();
+        std::fs::write(old.join("spend.jsonl"), "").unwrap();
+        h
+    }
+
+    #[test]
+    fn a_set_root_has_its_own_ledger_and_copies_nothing() {
+        let h = home("root");
+        let root = h.join("scratch");
+        let d = ledger_dir_from(None, Some(root.display().to_string()), || unreachable!());
+        assert_eq!(d, root);
+        assert!(!h.join("Library/Application Support/OpenVaffel").exists());
+        assert!(!root.join("spend.json").exists());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn the_ledger_setting_wins_over_the_root() {
+        let h = home("ledger");
+        let d = ledger_dir_from(Some("/l".into()), Some("/r".into()), || unreachable!());
+        assert_eq!(d, PathBuf::from("/l"));
+        assert!(!h.join("Library/Application Support/OpenVaffel").exists());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn without_settings_the_old_ledger_comes_along_once() {
+        let h = home("default");
+        let d = ledger_dir_from(None, None, || {
+            h.join("Library/Application Support/OpenVaffel")
+        });
+        assert_eq!(d, h.join("Library/Application Support/OpenVaffel"));
+        assert!(d.join("spend.json").exists());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn the_default_is_the_apps_own_folder() {
+        use super::default_ledger_dir_on;
+        let (home, root) = (|| PathBuf::from("/h"), || PathBuf::from("/data/OpenVaffel"));
+        // On a Mac as in 0.1.0.
+        assert_eq!(
+            default_ledger_dir_on(true, home, || unreachable!()),
+            PathBuf::from("/h/Library/Application Support/OpenVaffel")
+        );
+        // Elsewhere the app's own folder, not a Mac path under the home folder.
+        assert_eq!(
+            default_ledger_dir_on(false, || unreachable!(), root),
+            PathBuf::from("/data/OpenVaffel")
+        );
     }
 }

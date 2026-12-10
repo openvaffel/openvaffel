@@ -42,7 +42,7 @@ pub(crate) struct Jobs {
     pub(crate) all: Mutex<HashMap<u64, Arc<Mutex<Job>>>>,
 }
 
-// ---- The Helper, for the change sheet and the manager -----------------------
+// ---- The Helper, for the conversation column and the manager ---------------
 
 /// The Helper this process last checked (None: none yet): the pid that
 /// answered after the check, whether it turned out right, was replaced, or
@@ -77,6 +77,19 @@ fn start_helper(helper: &Path, env: &[(String, String)]) -> std::io::Result<()> 
 
 /// What to say when no Helper can be trusted to start.
 pub(crate) const OPEN_OPENVAFFEL: &str = "Open OpenVaffel once, then try again.";
+/// What the person reads when the Helper couldn't be started or reached: no
+/// paths, no system errors (those go to the log).
+pub(crate) const NOT_STARTED: &str =
+    "OpenVaffel couldn't get ready. Try again in a moment, or quit and reopen it.";
+/// What they read when the Helper went away in the middle of a request.
+pub(crate) const STOPPED_ANSWERING: &str = "OpenVaffel stopped answering. Try again in a moment.";
+
+/// The same plain words for any failure to talk to the Helper; the details
+/// go to the log for whoever looks into it.
+fn plain(what: &str, detail: impl std::fmt::Display, say: &'static str) -> String {
+    eprintln!("{what}: {detail}");
+    say.to_string()
+}
 
 /// The Helper to start: the one this app was made with, or, when
 /// OpenVaffel has moved since (until it next opens and brings its apps up
@@ -160,15 +173,21 @@ fn connect_or_start(me: &App, root: &Path) -> Result<openvaffel_platform::ipc::C
     }
     let helper = helper_path(me).ok_or(OPEN_OPENVAFFEL)?;
     let helper = helper.as_path();
-    start_helper(helper, &me.env)
-        .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
+    start_helper(helper, &me.env).map_err(|e| {
+        plain(
+            "couldn't start the Helper",
+            format_args!("{}: {e}", helper.display()),
+            NOT_STARTED,
+        )
+    })?;
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(100));
         if let Ok(s) = ipc::connect(root) {
             return Ok(s);
         }
     }
-    Err("OpenVaffel didn't start".into())
+    eprintln!("the Helper started but never answered");
+    Err(NOT_STARTED.into())
 }
 
 /// For OpenVaffel's own window: the Helper that answers is the one its files
@@ -221,13 +240,15 @@ pub(crate) fn helper_request(
     if me.manager {
         stream = handed_over(me, &root, stream)?;
     }
-    writeln!(&stream, "{req}").map_err(|e| e.to_string())?;
+    writeln!(&stream, "{req}")
+        .map_err(|e| plain("couldn't ask the Helper", e, STOPPED_ANSWERING))?;
     job.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .conn = stream.stopper();
     for line in BufReader::new(&stream).lines() {
         let Ok(line) = line else { break };
-        let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&line)
+            .map_err(|e| plain("the Helper's answer didn't read", e, STOPPED_ANSWERING))?;
         if let Some(p) = v.get("progress").and_then(Value::as_str) {
             job.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -256,40 +277,56 @@ pub(crate) fn helper_request(
         {
             "Stopped.".into()
         } else {
-            "OpenVaffel stopped answering".into()
+            STOPPED_ANSWERING.into()
         },
     )
 }
 
-/// What a window may ask the Helper. The change sheet: change only this app.
-/// The manager's own window: anything. An app's page: nothing.
+/// What a window may ask the Helper. The conversation column: change only
+/// this app, or, over a draft in the manager's window, share the app it was
+/// saved as. The manager's own window: anything. An app's page: nothing.
 /// Who may ask the Helper for what, by the calling webview's own label (the
 /// app page and the column share a window, so the window says nothing).
 pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<Value, String> {
     match webview.label() {
-        "talk"
-            if !me.making
-                && matches!(
-                    req.get("op").and_then(Value::as_str),
-                    Some(
-                        "change"
-                            | "save_change"
-                            | "discard_change"
-                            | "versions"
-                            | "restore"
-                            | "undo"
-                    )
-                ) =>
-        {
+        "talk" if !me.making && req.get("op").and_then(Value::as_str).is_some_and(talk_may) => {
             req["app"] = json!(me.app_id());
             Ok(req)
+        }
+        "talk"
+            if me.making
+                && req.get("op").and_then(Value::as_str) == Some("share_export")
+                && webview.app_handle().state::<Who>().home.manager =>
+        {
+            saved_draft_share(me, req)
         }
         "main" if me.manager => Ok(req),
         _ => Err("not allowed".into()),
     }
 }
 
-/// Whether a window may follow (poll, stop) jobs: OpenVaffel's own sheets and
+/// What a saved app's own column may ask about its app: its changes and
+/// versions, never a new icon or Delete (OpenVaffel's own window only).
+fn talk_may(op: &str) -> bool {
+    matches!(
+        op,
+        "change" | "save_change" | "discard_change" | "versions" | "restore" | "undo"
+    )
+}
+
+/// Share from the bar over a draft once it's saved: always the app it was
+/// saved as (in its `.moved` note), never one the page names.
+fn saved_draft_share(me: &App, mut req: Value) -> Result<Value, String> {
+    let moved = crate::talk::read_json(&me.folder.with_extension("moved"));
+    let id = moved["id"]
+        .as_str()
+        .filter(|i| !i.is_empty())
+        .ok_or("save it as an app first")?;
+    req["app"] = json!(id);
+    Ok(req)
+}
+
+/// Whether a window may follow (poll, stop) jobs: the conversation column and
 /// the manager's window. An app's page may not.
 pub(crate) fn may_follow(webview: &tauri::Webview, me: &App) -> Result<(), String> {
     match webview.label() {
@@ -334,6 +371,23 @@ pub fn helper_start(
     let me = who.me(&webview)?;
     let req = vet(&webview, &me, req)?;
     Ok(start_job(&app, req))
+}
+
+/// After Restart for an update (the Helper has started what installs it):
+/// OpenVaffel's own window quits, so the update can replace it. No other
+/// window may.
+#[tauri::command]
+pub fn quit_for_update(
+    webview: tauri::Webview,
+    app: AppHandle,
+    who: State<Who>,
+) -> Result<(), String> {
+    let me = who.me(&webview)?;
+    if webview.label() != "main" || !me.manager {
+        return Err("not allowed".into());
+    }
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -388,6 +442,103 @@ pub fn helper_stop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_draft_shares_the_app_it_became_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("ov-vet-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("draft-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let me = App {
+            folder: folder.clone(),
+            name: "Tea".into(),
+            id: None,
+            check: None,
+            helper: None,
+            helper_team: None,
+            manager: false,
+            making: true,
+            env: vec![],
+        };
+        let req = json!({ "op": "share_export", "app": "someone-else" });
+        // Not saved yet: refused.
+        assert!(saved_draft_share(&me, req.clone()).is_err());
+        // Discarded: nothing to share.
+        let moved = folder.with_extension("moved");
+        std::fs::write(&moved, json!({ "discarded": true }).to_string()).unwrap();
+        assert!(saved_draft_share(&me, req.clone()).is_err());
+        std::fs::write(&moved, json!({ "id": "" }).to_string()).unwrap();
+        assert!(saved_draft_share(&me, req.clone()).is_err());
+        // Saved: the app it became, whatever the page said.
+        std::fs::write(
+            &moved,
+            json!({ "id": "tea", "app": "/A/Tea.app" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_draft_share(&me, req).unwrap(),
+            json!({ "op": "share_export", "app": "tea" })
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod vet_tests {
+    use super::talk_may;
+
+    #[test]
+    fn an_apps_column_asks_only_about_its_changes() {
+        for op in [
+            "change",
+            "undo",
+            "versions",
+            "restore",
+            "save_change",
+            "discard_change",
+        ] {
+            assert!(talk_may(op), "{op}");
+        }
+        for op in [
+            "delete",
+            "set_icon",
+            "rename",
+            "reveal",
+            "share_export",
+            "list",
+            "open",
+        ] {
+            assert!(!talk_may(op), "{op}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod words_tests {
+    use super::{plain, NOT_STARTED, STOPPED_ANSWERING};
+
+    #[test]
+    fn a_helper_failure_reads_as_plain_words() {
+        let said = plain(
+            "x",
+            "Connection refused (os error 61) at /tmp/a.sock",
+            NOT_STARTED,
+        );
+        assert_eq!(said, NOT_STARTED);
+        for w in [NOT_STARTED, STOPPED_ANSWERING] {
+            assert!(w.contains("Try again"), "{w}");
+            assert!(
+                !w.contains("Helper") && !w.contains('(') && !w.contains('/'),
+                "{w}"
+            );
+            assert!(!w.contains('\u{2014}'), "{w}");
+        }
+    }
 }
 
 #[cfg(test)]

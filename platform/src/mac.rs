@@ -91,7 +91,7 @@ pub fn make_copy(
 /// Puts the copy built at `new` in place at `app` in one step: the two are
 /// exchanged (renamex_np's RENAME_SWAP), so there's no moment without an
 /// app, and the old copy, now at `new`, is removed.
-fn swap_in(new: &Path, app: &Path) -> Result<()> {
+pub(crate) fn swap_in(new: &Path, app: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     if !app.exists() {
         std::fs::rename(new, app)?;
@@ -127,7 +127,7 @@ fn build_copy(
     std::fs::rename(macos.join("Runner"), macos.join(name))?;
     make_icns(icon, &app.join("Contents/Resources/AppIcon.icns"))?;
     unquarantine(app)?;
-    run(Command::new("codesign")
+    run(Command::new("/usr/bin/codesign")
         .arg("--force")
         .arg("--sign")
         .arg("-")
@@ -412,7 +412,7 @@ pub fn signing_team(path: &Path) -> Option<String> {
 
 /// The code-directory hash of an installed bundle.
 pub fn seal(app: &Path) -> Option<String> {
-    let out = Command::new("codesign")
+    let out = Command::new("/usr/bin/codesign")
         .arg("-dvvv")
         .arg(app)
         .output()
@@ -423,7 +423,7 @@ pub fn seal(app: &Path) -> Option<String> {
 }
 
 pub fn sealed(app: &Path, recorded: &str) -> bool {
-    let verified = Command::new("codesign")
+    let verified = Command::new("/usr/bin/codesign")
         .arg("--verify")
         .arg(app)
         .output()
@@ -464,10 +464,12 @@ pub fn closed_folders(home: &Path) -> Vec<PathBuf> {
         "/sbin",
         "/etc",
         "/Applications",
+        // Homebrew and other programs on the PATH: a file put there runs.
+        "/opt",
     ]
     .iter()
     .map(PathBuf::from)
-    .chain([home.join("Applications")])
+    .chain([home.join("Applications"), home.join("bin")])
     .collect()
 }
 
@@ -617,9 +619,52 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
     }
 }
 
+/// Found by the process list, as `app_running` finds it (NSWorkspace's list
+/// of running apps doesn't change in the Helper, which has no run loop),
+/// then each one asked the way the Dock's Quit asks; never a signal.
+pub fn close_app(install: &Path, wait: std::time::Duration) -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    let program = crate::canonical(&exe_in(install));
+    let open: Vec<u32> = all_pids()
+        .into_iter()
+        .filter(|&pid| process_exe(pid).is_some_and(|exe| crate::canonical(&exe) == program))
+        .collect();
+    for pid in open.iter().filter_map(|&p| pid_t(p)) {
+        objc2::rc::autoreleasepool(|_| {
+            if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+                app.terminate();
+            }
+        });
+    }
+    let deadline = std::time::Instant::now() + wait;
+    while open.iter().any(|&pid| process_alive(pid)) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    true
+}
+
+/// A Mac copy is the .app alone.
+pub fn install_extras(_install: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_isnt_open_is_closed_at_once() {
+        let start = std::time::Instant::now();
+        assert!(close_app(
+            Path::new("/nowhere/Not Open.app"),
+            std::time::Duration::from_secs(5)
+        ));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(install_extras(Path::new("/nowhere/Not Open.app")).is_empty());
+    }
 
     #[test]
     fn launch_services_finds_an_app_by_its_id() {

@@ -6,6 +6,8 @@
 //! openvaffel setup [--force]           install the OpenVaffel window (list + New App)
 //! openvaffel serve                     the Helper (apps start it when needed)
 //! openvaffel mcp                       an MCP server on stdio, for any MCP client
+//! openvaffel update-apply [pid]        install a staged update (the Helper starts it)
+//! openvaffel update-verify <manifest> <signature> <file>   check a release's update files
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +19,7 @@ use openvaffel_platform::Quit;
 
 mod helper;
 mod mcp;
+mod update;
 
 fn say(s: &str) {
     eprintln!("{s}");
@@ -177,6 +180,25 @@ fn setup_shipped(shipped: &openvaffel_platform::Shipped) -> Result<()> {
     Ok(())
 }
 
+/// `setup`, noted for updates on Windows: Setup runs it silently after an
+/// update, so a failure is kept for OpenVaffel's window to tell.
+fn setup_noted(force: bool) -> Result<()> {
+    let result = setup(force);
+    // Only an install made by Setup (place() runs codesign on a Mac).
+    let installed = cfg!(windows)
+        && matches!(
+            openvaffel_platform::update::place(),
+            openvaffel_platform::update::Place::Here(_)
+        );
+    if installed {
+        if let Some(u) = openvaffel_core::update::Updater::for_this() {
+            let why = result.as_ref().err().map(|e| format!("{e:#}"));
+            u.record_setup(why.as_deref());
+        }
+    }
+    result
+}
+
 /// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
 /// so the Helper trusts exactly this copy to make apps. The running window
 /// and Helper are the old code, so the window is quit and the Helper steps
@@ -265,6 +287,22 @@ fn main() -> Result<()> {
             return install::ship(runner.as_ref(), app.as_ref(), MANAGER_ICON);
         }
     }
+    // Updating OpenVaffel itself (docs/updates.md): these touch no setup
+    // either. `update-apply` is started by the Helper for Restart;
+    // `update-verify` is for the release scripts.
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["update-apply"] => return update::apply(None),
+        ["update-apply", pid] => return update::apply(Some(pid.parse()?)),
+        ["update-verify", manifest, signature, file] => {
+            return update::verify_release(manifest.as_ref(), signature.as_ref(), file.as_ref())
+        }
+        _ => {}
+    }
     // Before anything can make an app under the new rule.
     if let Err(e) = make::migrate_internet() {
         eprintln!("couldn't carry the apps' internet setting over: {e}");
@@ -277,7 +315,7 @@ fn main() -> Result<()> {
         ["new", prompt] => {
             let (ws, f) = openvaffel_core::agent::new_draft(prompt, &make::Events::lines(&say))?;
             if let Some(why) = &f.unfinished {
-                eprintln!("It stopped before it was finished: {why}");
+                eprintln!("{why} What it made so far is saved; ask for changes to finish it.");
             }
             let info = make::install_draft(&ws, &f.name)?;
             println!("installed: {}
@@ -301,6 +339,9 @@ summary: {}", f.summary);
         }
         // Share an app as one file (code and icon, never data), or install one.
         ["share", app] => println!("{}", openvaffel_core::share::export(&make::find(app)?, None)?.display()),
+        // An app's own Share… menu item: the file for the share sheet (or,
+        // on Windows, in Downloads and shown), as JSON (`file`, `revealed`).
+        ["share-export", app] => println!("{}", helper::share_export(&make::find(app)?, &paths::root())?),
         ["share", app, dir] => println!("{}", openvaffel_core::share::export(&make::find(app)?, Some(std::path::Path::new(dir)))?.display()),
         ["import", file] => {
             let r = openvaffel_core::share::open(std::path::Path::new(file))?;
@@ -319,8 +360,8 @@ summary: {}", f.summary);
         ["explore-install", id] => {
             use openvaffel_core::account;
             match account::get_app(&account::Server::current()?, &account::Keychain, id, None, openvaffel_core::explore::install_listed)? {
-                account::Gate::NeedsSignIn => anyhow::bail!("Getting apps from Explore needs an account. Sign in in OpenVaffel's window first."),
-                account::Gate::Changed(_) => anyhow::bail!("Explore's listing changed while getting it. Try again."),
+                account::Gate::NeedsSignIn => anyhow::bail!("Getting apps from the Gallery needs an account. Sign in in OpenVaffel's window first."),
+                account::Gate::Changed(_) => anyhow::bail!("The Gallery's listing changed while getting it. Try again."),
                 account::Gate::Done(info) => println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default()),
             }
         }
@@ -411,16 +452,20 @@ summary: {}", f.summary);
             // Moves keys from an old .env into the Keychain, without printing them.
             for (id, p) in openvaffel_core::model::providers()? {
                 if let Some(var) = &p.key_env {
-                    if let Some(k) = openvaffel_core::model::legacy_key(var) {
+                    let k = openvaffel_core::model::legacy_key(var)
+                        .map(|k| openvaffel_core::keys::clean(&k))
+                        .filter(|k| !k.is_empty());
+                    if let Some(k) = k {
                         openvaffel_core::keys::set(&id, &k)?;
                         eprintln!("Saved the {} key in the Keychain.", p.name);
                     }
                 }
             }
         }
-        ["setup"] => setup(false)?,
-        ["setup", "--force"] => setup(true)?,
+        ["setup"] => setup_noted(false)?,
+        ["setup", "--force"] => setup_noted(true)?,
         ["serve"] => helper::serve()?,
+
         ["mcp"] => mcp::serve()?,
         _ => bail!(
             "usage:\n  openvaffel new \"<what you want>\"\n  openvaffel change <app> \"<change>\"\n  openvaffel undo <app>\n  openvaffel list\n  openvaffel share <app>\n  openvaffel import <file.vaffel>\n  openvaffel reinstall [<app>]\n  openvaffel setup [--force]\n  openvaffel serve\n  openvaffel mcp"

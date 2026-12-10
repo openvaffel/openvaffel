@@ -21,8 +21,39 @@ use crate::{check, keys, make, paths};
 pub(super) static DOING_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r#""doing"\s*:\s*"((?:[^"\\]|\\.)*)""#).expect("valid regex")
 });
-/// Starts a spending-limit error, so the column can offer a way out.
-pub const LIMIT_MARK: &str = "[limit]";
+/// A build stopped at a spending limit. Its words are shown as they are; the
+/// column learns the kind from `"limit": true` in making.json, never from a
+/// marker in the text.
+#[derive(Debug)]
+pub struct LimitReached(pub String);
+
+impl std::fmt::Display for LimitReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LimitReached {}
+
+impl LimitReached {
+    const RAISE: &'static str = "Raise it in OpenVaffel's Settings (click the model name under the text box), at the bottom.";
+
+    /// This month's spending, across every app, reached its limit.
+    pub fn month(spent: f64, cap: f64) -> Self {
+        Self(format!(
+            "You've used this month's spending limit (${spent:.2} of ${cap:.2}). {}",
+            Self::RAISE
+        ))
+    }
+
+    /// One build (a new app, or one change) reached the safety limit.
+    /// Carrying on is a new build, with the whole limit again.
+    pub fn build(cap: f64) -> Self {
+        Self(format!(
+            "This build stopped at ${cap:.2}, OpenVaffel's safety limit for one build. Press Continue to keep going."
+        ))
+    }
+}
 
 const BUILDER_MD: &str = include_str!("../../prompts/builder.md");
 
@@ -54,6 +85,10 @@ pub(super) fn builder_prompt() -> std::borrow::Cow<'static, str> {
         std::borrow::Cow::Borrowed(BUILDER_MD)
     }
 }
+/// What one build (a new app, or one change) may spend on your own key
+/// before it stops and asks to carry on. Not a setting: a safety stop for a
+/// build that runs away. The monthly limit is the person's own.
+pub const BUILD_SAFETY: f64 = 10.0;
 pub const MODEL_DEFAULT: &str = "claude-opus-5-5";
 pub(super) fn model() -> String {
     openvaffel_platform::names::var("AGENT_MODEL")
@@ -65,6 +100,9 @@ pub(super) const MAX_TURNS: usize = 200;
 /// The same failing tool call this many times in a row: a nudge, then stop.
 pub(super) const SAME_FAIL_NUDGE: usize = 3;
 pub(super) const SAME_FAIL_STOP: usize = 6;
+/// Turns in a row where the model only wrote words (no tool call): it is
+/// told to use the tools, then stopped.
+pub(super) const TALK_STOP: usize = 3;
 /// Steps in a row without a file changing: a nudge, then stop.
 pub(super) const IDLE_NUDGE: usize = 20;
 pub(super) const IDLE_STOP: usize = 32;
@@ -125,5 +163,31 @@ mod prompt_tests {
                 "builder.md no longer says: {mac}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::LimitReached;
+
+    #[test]
+    fn a_limit_reads_as_plain_words_and_is_known_by_its_type() {
+        for e in [LimitReached::month(50.0, 50.0), LimitReached::build(10.0)] {
+            let words = e.to_string();
+            assert!(!words.contains('['), "{words}");
+            assert!(!words.contains('\u{2014}'), "{words}");
+            let err: anyhow::Error = e.into();
+            assert!(err.downcast_ref::<LimitReached>().is_some());
+            assert_eq!(err.to_string(), words);
+        }
+        assert!(LimitReached::month(50.0, 50.0)
+            .to_string()
+            .contains("($50.00 of $50.00)"));
+        assert_eq!(
+            LimitReached::build(10.0).to_string(),
+            "This build stopped at $10.00, OpenVaffel's safety limit for one build. Press Continue to keep going."
+        );
+        let other = anyhow::anyhow!("the model refused");
+        assert!(other.downcast_ref::<LimitReached>().is_none());
     }
 }

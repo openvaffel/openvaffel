@@ -25,6 +25,13 @@ pub(crate) fn take_prefill(folder: &Path) -> Option<String> {
         .filter(|w| !w.is_empty())
 }
 
+/// The only page a "talk" webview may show: the column itself, built in.
+/// The label is what lets a page ask for the column's commands, so it
+/// never goes anywhere else (the app's own page among them).
+pub(crate) fn is_talk_page(u: &tauri::Url) -> bool {
+    (u.scheme() == "app" || u.host_str() == Some("app.localhost")) && u.path() == "/__oa/talk.html"
+}
+
 pub(crate) fn only_talk(webview: &tauri::Webview) -> Result<(), String> {
     if webview.label() == "talk" {
         Ok(())
@@ -38,6 +45,13 @@ pub(crate) fn read_json(p: &Path) -> Value {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null)
+}
+
+/// Whether the panel beside the column shows the app itself: its first file
+/// is written and the waiting Vaffel has stepped aside (`who::cooking`). Only
+/// then is there code to show or an app to fill the window with.
+fn app_shown(folder: &Path) -> bool {
+    folder.join("app/index.html").exists() && !crate::who::cooking(folder)
 }
 
 /// Everything the column shows, read from the app's own folder.
@@ -86,6 +100,7 @@ pub fn talk_state(
         json!({ "mode": if me.making { "making" } else { "app" }, "name": me.name, "making": making, "icon": icon,
                "story": story, "moved": moved.exists().then(|| read_json(&moved)),
                "pending": me.folder.join(".pending/app/index.html").exists(),
+               "shown": app_shown(&me.folder),
                // Shown in OpenVaffel's own window, which has a way back to Home.
                "home": who.home.manager,
                // What the person first asked for: a build carried on after a
@@ -117,13 +132,14 @@ pub fn talk_note(text: String, webview: tauri::Webview, who: State<Who>) -> Resu
     writeln!(f, "{}", json!({ "text": text })).map_err(|e| e.to_string())
 }
 
-/// Save as App (with the name the person gave it) or Discard, for a
-/// finished draft in the making window. Async, so the install moment's
+/// Save as App (with the name the person gave it, and `share` for Save and
+/// Share) or Discard, for a finished draft in the making window. Async, so the install moment's
 /// picture of the preview is taken off the main thread, which delivers it.
 #[tauri::command]
 pub async fn talk_choose(
     save: bool,
     name: String,
+    share: bool,
     webview: tauri::Webview,
     app: AppHandle,
     who: State<'_, Who>,
@@ -145,6 +161,7 @@ pub async fn talk_choose(
             )
             .map_err(|e| e.to_string())?;
             let _ = std::fs::remove_dir_all(&me.folder);
+            let _ = std::fs::remove_file(me.folder.with_extension("log"));
             return Ok(());
         }
         return std::fs::write(me.folder.with_extension("discard"), "").map_err(|e| e.to_string());
@@ -157,6 +174,10 @@ pub async fn talk_choose(
     if me.folder.join("continue.json").exists() {
         return Err("a change is starting: save it once it's done".into());
     }
+    // The draft folder becomes the app's: the new app shares itself once it
+    // opens. A plain save takes an earlier mark away.
+    crate::share::mark_on_open(&me.folder, share)
+        .map_err(|e| format!("it couldn't be readied for sharing ({e})"))?;
     // OpenVaffel's own window shows the app leaving it (install_fx), set up
     // before `.keep` lets the build move the draft's files away.
     if who.home.manager {
@@ -166,6 +187,7 @@ pub async fn talk_choose(
     let kept = keep(&me, name);
     if kept.is_err() {
         install_fx::abort(&app, &me.folder);
+        let _ = crate::share::mark_on_open(&me.folder, false);
     }
     kept
 }
@@ -385,19 +407,48 @@ pub fn talk_stop(webview: tauri::Webview, who: State<Who>) -> Result<(), String>
 pub fn talk_code(webview: tauri::Webview, who: State<Who>) -> Result<Value, String> {
     only_talk(&webview)?;
     let me = who.me(&webview)?;
-    let mut files = vec![];
-    for e in std::fs::read_dir(me.folder.join("app"))
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        let p = e.path();
-        if p.is_file() {
+    // Every file, in folders too; a very long one is cut, and says so.
+    const SHOWN: usize = 400_000;
+    let files: Vec<Value> = app_files(&me.folder.join("app"))
+        .into_iter()
+        .map(|(name, p)| {
             let text = std::fs::read_to_string(&p).unwrap_or_default();
-            files.push(json!({ "name": e.file_name().to_string_lossy(), "text": text.chars().take(400_000).collect::<String>() }));
+            let mut shown: String = text.chars().take(SHOWN).collect();
+            if shown.len() < text.len() {
+                shown.push_str(&format!(
+                    "\n\n(cut here: the file is {} KB, only the first part is shown)",
+                    text.len() / 1024
+                ));
+            }
+            json!({ "name": name, "text": shown })
+        })
+        .collect();
+    Ok(json!(files))
+}
+
+/// Every file under an app's folder, with its path from there
+/// (`js/app.js`), in name order (as the builder's `list` sees them).
+fn app_files(app: &Path) -> Vec<(String, std::path::PathBuf)> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = format!("{rel}{}", e.file_name().to_string_lossy());
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                walk(&e.path(), &format!("{name}/"), out);
+            } else if kind.is_file() {
+                out.push((name, e.path()));
+            }
         }
     }
-    files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Ok(json!(files))
+    let mut out = vec![];
+    walk(app, "", &mut out);
+    out
 }
 
 #[tauri::command]
@@ -490,12 +541,18 @@ pub(crate) fn ghost_js(g: &Value) -> String {
     include_str!("../pages/ghost.js").replace("__OPENVAFFEL_GHOST__", &g.to_string())
 }
 
-/// Discard from the conversation (a build that stopped or failed, or the
-/// name menu): the same sheet the menu bar opens.
+/// Save as App, Save and Share (`share`) or Discard from the conversation
+/// (the bar, a build that stopped or failed, the name menu): the same sheet
+/// the menu bar opens.
 #[tauri::command]
-pub fn talk_ask(save: bool, webview: tauri::Webview, app: tauri::AppHandle) -> Result<(), String> {
+pub fn talk_ask(
+    save: bool,
+    share: bool,
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     only_talk(&webview)?;
-    crate::sheet::ask(&app, save);
+    crate::sheet::ask(&app, save, share);
     Ok(())
 }
 
@@ -520,6 +577,51 @@ mod round_tests {
         keep_round(&dir, &json!({}));
         let got: Vec<_> = rounds(&dir).iter().map(|r| r["request"].clone()).collect();
         assert_eq!(got, [json!("make a clock"), json!("bigger hands")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::app_files;
+
+    #[test]
+    fn show_code_finds_files_in_folders() {
+        let dir = std::env::temp_dir().join(format!("ov-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("js/lib")).unwrap();
+        for f in ["index.html", "js/app.js", "js/lib/x.js"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let names: Vec<String> = app_files(&dir).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["index.html", "js/app.js", "js/lib/x.js"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::app_shown;
+    use serde_json::json;
+
+    #[test]
+    fn the_app_shows_once_its_file_is_written_and_the_first_step_is_done() {
+        let dir = std::env::temp_dir().join(format!("ov-shown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        let making =
+            |m: serde_json::Value| std::fs::write(dir.join("making.json"), m.to_string()).unwrap();
+        // Planning: nothing written yet.
+        making(json!({ "phase": "planning", "part": 0 }));
+        assert!(!app_shown(&dir));
+        // The first file is written, but the first step is still cooking.
+        std::fs::write(dir.join("app/index.html"), "<p>hi</p>").unwrap();
+        making(json!({ "phase": "building", "part": 1 }));
+        assert!(!app_shown(&dir));
+        making(json!({ "phase": "building", "part": 2 }));
+        assert!(app_shown(&dir));
+        making(json!({ "phase": "failed", "part": 1 }));
+        assert!(app_shown(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -636,10 +738,27 @@ mod carry_tests {
 /// sent from here.
 #[tauri::command]
 pub fn app_error_fix(text: String, webview: tauri::Webview, app: AppHandle) -> Result<(), String> {
+    // Only the chip's own words, and not again and again: what lands in the
+    // box is sent by the person's next Return.
+    static RATE: crate::powers::Rate =
+        crate::powers::Rate::new(&[(1, std::time::Duration::from_secs(30))]);
     if webview.label() != "app" {
         return Err("not allowed".into());
     }
-    let text: String = text.chars().take(400).collect();
+    if !text.starts_with("The app hit an error: ") {
+        return Ok(());
+    }
+    if !RATE.allow() {
+        show_talk(&app, true);
+        return Ok(());
+    }
+    let text: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(400)
+        .collect();
     show_talk(&app, true);
     if let Some(t) = app.get_webview("talk") {
         let text = serde_json::to_string(&text).map_err(|e| e.to_string())?;

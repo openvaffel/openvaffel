@@ -4,8 +4,9 @@
 //! changes never touch) and `notify`. When the app's file changes on disk (a
 //! change or an undo), the window reloads.
 //!
-//! Its menu has "Change This App…" (a small sheet; the Helper does the work)
-//! and "Undo Last Change", plus the standard Edit menu (copy and paste).
+//! Its menu has "Change This App…" (opens the conversation column beside the
+//! app; the Helper does the work) and "Undo Last Change", plus the standard
+//! Edit menu (copy and paste).
 //!
 //! Which app: an installed copy reads its own Info.plist (`OAAppFolder`,
 //! `CFBundleName`, `CFBundleIdentifier`, `OAHelper`, `OAManager`) and ignores
@@ -16,8 +17,8 @@
 //!
 //! The manager ("OpenVaffel" itself) is a copy with `OAManager`: its window
 //! shows the built-in list and New App page and may make apps. An ordinary
-//! app's page can't reach the Helper at all; only its change sheet can, and
-//! only for this app.
+//! app's page can't reach the Helper at all; only its conversation column can,
+//! and only for this app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::borrow::Cow;
@@ -32,7 +33,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     http, AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
-    WebviewWindowBuilder, Window, WindowEvent,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_notification::NotificationExt;
 
@@ -40,9 +41,7 @@ mod powers;
 
 /// The prebuilt Runner's id, and the one it had before the rename.
 pub(crate) use openvaffel_platform::names::RUNNER_IDS;
-pub(crate) const CHANGE_PAGE: &str = include_str!("../pages/change.html");
 pub(crate) const MANAGER_PAGE: &str = include_str!("../pages/manager.html");
-pub(crate) const VERSIONS_PAGE: &str = include_str!("../pages/versions.html");
 pub(crate) const TALK_PAGE: &str = include_str!("../pages/talk.html");
 /// OpenVaffel's install moment, drawn over its screen (install_fx.rs).
 pub(crate) const STAGE_PAGE: &str = include_str!("../pages/stage.html");
@@ -65,7 +64,9 @@ mod app;
 mod dock;
 mod helper;
 mod install_fx;
+mod pick;
 mod serve;
+mod share;
 mod sheet;
 mod snap;
 mod talk;
@@ -120,7 +121,9 @@ fn shared_files(args: &[String]) -> Vec<String> {
 fn remote_path(a: &str) -> bool {
     let n = a.replace('\\', "/").to_ascii_lowercase();
     match n.strip_prefix("//?/") {
-        Some(rest) => rest.starts_with("unc/"),
+        // Only a drive ("\\?\C:\…") is this computer's own; UNC,
+        // GLOBALROOT and the rest can reach another one.
+        Some(rest) => !matches!(rest.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic()),
         None => n.starts_with("//"),
     }
 }
@@ -160,6 +163,14 @@ fn main() {
         openvaffel_platform::adopt_identity(id);
     }
     let checking = me.check.clone();
+    // Before any webview: the page's own requests go through it.
+    powers::start_gate(powers::app_gate());
+    // A check or a draft being made can run beside the app, or beside
+    // another, each with its own gate: its webviews keep their own data.
+    #[cfg(windows)]
+    if checking.is_some() || me.making {
+        powers::own_profile();
+    }
     let manager = me.manager;
     let store = if checking.is_some() {
         // The Helper names the data to check with when the saved data
@@ -213,6 +224,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_uri_scheme_protocol("app", move |ctx, req| {
+            if serve::worker_script(&req) {
+                return not_found();
+            }
             let rel = req.uri().path().trim_start_matches('/');
             // OpenVaffel's window: the draft's page gets the draft's files and
             // nothing else; with no draft shown, nothing at all.
@@ -234,9 +248,7 @@ fn main() {
             // OpenVaffel's own pages: never any internet (the build preview
             // inside the manager inherits this).
             match rel {
-                "__oa/change.html" => return ok(CHANGE_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/manager.html" => return ok(MANAGER_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
-                "__oa/versions.html" => return ok(VERSIONS_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/talk.html" => return ok(TALK_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/stage.html" => return ok(STAGE_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
                 "__oa/card.html" => return ok(CARD_PAGE.as_bytes().to_vec(), "text/html", &policy(false)),
@@ -251,24 +263,11 @@ fn main() {
         .manage(Jobs::default())
         .manage(Inbox::default())
         .manage(powers::Tray(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, close_sheet, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
+        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, quit_for_update, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, share::share_sheet, share::share_this_app, pick::pick_icon, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "change" | "versions" => show_talk(app, true),
-            "share" => {
-                // One file with the app's code and icon (never its data), shown in Finder.
-                let me = app.state::<App>();
-                let (Some(helper), id, env) = (helper::helper_path(&me), me.app_id(), me.env.clone()) else { return };
-                std::thread::spawn(move || {
-                    let out = std::process::Command::new(&helper).arg("share").arg(&id).envs(env).output();
-                    match out {
-                        Ok(o) if o.status.success() => {
-                            let file = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                            openvaffel_platform::reveal(std::path::Path::new(&file));
-                        }
-                        other => eprintln!("share failed: {other:?}"),
-                    }
-                });
-            }
+            // One file with the app's code and icon (never its data), in the share sheet.
+            "share" => share::from_menu(app),
             "internet" => {
                 // Only the person, from the app's own menu, changes this
                 // (for the code that runs now, like an answer to the ask).
@@ -296,7 +295,7 @@ fn main() {
             // A draft: the menu opens a sheet on the window that asks first.
             "save-app" | "discard-app" => {
                 show_talk(app, true);
-                sheet::ask(app, event.id().as_ref() == "save-app");
+                sheet::ask(app, event.id().as_ref() == "save-app", false);
             }
             "undo-change" => {
                 let me = app.state::<App>();
@@ -306,6 +305,7 @@ fn main() {
             _ => {}
         })
         .setup(move |app| {
+            powers::gate_app(app.handle());
             #[cfg(target_os = "macos")]
             if checking.is_some() || openvaffel_platform::names::var("QUIET_WINDOW").is_ok() {
                 // The load check never shows in the Dock; nor do test windows,
@@ -324,6 +324,7 @@ fn main() {
             // unchecked, and nobody is there to have clicked.
             // No browser tabs opened from a check or from the making window.
             let quiet = checking.is_some() || app.state::<App>().making;
+            let downloads_ok = may_download(checking.is_some());
             let (net_nav, net_win) = (me_web.clone(), me_web.clone());
             // OpenVaffel's own window may open its few help links (a new window,
             // like the token page) in the browser; it never navigates away.
@@ -343,6 +344,13 @@ fn main() {
                     };
                     #[cfg(not(target_os = "macos"))]
                     let b = $b;
+                    #[cfg(windows)]
+                    let b = b.additional_browser_args(&crate::powers::browser_args());
+                    #[cfg(windows)]
+                    let b = match crate::powers::profile() {
+                        Some(d) => b.data_directory(d),
+                        None => b,
+                    };
                     b
                 // Links to the web open in the user's browser, never in the app window.
                 .on_navigation(move |u| {
@@ -376,8 +384,13 @@ fn main() {
                         install_fx::page_loaded(w.app_handle());
                     }
                 })
-                // Downloads (an app's Export button) land in Downloads.
+                // Downloads (an app's Export button) land in Downloads; never
+                // from the load check, where nobody clicked (as the making
+                // preview, `who::show`).
                 .on_download(move |_w, event| {
+                    if !downloads_ok {
+                        return false;
+                    }
                     if let DownloadEvent::Requested { url, destination } = event {
                         let name = destination
                             .file_name()
@@ -427,12 +440,28 @@ fn main() {
                 // Just saved in OpenVaffel: the window waits, hidden at the
                 // frame OpenVaffel chose, until its arrival is drawn there.
                 let arriving = !making && install_fx::arriving(app.handle(), &folder);
+                if !making {
+                    share::on_open(app.handle(), &folder);
+                }
                 let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).visible(!arriving).build()?;
                 let ab = wire!(tauri::webview::WebviewBuilder::new("app", url("/index.html"))).initialization_script(bridge());
                 // Not while it is being made: half-written files throw as they land.
                 let ab = if making { ab } else { ab.initialization_script(GUARD) };
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
-                let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));
+                let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html"))
+                    .initialization_script(oa_bridge(&title))
+                    .on_navigation(talk::is_talk_page)
+                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+                // On Windows both pages are http://app.localhost: the column
+                // keeps a profile of its own (it stores nothing), so nothing
+                // the app's page leaves there (a service worker) reaches it.
+                #[cfg(windows)]
+                let tb = tb.additional_browser_args(&crate::powers::browser_args()).incognito(true);
+                #[cfg(windows)]
+                let tb = match crate::powers::profile() {
+                    Some(d) => tb.data_directory(d),
+                    None => tb,
+                };
                 win.add_child(tb, tauri::LogicalPosition::new(start_w, 0.0), tauri::LogicalSize::new(TALK_W, start_h))?;
                 app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk), prefill: Mutex::default() });
                 win
@@ -502,7 +531,7 @@ fn main() {
             let internet = tauri::menu::CheckMenuItem::with_id(h, "internet", "Allow Internet Access", !manager && powers::listed(&app.state::<App>().folder, "internet"), online(&app.state::<App>()), None::<&str>)?;
             // While an app is being made, its menu is about the draft: save it
             // as an app once it's done, or discard it.
-            let save_app = MenuItem::with_id(h, "save-app", "Save as App", false, None::<&str>)?;
+            let save_app = MenuItem::with_id(h, "save-app", if making || manager { "Save as App" } else { "Keep Changes" }, false, None::<&str>)?;
             let discard_app = MenuItem::with_id(h, "discard-app", if making || manager { "Discard" } else { "Discard Changes" }, false, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(h)?;
             let (hide, hide_others, show_all, quit) = (
@@ -689,9 +718,71 @@ fn main() {
         });
 }
 
+/// Whether a page may save a download: not in the load check, whose page
+/// is unchecked and where nobody is there to have clicked.
+fn may_download(checking: bool) -> bool {
+    !checking
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No page here gets a service worker (on Windows the app's would answer
+    /// for its conversation column), and nothing is served without a policy.
+    #[test]
+    fn no_service_workers_and_a_policy_on_every_answer() {
+        let req = |h: Option<&str>| {
+            let mut b = http::Request::builder().uri("http://app.localhost/sw.js");
+            if let Some(v) = h {
+                b = b.header("Service-Worker", v);
+            }
+            b.body(()).unwrap()
+        };
+        assert!(serve::worker_script(&req(Some("script"))));
+        assert!(!serve::worker_script(&req(None)));
+        let r = not_found();
+        assert_eq!(r.status(), 404);
+        assert_eq!(
+            r.headers()["Content-Security-Policy"],
+            policy(false).as_str()
+        );
+    }
+
+    #[test]
+    fn served_paths_are_read_as_file_names() {
+        assert_eq!(
+            serve::file_path("my%20file.js").as_deref(),
+            Some("my file.js")
+        );
+        assert_eq!(
+            serve::file_path("b%C3%B8lge.js").as_deref(),
+            Some("bølge.js")
+        );
+        assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
+        assert_eq!(serve::file_path("").as_deref(), Some(""));
+        assert_eq!(serve::file_path("100%.png").as_deref(), Some("100%.png"));
+        assert_eq!(serve::file_path("a%2").as_deref(), Some("a%2"));
+        assert_eq!(serve::file_path("%zz").as_deref(), Some("%zz"));
+        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%ff"] {
+            assert_eq!(serve::file_path(bad), None, "{bad}");
+        }
+        let d = std::env::temp_dir().join(format!("oa-serve-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("bølge.js"), "x").unwrap();
+        assert_eq!(serve_dir(&d, "b%C3%B8lge.js", "").status(), 200);
+        assert_eq!(serve_dir(&d, "%2e%2e/etc", "").status(), 404);
+        assert_eq!(serve::mime(Path::new("a.html")), "text/html; charset=utf-8");
+        let r = respond(vec![], "text/html", &policy(false));
+        assert_eq!(r.headers()["X-DNS-Prefetch-Control"], "off");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_load_check_downloads_nothing() {
+        assert!(!may_download(true));
+        assert!(may_download(false));
+    }
 
     #[test]
     fn links_and_shared_files_come_from_the_command_line() {
@@ -721,6 +812,11 @@ mod tests {
             [file]
         );
         assert!(remote_path("\\\\server\\share\\Tea.vaffel"));
+        assert!(remote_path(
+            "\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\Tea.vaffel"
+        ));
+        assert!(!remote_path("\\\\?\\C:\\Users\\me\\Tea.vaffel"));
+        assert!(!remote_path("C:\\Users\\me\\Tea.vaffel"));
         assert!(remote_path("//server/share/Tea.vaffel"));
         assert!(remote_path("\\/server/share/Tea.vaffel"));
         assert!(remote_path("\\\\?\\UNC\\server\\share\\Tea.vaffel"));
@@ -736,5 +832,28 @@ mod tests {
         ]))
         .is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_manager_page_keeps_its_hooks_and_plain_dashes() {
+        // The window calls these by name; and UI copy uses "-" or "·", never an em dash.
+        for hook in [
+            "window.__home",
+            "window.__shared",
+            "id=\"pdGet\"",
+            "id=\"exploreVeil\"",
+            "id=\"pill\"",
+        ] {
+            assert!(MANAGER_PAGE.contains(hook), "manager.html lost {hook}");
+        }
+        assert!(
+            !MANAGER_PAGE.contains('\u{2014}'),
+            "manager.html has an em dash"
+        );
+        // Choices use the page's own menus: a native pop-up looks out of place in the window.
+        assert!(
+            !MANAGER_PAGE.contains("<select") && !MANAGER_PAGE.contains("el(\"select\""),
+            "manager.html has a native <select>"
+        );
     }
 }

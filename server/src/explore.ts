@@ -18,7 +18,7 @@ export async function getApp(env: Env, a: Account, body: Record<string, unknown>
   if (!validId(id)) return fail(400, 'bad_request', 'Name an app by its id.');
   if (!(await allow(env, `get:${a.id}`, num(env.GETS_PER_HOUR, 120), HOUR, now))) return fail(429, 'too_many', 'Too many apps at once. Try again in a while.');
   const row = await env.DB.prepare('SELECT entry FROM catalog WHERE id = ?').bind(id).first<{ entry: string }>();
-  if (!row) return fail(404, 'not_found', "Explore has no app by that id.");
+  if (!row) return fail(404, 'not_found', 'The Gallery has no app by that id.');
   const entry = JSON.parse(row.entry) as Entry;
   const got = await env.DB.prepare('INSERT INTO gets (account_id, app_id, day) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').bind(a.id, id, dayOf(now)).run();
   if (got.meta.changes === 1) await bump(env, dayOf(now), 'explore_gets');
@@ -43,7 +43,7 @@ export async function report(env: Env, a: Account, appId: string, body: Record<s
   const reason = typeof body?.reason === 'string' ? body.reason.trim().replace(/\p{Cc}/gu, ' ').slice(0, 500) : '';
   if (!reason) return fail(400, 'bad_request', 'Say what is wrong with the app.');
   if (!(await allow(env, `report:${a.id}`, num(env.REPORTS_PER_DAY, 20), DAY, now))) return fail(429, 'too_many', "You've sent a lot of reports today. Thank you; try again tomorrow.");
-  if (!(await env.DB.prepare('SELECT 1 FROM catalog WHERE id = ?').bind(appId).first())) return fail(404, 'not_found', 'Explore has no app by that id.');
+  if (!(await env.DB.prepare('SELECT 1 FROM catalog WHERE id = ?').bind(appId).first())) return fail(404, 'not_found', 'The Gallery has no app by that id.');
   await env.DB.prepare(
     `INSERT INTO reports (app_id, account_id, reason, created_at) VALUES (?, ?, ?, ?)
      ON CONFLICT (app_id, account_id) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at`,
@@ -53,11 +53,18 @@ export async function report(env: Env, a: Account, appId: string, body: Record<s
   return json({ ok: true });
 }
 
-/** GET /v1/admin/reports: reports, the most reported apps first. */
+/** GET /v1/admin/reports: reports from accounts (in the app) and from the
+ *  Gallery's web pages (`source`: account or web; a web report's reason is
+ *  broken, unsafe, copy or other, with its note), the most reported apps first:
+ *  account reports before any web report, so reports from browsers (free to
+ *  make) can't push them out of the list. */
 export async function reports(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
-    `SELECT r.app_id AS app, r.reason, r.created_at, (SELECT COUNT(*) FROM reports x WHERE x.app_id = r.app_id) AS count
-     FROM reports r ORDER BY count DESC, r.app_id, r.created_at DESC LIMIT 500`,
+    `SELECT t.app, t.reason, t.note, t.source, t.created_at,
+       (SELECT COUNT(*) FROM reports x WHERE x.app_id = t.app) + (SELECT COUNT(*) FROM web_reports y WHERE y.app_id = t.app) AS count
+     FROM (SELECT app_id AS app, reason, NULL AS note, 'account' AS source, created_at FROM reports
+           UNION ALL SELECT app_id, reason, note, 'web', created_at FROM web_reports) t
+     ORDER BY t.source = 'web', count DESC, t.app, t.created_at DESC LIMIT 500`,
   ).all();
   return json({ reports: results });
 }

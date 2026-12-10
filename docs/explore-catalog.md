@@ -1,9 +1,9 @@
-# The Explore catalog format (version 1)
+# The Gallery catalog format (version 1)
 
-Explore is a list of apps anyone can install. In this first version it is
+The Gallery is a list of apps anyone can install. In this first version it is
 static files served with openvaffel.com: one `index.json`, and beside it each
-app's file, icon and screenshot. OpenVaffel's Explore view and the site's
-Explore pages both read the same `index.json`. A later server can answer
+app's file, icon and screenshot. OpenVaffel's Gallery view and the site's
+Gallery pages both read the same `index.json`. A later server can answer
 with the same shape, so neither side needs to change.
 
 ```
@@ -45,7 +45,7 @@ explore/
 - **Paths** are relative to `index.json`.
 - **`id`** is lowercase letters, digits and `-`, at most 40 characters. It never changes for an app.
 - **`version`** is a whole number that goes up with each published version.
-- **`powers`** are the permissions the app may ask for: `internet`, `folder`, `notifications`, `menu-bar`, `shortcuts`, `overlay` (the names in runner/src/powers/mod.rs `KNOWN`). `full` is never allowed, because a shared app can't have full access. An installed Explore app is refused any permission not on its list, as long as its code is the published code.
+- **`powers`** are the permissions the app may ask for: `internet`, `folder`, `notifications`, `menu-bar`, `shortcuts`, `overlay` (the names in runner/src/powers/mod.rs `KNOWN`). `full` is never allowed, because a shared app can't have full access. An installed Gallery app is refused any permission not on its list, as long as its code is the published code.
 - **`sha256`** is the hash of the `.vaffel` file. OpenVaffel checks it before installing.
 - **Order** is the catalog owner's: the first app is the one featured. Publishing a new version keeps its place; a new app goes last.
 - **`size`** is at most 25 MiB (26,214,400 bytes), the most the host serves as one file.
@@ -56,7 +56,7 @@ explore/
   - It skips an app whose required fields are missing or invalid.
   - It refuses a `format` newer than it understands.
 
-## What an installed Explore app records
+## What an installed Gallery app records
 
 In its `app.json`, beside `"shared": true`:
 

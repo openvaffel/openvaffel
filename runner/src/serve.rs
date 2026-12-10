@@ -1,12 +1,5 @@
 use crate::*;
 
-#[tauri::command]
-pub fn close_sheet(window: Window) {
-    if matches!(window.label(), "change" | "versions") {
-        let _ = window.close();
-    }
-}
-
 pub(crate) const BRIDGE_HEAD: &str = r#"
 (() => {
   // Failures arrive as Error objects whose message starts with a code ("no-folder: …").
@@ -26,17 +19,20 @@ pub(crate) fn bridge() -> String {
     format!("{BRIDGE_HEAD}{}{BRIDGE_TAIL}", powers::BRIDGE_JS)
 }
 
-/// For the change sheet and the manager window (both OpenVaffel's own pages).
+/// For the conversation column and the manager window (OpenVaffel's own pages).
 pub(crate) fn oa_bridge(name: &str) -> String {
     format!(
         r#"(() => {{
   const call = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {{}});
   window.oa = Object.freeze({{ appName: {name},
     start: req => call("helper_start", {{ req }}), poll: (job, seen) => call("helper_poll", {{ job, seen }}),
-    stop: job => call("helper_stop", {{ job }}), close: () => call("close_sheet"),
+    stop: job => call("helper_stop", {{ job }}),
     state: have => call("talk_state", {{ have }}), note: text => call("talk_note", {{ text }}), stopMaking: () => call("talk_stop"),
-    code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name) => call("talk_choose", {{ save, name }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: save => call("talk_ask", {{ save }}), shared: () => call("shared_pending"),
-    drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home") }});
+    code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name, share) => call("talk_choose", {{ save, name, share: !!share }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: (save, share) => call("talk_ask", {{ save, share: !!share }}), shared: () => call("shared_pending"),
+    shareSheet: (file, rect) => call("share_sheet", {{ file, rect }}), shareThisApp: rect => call("share_this_app", {{ rect }}),
+    pickIcon: () => call("pick_icon"),
+    drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home"),
+    quitForUpdate: () => call("quit_for_update") }});
   // On Windows the window keeps its own title bar: no room for traffic lights.
   if ({win}) document.documentElement.classList.add("win");
 }})();"#,
@@ -82,24 +78,36 @@ pub(crate) const CHECK: &str = r#"
 /// allowed it (`powers::net`), never because the model wrote so; OpenVaffel's own
 /// pages never do.
 /// `ipc:` and `ipc.localhost` are how the page talks to the Runner.
+/// Online, the policy can only say "any https address"; what the page asks
+/// for itself goes through the gate (`platform::gate`), which reaches public
+/// addresses only, as `app.fetch` does.
 pub(crate) fn policy(network: bool) -> String {
+    policy_for(crate::powers::page_web(network))
+}
+
+pub(crate) fn policy_for(web: crate::powers::PageWeb) -> String {
+    use crate::powers::PageWeb;
     let ipc = "ipc: http://ipc.localhost";
-    if network {
-        format!("default-src 'self' app: data: blob: https: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' app: data: blob:; \
+    match web {
+        PageWeb::On => format!("default-src 'self' app: data: blob: https: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' app: data: blob:; \
                  style-src 'self' app: 'unsafe-inline' https:; img-src 'self' app: data: blob: https:; font-src 'self' app: data: https:; \
-                 connect-src 'self' {ipc} https: wss:; media-src 'self' app: data: blob: https:; base-uri 'none'")
-    } else {
-        format!("default-src 'self' app: data: blob: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; \
+                 connect-src 'self' {ipc} https: wss:; media-src 'self' app: data: blob: https:; base-uri 'none'"),
+        PageWeb::Pictures => format!("default-src 'self' app: data: blob: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; frame-src 'self' app: data: blob:; \
+                 style-src 'self' app: 'unsafe-inline' https:; img-src 'self' app: data: blob: https:; font-src 'self' app: data: https:; \
+                 connect-src 'self' {ipc}; media-src 'self' app: data: blob: https:; form-action 'none'; base-uri 'none'"),
+        PageWeb::Off => format!("default-src 'self' app: data: blob: {ipc}; script-src 'self' app: 'unsafe-inline' 'unsafe-eval'; \
                  style-src 'self' app: 'unsafe-inline'; img-src 'self' app: data: blob:; font-src 'self' app: data:; \
-                 connect-src 'self' {ipc}; media-src 'self' app: data: blob:; form-action 'none'; base-uri 'none'")
+                 connect-src 'self' {ipc}; media-src 'self' app: data: blob:; form-action 'none'; base-uri 'none'"),
     }
 }
 
 pub(crate) fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "html" | "htm" => "text/html",
-        "js" | "mjs" => "text/javascript",
-        "css" => "text/css",
+        // UTF-8 unless a file says otherwise: a page without a charset
+        // would read "bølge.js" in its own text as Latin-1.
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
         "json" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
@@ -166,21 +174,68 @@ pub(crate) fn respond(bytes: Vec<u8>, mime: &str, csp: &str) -> Reply {
         .header("Content-Type", mime)
         .header("Cache-Control", "no-store")
         .header("Content-Security-Policy", csp)
+        // No lookups of names a page only mentions (an offline page could
+        // spell data into them).
+        .header("X-DNS-Prefetch-Control", "off")
         .body(Cow::Owned(bytes))
         .unwrap()
 }
 
+/// Nothing here. With the strictest policy: an empty document a page frames
+/// is still under one (WebView2 would let a parent script it otherwise).
 pub(crate) fn not_found() -> Reply {
     http::Response::builder()
         .status(404)
+        .header("Content-Security-Policy", policy(false))
         .body(Cow::Borrowed(&b""[..]))
         .unwrap()
+}
+
+/// A request's path as the file's name: "my%20file.js" is "my file.js",
+/// "b%C3%B8lge.js" "bølge.js"; a "%" that starts no escape is itself
+/// ("100%.png"). None for a part that decodes to something a name can't
+/// hold (a slash, a NUL, "..") or bytes that aren't UTF-8.
+pub(crate) fn file_path(raw: &str) -> Option<String> {
+    let mut parts = vec![];
+    for part in raw.split('/') {
+        let b = part.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            let escape = b
+                .get(i + 1..i + 3)
+                .filter(|h| b[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit));
+            if let Some(h) = escape {
+                out.push(u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        let part = String::from_utf8(out).ok()?;
+        if part.contains(['/', '\\', '\0']) || part == ".." {
+            return None;
+        }
+        parts.push(part);
+    }
+    Some(parts.join("/"))
+}
+
+/// A service worker's script. No page here may have one: on Windows an
+/// app's page and its conversation column share an origin, and a worker
+/// registered by the app would answer for the column's page too.
+pub(crate) fn worker_script<B>(req: &http::Request<B>) -> bool {
+    req.headers().contains_key("service-worker")
 }
 
 /// A file from an app's folder: only files inside `dir`, no climbing out
 /// with "..". Before the app's first page exists, the waiting page.
 pub(crate) fn serve_dir(dir: &Path, rel: &str, csp: &str) -> Reply {
-    let rel = if rel.is_empty() { "index.html" } else { rel };
+    let Some(rel) = file_path(rel) else {
+        return not_found();
+    };
+    let rel = if rel.is_empty() { "index.html" } else { &rel };
     let path = dir.join(rel);
     if rel == "index.html" && !path.exists() {
         return respond(

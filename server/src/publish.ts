@@ -1,4 +1,4 @@
-// Publishing to Explore: a maker sends an app file and its listing; it waits
+// Publishing to the Gallery: a maker sends an app file and its listing; it waits
 // in a review queue (files under pending/, never served); an admin approves
 // it into the catalog or rejects it. Every check the app makes on a listing
 // (listing.ts, icon.ts, vaffel.ts) is made here before anything is kept.
@@ -382,7 +382,7 @@ export async function reject(env: Env, sid: string, reason: unknown, now: number
   return json({ ok: true });
 }
 
-/** DELETE /v1/apps/:id: the maker (or an admin) takes an app out of Explore. The id stays theirs. */
+/** DELETE /v1/apps/:id: the maker (or an admin) takes an app out of the Gallery. The id stays theirs. */
 export async function remove(env: Env, a: Account, appId: string, admin: boolean, now: number): Promise<Response> {
   const app = await env.DB.prepare('SELECT account_id FROM apps WHERE id = ?').bind(appId).first<{ account_id: string | null }>();
   if (!app) return fail(404, 'not_found', 'No such app.');

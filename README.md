@@ -10,19 +10,29 @@ from inside the app, and go back to any earlier version.
 
 https://github.com/user-attachments/assets/5ff544c2-524e-4947-a73e-48eabcb872ff
 
-Bring your own model: Claude, an open model through a provider (OpenRouter,
-Hugging Face, Together, Groq, Fireworks), or one running on your own computer
-(Ollama, LM Studio, vLLM). No account, no server, no subscription. You see what an app
-will cost before anything is spent.
+Choose who builds your apps:
+
+- **Our AI.** Sign in with Google, Apple or an email code. Free: 3 builds to
+  start, then 1 a day. Pro: $15 a month for 30 builds.
+- **Your own AI key.** Claude with an Anthropic key, GPT, Gemini and many more
+  through OpenRouter, or open models through Hugging Face, Together, Groq or
+  Fireworks. You pay the provider; no account with us. You see what an app will
+  cost before anything is spent.
+- **AI on this computer** (Ollama, LM Studio, vLLM). Free and private; no account.
+
+The Gallery has apps others made, each checked before it's listed; getting one
+needs an account.
 
 Status: early. Works on macOS. Windows is in preview: it builds and passes its
 tests there, but only a few people have used it yet.
 
 ## Install
 
-There's no download yet: you build OpenVaffel from this repository, once. The first
-build takes a few minutes. OpenVaffel keeps using the folder you cloned, so leave it
-where it is.
+Download it from [openvaffel.com](https://openvaffel.com/download) (signed and
+notarized on macOS; Windows Setup). It keeps itself up to date.
+
+Or build it from this repository, once. The first build takes a few minutes.
+OpenVaffel keeps using the folder you cloned, so leave it where it is.
 
 ### macOS
 
@@ -68,9 +78,9 @@ To update: close OpenVaffel, `git pull`, then run the install line again.
 
 1. **Describe it.** "A screen recorder that saves to Downloads", "flashcards to learn
    Spanish".
-2. **Choose who builds it** (the first time only). Pick Claude, an open model or a
-   model on this computer, paste a key if it needs one, and see the price of an app
-   with that model. OpenVaffel tries the key with one tiny request before saving it in
+2. **Choose who builds it** (the first time only): Our AI, your own key, or AI on
+   this computer. Paste a key if it needs one, and see the price of an app with
+   that model. OpenVaffel tries the key with one tiny request before saving it in
    your Keychain (Credential Manager on Windows).
 3. **Watch it being made.** A window opens with the app on the left and the build on
    the right: the plan, each part, and the model trying its own work. You can add
@@ -82,9 +92,11 @@ To update: close OpenVaffel, `git pull`, then run the install line again.
    last 20 versions are kept; go back to any of them. Going back changes the app's
    code, not what it has saved, and a change never rewrites your app's data.
 
-Building stops at two limits you set under **Spending** (click the model name
-under the text box): $50 a month and $10 per app by default. They're there so a
-build that goes wrong can't keep spending. Models on your own computer have no limit.
+With your own key, building stops at a monthly limit, $50 by default; change it in
+Settings (click the model name under the text box), at the bottom. One build also
+pauses at $10 and asks before going on. They're there so a build that goes wrong
+can't keep spending. Our AI counts builds instead, and models on your own computer
+have no limit.
 
 ## What apps may do
 
@@ -110,6 +122,10 @@ it until they change.
 an app, screenshots and test results of it running with its saved data. All of it
 goes only to the model provider you chose.
 
+**What OpenVaffel itself contacts** (your model's provider, its account
+server if you use it, and GitHub once a day to look for an update):
+[PRIVACY.md](PRIVACY.md).
+
 ## How it works
 
     describe ──► the builder (a model, in steps) ──► a draft folder ──► Save as App
@@ -124,9 +140,17 @@ new version; the app's saved data is never touched.
 
 ## Sharing
 
-**Share…** in an app's menu writes `<App>.vaffel` (its code and icon, never its
-data). Opening that file in OpenVaffel shows the app and its code before you save it.
+**Share…** in an app's menu, the Share button in its column (or in the bar while
+it's being made), or the menu on its tile in OpenVaffel (right-click it, or its
+"···"), makes `<App>.vaffel` (its code and icon, never its data) and
+opens the Mac's share sheet with it; on Windows the file goes to Downloads. Opening that file in OpenVaffel shows the app and its code before you save it.
 A shared app starts with no permissions and can never get full access.
+
+**Publish to Gallery…** on an app's tile sends the same file, a screenshot taken
+with no saved data, and a listing (tagline, description, category, licence) to
+OpenVaffel's account server. It needs an account with a name and @handle, and it
+shows in the Gallery only once the Gallery's owner has checked it
+([tools/gallery-review](tools/gallery-review/README.md)).
 
 ## The command line
 

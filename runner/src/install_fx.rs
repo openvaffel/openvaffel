@@ -481,6 +481,10 @@ fn hold(app: &AppHandle, folder: &Path, d: Duration) -> bool {
 /// nothing if it failed, was called off or took too long.
 fn installed(app: &AppHandle, folder: &Path) -> Option<(String, String)> {
     let start = std::time::Instant::now();
+    // When the save was asked for, in the build's clock (making.json's `ms`).
+    let asked = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     let moved = folder.with_extension("moved");
     // When the build process last answered; a save whose build is gone
     // doesn't keep the screen dim for the whole limit.
@@ -502,8 +506,15 @@ fn installed(app: &AppHandle, folder: &Path) -> Option<(String, String)> {
             return Some((id.to_string(), name));
         }
         let making = read_json(&folder.join("making.json"));
-        // The draft folder is renamed into place before it's installed: once
-        // it's gone, the install is under way and `MOVED_LIMIT` is the limit.
+        // The install didn't work: the draft stays, and its window says why.
+        if making["save_error"]["ms"]
+            .as_u64()
+            .is_some_and(|t| t >= asked)
+        {
+            return None;
+        }
+        // The draft folder is renamed into place once it's installed: when
+        // it's gone, the install is all but done and `MOVED_LIMIT` is the limit.
         if !folder.exists() || crate::who::build_alive(folder, &making) {
             alive_at = std::time::Instant::now();
         }
@@ -592,7 +603,15 @@ fn stage(app: &AppHandle, scene: &Scene) -> Option<tauri::WebviewWindow> {
         None => {
             // A stage made again (the old one closed) loads again.
             STAGE_LOADED.store(false, Ordering::Release);
-            let w = WebviewWindowBuilder::new(app, STAGE, url("/__oa/stage.html"))
+            let w = WebviewWindowBuilder::new(app, STAGE, url("/__oa/stage.html"));
+            #[cfg(windows)]
+            let w = w.additional_browser_args(&crate::powers::browser_args());
+            #[cfg(windows)]
+            let w = match crate::powers::profile() {
+                Some(d) => w.data_directory(d),
+                None => w,
+            };
+            let w = w
                 .title("")
                 .transparent(true)
                 .decorations(false)
@@ -731,6 +750,8 @@ pub(crate) fn arriving(app: &AppHandle, folder: &Path) -> bool {
 /// a reload) find the window shown.
 pub(crate) fn page_loaded(app: &AppHandle) {
     let Some(a) = app.try_state::<Arrival>() else {
+        // No arrival to draw: the window shows already.
+        crate::share::window_shown(app, Duration::ZERO);
         return;
     };
     // Shown already (the fallback got there first): nothing to announce,
@@ -771,6 +792,8 @@ fn reveal(app: &AppHandle) {
     for f in [READY_FILE, REVEAL_FILE] {
         let _ = std::fs::remove_file(a.folder.join(f));
     }
+    // Saved with Save and Share: the sheet once OpenVaffel's light has gone.
+    crate::share::window_shown(app, Duration::from_millis(REVEAL_MS + END_MS));
     let focus = openvaffel_platform::names::var("QUIET_WINDOW").is_err();
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {

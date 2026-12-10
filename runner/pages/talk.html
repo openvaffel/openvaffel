@@ -1,8 +1,9 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Conversation</title>
 <style>
-:root{--bg:#FFFFFF;--card:#FFFFFF;--fg:#0B0B0C;--mute:#52525B;--faint:#71717A;--line:#D4D4D8;--accent:#0B0B0C;--on-accent:#FFFFFF;--accent-soft:#F4F4F5;--you:#E4E4E7;--signal:#FF4A1C;--bad:#B8452C;--shadow:0 1px 2px rgba(0,0,0,.05),0 6px 24px rgba(0,0,0,.06)}
-@media (prefers-color-scheme:dark){:root{--bg:#161618;--card:#161618;--fg:#F4F4F5;--mute:#A1A1AA;--faint:#71717A;--line:#2E2E33;--accent:#FFFFFF;--on-accent:#0B0B0C;--accent-soft:#232326;--you:#232326;--signal:#FF4A1C;--bad:#E0785E;--shadow:0 1px 2px rgba(0,0,0,.4),0 6px 24px rgba(0,0,0,.35)}}
+:root{--small:12.5px;--bg:#FFFFFF;--card:#FFFFFF;--fg:#0B0B0C;--mute:#52525B;--faint:#63636B;--line:#D4D4D8;--accent:#0B0B0C;--on-accent:#FFFFFF;--accent-soft:#F4F4F5;--you:#E4E4E7;--signal:#FF4A1C;--bad:#B8452C;--shadow:0 1px 2px rgba(0,0,0,.05),0 6px 24px rgba(0,0,0,.06)}
+@media (prefers-color-scheme:dark){:root{--bg:#161618;--card:#161618;--fg:#F4F4F5;--mute:#A1A1AA;--faint:#8A8A93;--line:#2E2E33;--accent:#FFFFFF;--on-accent:#0B0B0C;--accent-soft:#232326;--you:#232326;--signal:#FF4A1C;--bad:#E0785E;--shadow:0 1px 2px rgba(0,0,0,.4),0 6px 24px rgba(0,0,0,.35)}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.45 "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden;-webkit-user-select:none;user-select:none;cursor:default}
 body{display:flex;flex-direction:column;border-left:1px solid var(--line)}
 .head{height:56px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px 0 10px;border-bottom:1px solid var(--line);margin-bottom:12px}
@@ -29,9 +30,9 @@ body.inhome .rhead{height:52px;flex:none;display:flex;align-items:center;gap:10p
 body.inhome .stage{flex:1;margin:0 8px 8px 8px;border-radius:10px;background:var(--you)}
 body.inhome .thread .who{display:none}
 body.inhome .plan{background:transparent;border:0;padding:0}
-body.inhome .hint{padding:0 18px 12px;margin-top:-6px;font-size:12px;line-height:16px;color:var(--faint);min-height:16px}
+body.inhome .hint{padding:0 18px 12px;margin-top:-6px;font-size:var(--small);line-height:17px;min-height:17px}
 body:not(.inhome) .hint:empty{display:none}
-.chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;line-height:16px;color:var(--mute)}
+.chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:var(--small);line-height:17px;color:var(--mute)}
 .chip .sp{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--line);border-top-color:var(--fg);animation:spin 1s linear infinite}
 .chip .ok{width:7px;height:7px;border-radius:50%;background:var(--fg)}
 .chip.bad{color:var(--bad)}.chip.bad .ok{background:var(--bad)}
@@ -40,7 +41,9 @@ body:not(.inhome) .hint:empty{display:none}
 .back:hover{background:var(--you);color:var(--fg)}
 .head .grow{flex:1}
 .x{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--faint)}.x:hover{background:var(--you);color:var(--fg)}
-.thread{flex:1;overflow-y:scroll;padding:4px 5px 12px 16px;display:flex;flex-direction:column;gap:16px;font-size:15px;line-height:22px}
+.thread{flex:1;min-height:0;overflow-y:scroll;padding:4px 5px 12px 16px;display:flex;flex-direction:column;gap:16px;font-size:15px;line-height:22px}
+/* Everything in it keeps its size; the thread scrolls instead. */
+.thread>*{flex:none}
 /* A slim scrollbar you can grab: faint until the pointer is on it. */
 .thread::-webkit-scrollbar,.fold .all::-webkit-scrollbar{width:11px}
 .thread::-webkit-scrollbar-track,.fold .all::-webkit-scrollbar-track{background:transparent}
@@ -48,15 +51,15 @@ body:not(.inhome) .hint:empty{display:none}
 .thread::-webkit-scrollbar-thumb:hover,.fold .all::-webkit-scrollbar-thumb:hover,.thread::-webkit-scrollbar-thumb:active,.fold .all::-webkit-scrollbar-thumb:active{background-color:color-mix(in srgb,var(--fg) 34%,transparent)}
 .spacer{flex:1}
 .you{align-self:flex-end;max-width:88%;background:var(--you);padding:9px 12px;border-radius:14px 14px 4px 14px;-webkit-user-select:text;user-select:text;white-space:pre-wrap}
-.you .when{display:block;color:var(--faint);font-size:11px;margin-top:3px}
+.you .when{display:block;color:var(--faint);font-size:var(--small);line-height:17px;margin-top:3px}
 .oa{display:flex;flex-direction:column;gap:9px}
 .oa p{margin:0}
-.who{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--faint)}
+.who{display:flex;align-items:center;gap:7px;font-size:var(--small);color:var(--faint)}
 .who b{color:var(--mute);font-weight:600}
 .mark{width:16px;height:16px;display:block;flex:none}
 .work{display:flex;flex-direction:column;gap:7px;margin-top:2px}
 .latest{color:var(--mute);font-size:12.5px;line-height:1.5;padding-left:19px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
-.fold{margin:6px 0 0 19px;color:var(--faint);font-size:12px}
+.fold{margin:6px 0 0 19px;color:var(--faint);font-size:var(--small)}
 .fold summary{cursor:default;list-style:none}.fold summary::-webkit-details-marker{display:none}
 .fold summary::before{content:"›";display:inline-block;width:12px;transition:transform .15s}.fold[open] summary::before{transform:rotate(90deg)}
 .fold.plain{padding-left:12px}
@@ -76,10 +79,10 @@ body:not(.inhome) .hint:empty{display:none}
 .parts li.now .st,.status .spin{transform-origin:50% 50%;animation:hop 2.8s ease-in-out infinite}
 @keyframes hop{0%{transform:translateY(0) rotate(0deg)}12.5%{transform:translateY(-30%) rotate(45deg)}20%{transform:translateY(0) rotate(90deg)}25%{transform:translateY(0) rotate(90deg)}37.5%{transform:translateY(-30%) rotate(135deg)}45%{transform:translateY(0) rotate(180deg)}50%{transform:translateY(0) rotate(180deg)}62.5%{transform:translateY(-30%) rotate(225deg)}70%{transform:translateY(0) rotate(270deg)}75%{transform:translateY(0) rotate(270deg)}87.5%{transform:translateY(-30%) rotate(315deg)}95%{transform:translateY(0) rotate(360deg)}100%{transform:translateY(0) rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.parts li.now .st,.status .spin{animation:none}}
-.parts li .note{margin-left:auto;padding-left:6px;flex:none;white-space:nowrap;color:var(--faint);font-weight:400;font-size:11.5px;font-variant-numeric:tabular-nums}
+.parts li .note{margin-left:auto;padding-left:6px;flex:none;white-space:nowrap;color:var(--faint);font-weight:400;font-size:var(--small);font-variant-numeric:tabular-nums}
 .parts li .pt{flex:1;min-width:0}
 @keyframes spin{to{transform:rotate(360deg)}}
-.status{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:12px}
+.status{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:var(--small)}
 .status .spin{width:13px;height:13px;flex:none}
 .summary{-webkit-user-select:text;user-select:text}
 /* One line first; a click opens the rest in place. */
@@ -94,43 +97,49 @@ body:not(.inhome) .hint:empty{display:none}
 .parts li .note + .cv{margin-left:8px}
 .parts li.pd{display:block;padding:0 0 4px 24px;color:var(--mute);font-weight:400;font-size:12.5px;line-height:1.5}
 .pd div{position:relative;padding-left:11px}.pd div::before{content:"";position:absolute;left:0;top:.62em;width:4px;height:4px;border-radius:50%;background:var(--faint)}
-.pd .files{margin-top:4px;padding:0;font:500 11px/16px "JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--faint)}.pd .files::before{display:none}
+.pd .files{margin-top:4px;padding:0;font:500 12px/17px "JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--faint)}.pd .files::before{display:none}
 .latest{cursor:default}
-.meta{color:var(--faint);font-size:11.5px;display:flex;gap:10px;align-items:center}
+.meta{color:var(--faint);font-size:var(--small);display:flex;gap:10px;align-items:center}
 .meta .grow{flex:1}
 .link{color:var(--fg);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line);cursor:pointer}
-.ver{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);font-size:12px;color:var(--mute)}
+.ver{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);font-size:var(--small);color:var(--mute)}
 .ver b{color:var(--fg);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ver .now{margin-left:auto;font-size:11px;color:var(--accent);font-weight:600;flex:none}
-.ver .link{margin-left:auto;font-size:11.5px;flex:none}
-.btn.save{background:var(--accent);color:var(--on-accent);width:auto;height:auto;padding:7px 14px;border-radius:11px;font:600 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
-.acts{display:flex;gap:12px}
+.ver .now{margin-left:auto;font-size:var(--small);color:var(--accent);font-weight:600;flex:none}
+.ver .link{margin-left:auto;font-size:var(--small);flex:none}
+/* What to do next, kept in view under the thread however long it gets. */
+.acts{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:4px 16px 12px}
+.acts .say{flex-basis:100%;font-size:var(--small);color:var(--mute)}
+.acts .ready{flex:1}
+.b1:disabled,.b2:disabled{opacity:.5}
 .b1,.b2{min-height:44px;padding:0 18px;border-radius:11px;font:600 15px/20px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:default}
 .b1{background:var(--accent);color:var(--on-accent);border:1px solid var(--accent)}
 .b2{background:var(--card);color:var(--fg);border:1px solid var(--accent)}
 .ready{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:20px;background:var(--accent-soft);border:1px solid var(--line)}
-.ready b{display:block;font-size:13px}.ready span{font-size:12px;color:var(--mute)}
+.ready b{display:block;font-size:13px}.ready span{font-size:var(--small);color:var(--mute)}
 .steer{align-self:flex-end;max-width:88%;border:1px dashed var(--line);color:var(--mute);padding:7px 11px;border-radius:12px;font-size:12.5px;white-space:pre-wrap}
-.steer small{display:block;color:var(--faint);font-size:11px}
+.steer small{display:block;color:var(--faint);font-size:var(--small)}
 .steer.answered{border-style:solid}
 .bad{color:var(--bad)}
 .empty{color:var(--faint);font-size:12.5px;text-align:center;padding:30px 10px}
 .box{margin:0 14px 14px;border:1px solid var(--line);border-radius:20px;background:var(--card);padding:10px 10px 8px 12px;box-shadow:var(--shadow);flex:none}
 .fromlink[hidden]{display:none}
-.fromlink{display:flex;gap:6px;align-items:center;font-size:11.5px;line-height:16px;color:var(--faint);margin:0 0 6px}
+.fromlink{display:flex;gap:6px;align-items:center;font-size:var(--small);line-height:17px;color:var(--faint);margin:0 0 6px}
 .fromlink .grow{flex:1}
 .fromlink #fromLinkX{cursor:pointer;text-decoration:underline}
 .box:focus-within{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
 textarea{display:block;width:100%;border:0;outline:0;resize:none;background:transparent;color:var(--fg);font:15px/22px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;min-height:38px;max-height:160px;padding:0}
 textarea::placeholder{color:var(--faint)}
 .row{display:flex;align-items:center;gap:8px;margin-top:4px}
-.hint{color:var(--faint);font-size:11.5px;font-variant-numeric:tabular-nums;padding:0 18px 12px;margin-top:-8px}
+.hint{color:var(--faint);font-size:var(--small);line-height:17px;font-variant-numeric:tabular-nums;padding:0 18px 12px;margin-top:-8px}
+.hint.bad{color:var(--bad)}
 .row .grow,.rhead .grow{flex:1}
-/* The bar's tools over the app: code, fill the window, share, save. */
-.tools{display:flex;gap:2px;flex:none}
+/* The bar's tools over the app: code, fill the window, share, and Save as App once it's ready. */
+.tools{display:flex;align-items:center;gap:2px;flex:none}
 .tb{width:30px;height:30px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--mute);display:grid;place-items:center;cursor:default}
-.tb:hover:not(:disabled):not(.off),.tb.on{background:var(--you);color:var(--fg)}
-.tb:disabled,.tb.off{opacity:.35}
+.tb:hover:not(:disabled),.tb.on{background:var(--you);color:var(--fg)}
+.tb:disabled{opacity:.35}
+.saveBtn{height:30px;margin-left:8px;padding:0 14px;border:0;border-radius:8px;background:var(--accent);color:var(--on-accent);font:600 13px/1 "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:default}
+.saveBtn:hover{opacity:.88}
 /* Saved: the page has flown out of the panel. The panel goes and the
    conversation takes the window, centred, so nothing is left empty. */
 body.inhome .col{transition:width .45s cubic-bezier(.2,.8,.2,1)}
@@ -146,16 +155,18 @@ body.full{--tw:0px}body.full .col{display:none}body.full .rhead{padding-left:92p
 .code{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;z-index:5}
 .code.on{display:flex}
 .code .tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line);overflow-x:auto;flex:none;align-items:center}
-.code .tab{padding:3px 9px;border-radius:6px;color:var(--mute);font-size:12px;white-space:nowrap}
+.code .tab{padding:3px 9px;border-radius:6px;color:var(--mute);font-size:var(--small);white-space:nowrap}
 .code .tab.on{background:var(--you);color:var(--fg)}
 /* In OpenVaffel's window the code takes the app's place in the panel. */
 body.inhome .code{inset:var(--bar,52px) 8px 8px calc(var(--tw) + 8px);border:1px solid color-mix(in srgb,#808080 35%,transparent);border-radius:10px;overflow:hidden;background:var(--card)}
 .code pre{flex:1;margin:0;overflow:auto;padding:12px 14px;font:500 12px/18px "JetBrains Mono",ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;white-space:pre}
+#hdShare.busy{opacity:.4;pointer-events:none}
 </style></head><body>
 <div class="col">
-<div class="head plain" id="head" data-tauri-drag-region><button class="back" id="homeLink" title="Back to your apps" aria-label="Back to your apps" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button><div class="ttl" data-tauri-drag-region><button class="nameBtn" id="nameBtn"><b id="headline"></b><svg class="caret" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4 5 6.5 7.5 4"/></svg></button></div><span class="x" id="close" title="Hide">✕</span></div>
+<div class="head plain" id="head" data-tauri-drag-region><button class="back" id="homeLink" title="Back to your apps" aria-label="Back to your apps" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button><div class="ttl" data-tauri-drag-region><button class="nameBtn" id="nameBtn"><b id="headline"></b><svg class="caret" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4 5 6.5 7.5 4"/></svg></button></div><span class="x" id="hdShare" role="button" tabindex="0" title="Share" aria-label="Share" hidden><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5.5l3-3 3 3M3.5 8.5v5h9v-5"/></svg></span><span class="x" id="close" title="Hide">✕</span></div>
 <div class="menu" id="menu" hidden><div class="mi" data-act="code">Show code</div><div class="msep"></div><div class="mi" data-act="ask-discard">Discard…</div></div>
 <div class="thread" id="thread"></div>
+<div class="acts" id="acts" hidden></div>
 <div class="box">
   <div class="fromlink" id="fromLink" hidden>From a link · nothing is sent until you send it<span class="grow"></span><span id="fromLinkX" role="button" tabindex="0">Clear</span></div>
   <textarea id="t" rows="1" placeholder="Ask for a change…"></textarea>
@@ -163,7 +174,7 @@ body.inhome .code{inset:var(--bar,52px) 8px 8px calc(var(--tw) + 8px);border:1px
 </div>
 <div class="hint" id="hint"></div>
 </div>
-<div class="right" id="right"><div class="rhead" data-tauri-drag-region><span class="chip" id="chip" hidden></span><span class="grow" data-tauri-drag-region></span><div class="tools" id="tools" hidden><button class="tb" data-act="code" title="Show code" aria-label="Show code"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg></button><button class="tb" id="tbFull" title="Fill the window" aria-label="Fill the window"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg></button><button class="tb off" id="tbShare" title="Save the app first to share it" aria-label="Share" aria-disabled="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5.5l3-3 3 3"/><path d="M3.5 8v4.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V8"/></svg></button><button class="tb" id="tbSave" title="Save as App" aria-label="Save as App" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 7l3 3 3-3"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg></button></div></div><div class="stage"></div></div>
+<div class="right" id="right"><div class="rhead" data-tauri-drag-region><span class="chip" id="chip" hidden></span><span class="grow" data-tauri-drag-region></span><div class="tools" id="tools" hidden><button class="tb" data-act="code" title="Show code" aria-label="Show code"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg></button><button class="tb" id="tbFull" title="Fill the window" aria-label="Fill the window"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg></button><button class="tb" id="tbShare" title="Share" aria-label="Share"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5.5l3-3 3 3M3.5 8.5v5h9v-5"/></svg></button><button class="saveBtn" id="tbSave" hidden>Save as App</button></div></div><div class="stage"></div></div>
 <div class="code" id="code"><div class="tabs" id="tabs"><span class="x" id="codeX" title="Close" style="margin-left:auto">✕</span></div><pre id="src"></pre></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -176,16 +187,33 @@ const when = t => { if (!t) return ""; const d = new Date(t * 1000), today = new
 const mins = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 const who = extra => `<div class="who"><svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg><b>OpenVaffel</b>${extra ? " · " + esc(extra) : ""}</div>`;
 const run = req => new Promise(async res => {
-  try { const job = await oa.start(req); const tick = async () => { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 400); }; tick(); }
-  catch (e) { res({ error: String(e) }); }
+  try {
+    const job = await oa.start(req);
+    const tick = async () => { try { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 400); } catch (e) { res({ error: "That didn't go through. Try again." }); } };
+    tick();
+  } catch (e) { res({ error: "That didn't go through. Try again." }); }
 });
 const WORKING = ["planning", "building", "checking"];
+// Where a build stands, as the plan counts it ("2 of 5"), the same measure
+// Home's shelf shows; null until there is a plan. The model's own turns are
+// never shown.
+const stepOf = m => {
+  const n = ((m && m.plan && m.plan.parts) || []).length;
+  return n ? Math.max(1, Math.min(m.part || 1, n)) + " of " + n : null;
+};
+// An error as the person reads it: an older build may still carry a marker
+// like "[limit] " in front of its words.
+const plainError = e => { const t = String(e || "It stopped.").replace(/^\s*\[[a-z_-]+\]\s*/i, ""); return t.charAt(0).toUpperCase() + t.slice(1); };
+// What it cost and took, without the model's turn count.
+const costLine = (model, minutes, usd) => [model ? modelName(model) : "", minutes != null ? minutes + " min" : "", usd != null ? "$" + Number(usd).toFixed(2) : ""].filter(Boolean).map(esc).join(" · ");
 // Each step's Vaffel has its own colour while it works; done, it's Vaffel yellow.
 const STEP_COLOURS = ["#FF7A59", "#4FA3FF", "#34C38F", "#A07BFF", "#FF6FAE", "#22C3C3", "#8BC34A", "#FF9F43"];
 // A finished draft, not being saved or thrown away: it can still be changed.
 const readyForChange = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
 
 let S = null, versions = [], job = null, pending = [], lastSig = "", follow = true;
+// Why the last thing asked didn't go through, under the box until the next try.
+let sendErr = "";
 // A change in progress (the window that asked follows it; a fresh window trusts a recent state).
 const active = m => m && WORKING.includes(m.phase) && (job || S.mode === "making" || Date.now() / 1000 - (m.now || 0) < 90);
 
@@ -209,8 +237,8 @@ function partsHtml(m) {
 // A note and where it stands: waiting, read, how the model took it, its answer.
 const noteHtml = (n, ended) => {
   const line = n.status ? { done: n.checked ? "Done" : "Changed, not checked", partly: "Partly", not_done: "Not done" }[n.status] + (n.said ? " · " + n.said : "")
-    : n.t ? n.ack || (n.step != null ? "Read at step " + n.step : "Read")
-    : ended ? "Not read yet · it reads this when you continue or ask for a change" : "Waiting · it reads this after the current step";
+    : n.t ? n.ack || "Read"
+    : ended ? "Not read yet · it reads this when you continue or ask for a change" : "Waiting · it reads this when it next pauses";
   return `<div class="steer${n.status ? " answered" : ""}">${esc(n.text)}<small>${esc(line)}</small></div>`;
 };
 // The first sentence, when there's more after it.
@@ -227,6 +255,9 @@ const sumHtml = (key, text) => {
 
 const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || String(id).split(":")[0].split("/").pop();
 let chosenName = null;
+// When Save as App was chosen (ms), so a save that failed after it
+// (making.json's `save_error`) gives the choice back.
+let chosenAt = 0;
 // What the model has thought so far in this build, folded under one line.
 // The words are gathered here as they stream; how long it thought is the
 // builder's own count (`think_ms`), so it survives reopening the window.
@@ -261,9 +292,9 @@ function pastHtml(r) {
   for (const n of r.notes || []) h += `<div class="steer">${esc(n.text)}</div>`;
   if (thoughtFor(r)) h += pastFoldHtml(r);
   if (r.phase === "done") h += r.unfinished ? `<p class="summary">${esc(r.unfinished)}</p>` : sumHtml("sum:" + r.started, r.summary);
-  else if (r.phase === "failed") h += `<p class="bad">${esc(String(r.error || "It stopped.").replace(/^\[limit\] /, ""))}</p>`;
+  else if (r.phase === "failed") h += `<p class="bad">${esc(plainError(r.error))}</p>`;
   else h += `<p class="meta">Stopped.</p>`;
-  if (r.minutes != null) h += `<div class="meta">${r.model ? esc(modelName(r.model)) + " · " : ""}${esc(r.minutes)} min · ${esc(r.step)} steps${r.usd != null ? " · $" + Number(r.usd).toFixed(2) : ""}</div>`;
+  if (r.minutes != null) h += `<div class="meta">${costLine(r.model, r.minutes, r.usd)}</div>`;
   return h + `</div>`;
 }
 const foldHtml = m => {
@@ -277,12 +308,21 @@ document.addEventListener("toggle", e => {
   if (f.dataset.k) { if (f.open) opened.add(f.dataset.k); else opened.delete(f.dataset.k); }
   else thought.open = f.open;
 }, true);
-// A draft whose build ended early: carry on, or throw it away.
-const carryOnHtml = m => {
-  if (S.mode !== "making") return "";
-  if (discarding) return `<div class="ready"><div><b>Discarding…</b></div></div>`;
-  return `<div class="acts"><button class="b1" data-act="carry-on">${m.phase === "failed" ? "Try again" : "Continue"}</button><button class="b2" data-act="ask-discard">Discard</button></div>`;
-};
+// What to do next, in the strip under the thread so it stays in view: a
+// draft whose build ended early carries on or goes; an installed app's
+// change that isn't kept yet is kept or thrown away.
+let keeping = null;
+function actsHtml(m, busy) {
+  if (S.mode === "making") {
+    if (!m || !["failed", "stopped"].includes(m.phase)) return "";
+    if (discarding) return `<div class="ready"><div><b>Discarding…</b></div></div>`;
+    return `<button class="b1" data-act="carry-on">${m.phase === "failed" && !m.limit ? "Try again" : "Continue"}</button><button class="b2" data-act="ask-discard">Discard</button>`;
+  }
+  if (!S.pending || busy) return "";
+  const off = keeping ? " disabled" : "";
+  return `<span class="say">${keeping ? (keeping === "keep" ? "Keeping the change…" : "Throwing the change away…") : "Your app is showing a change that isn't kept yet."}</span>`
+    + `<button class="b1" data-act="keep"${off}>Keep changes</button><button class="b2" data-act="drop"${off}>Discard</button>`;
+}
 function makingHtml(m) {
   let h = "";
   // Carried on after a stop: the first request stays where it was asked.
@@ -311,15 +351,14 @@ function makingHtml(m) {
     const nm = esc(chosenName || m.name || "The app");
     if (S.mode === "making" && S.moved) h += `<div class="ready"><div><b>${S.moved.discarded ? "Discarded" : nm + " is in your Applications"}</b><span>${S.moved.discarded ? "Nothing was added to your Applications." : "It's opening now, in its own window."}</span></div></div>`;
     else if (S.mode === "making" && chosenName != null) h += `<div class="ready"><div><b>Saving ${nm}…</b><span>Adding it to your Applications</span></div></div>`;
+    else if (S.mode === "making" && m.save_error && !discarding) h += `<div class="ready"><div><b>It wasn't saved</b><span>${esc(m.save_error.text)}</span></div></div>`;
     else if (S.mode === "making" && discarding) h += `<div class="ready"><div><b>Discarding…</b></div></div>`;
-    h += `<div class="meta">${m.model ? esc(modelName(m.model)) + " · " : ""}${m.minutes} min · ${m.step} steps${m.usd != null ? " · $" + Number(m.usd).toFixed(2) : ""}<span class="grow"></span>${S.home ? "" : '<span class="link" role="button" tabindex="0" data-act="code">Show code</span>'}</div>`;
+    h += `<div class="meta">${costLine(m.model, m.minutes, m.usd)}<span class="grow"></span>${S.home ? "" : '<span class="link" role="button" tabindex="0" data-act="code">Show code</span>'}</div>`;
   } else if (m.phase === "failed") {
-    const limit = String(m.error || "").startsWith("[limit] ");
-    h += `<p class="bad">${limit ? "<b>Spending limit reached.</b> " : ""}${esc(String(m.error || "It stopped.").replace(/^\[limit\] /, ""))}</p><p class="meta">${m.kind === "change" ? "Nothing changed in your app." : "Nothing was installed."}</p>`;
-    h += carryOnHtml(m);
+    const limit = m.limit || String(m.error || "").startsWith("[limit]");
+    h += `<p class="bad">${limit ? "<b>Spending limit reached.</b> " : ""}${esc(plainError(m.error))}</p><p class="meta">${m.kind === "change" ? "Nothing changed in your app." : "Nothing was installed."}</p>`;
   } else if (m.phase === "stopped") {
     h += `<p class="meta">Stopped. ${m.kind === "change" ? "Nothing changed in your app." : "Nothing was installed."}</p>`;
-    h += carryOnHtml(m);
   } else {
     // The plan only counts once the model's whole reply is in, and that reply
     // may already write files: what a tool is doing wins over "thinking".
@@ -364,7 +403,7 @@ function storyHtml() {
     if (isLive) h += `<div class="ver"><b>${esc(name)}</b><span class="now">Using now</span></div>`;
     else if (kept) h += `<div class="ver"><b>${esc(name)}</b><span class="link" role="button" tabindex="0" data-act="restore" data-v="${kept.version}">Go back to this</span></div>`;
     const code = isLive ? `<span class="grow"></span><span class="link" role="button" tabindex="0" data-act="code">Show code</span>` : "";
-    if (e.minutes || isLive) h += `<div class="meta">${e.minutes ? e.minutes + " min · " + e.steps + " steps" + (e.usd != null ? " · $" + Number(e.usd).toFixed(2) : "") : ""}${code}</div>`;
+    if (e.minutes || isLive) h += `<div class="meta">${e.minutes ? costLine(null, e.minutes, e.usd) : ""}${code}</div>`;
     h += `</div>`;
   });
   if (!entries.length) h += `<div class="empty">Ask for a change below. Your app keeps working while it changes, and every version is kept.</div>`;
@@ -373,6 +412,18 @@ function storyHtml() {
 
 function render() {
   const m = S.making && S.making.phase ? S.making : null;
+  // Save as App didn't work: the draft is still here, ready to save again.
+  if (m && chosenName != null && !S.moved && m.save_error && m.save_error.ms >= chosenAt) chosenName = null;
+  // The window's shape first (OpenVaffel's window narrows the column, Fill
+  // the window hides it), so the thread below is laid out at its real width.
+  $("head").className = S.home ? "head" : "head plain";
+  document.body.classList.toggle("inhome", !!S.home);
+  // Another build shown, or this one saved: the conversation is back.
+  if (full && (!m || S.moved || m.started !== fullKey)) setFull(false, true);
+  const busy = !!m && WORKING.includes(m.phase) && (S.mode === "making" || active(m));
+  // What to do next sits under the thread, always in view.
+  const acts = actsHtml(m, busy), strip = $("acts");
+  if (strip.dataset.h !== acts) { strip.dataset.h = acts; strip.innerHTML = acts; strip.hidden = !acts; }
   let h;
   if (S.mode === "making") h = m ? makingHtml(m) : "";
   else {
@@ -400,10 +451,8 @@ function render() {
     th.scrollTop = follow ? th.scrollHeight : top;
   }
   $("headline").textContent = S.mode === "making" ? (m && m.name ? m.name : "New app") : S.name;
-  // OpenVaffel's window: a bar with the way back, where the build is, and the
-  // two choices once it's done.
-  $("head").className = S.home ? "head" : "head plain";
-  document.body.classList.toggle("inhome", !!S.home);
+  // OpenVaffel's window: a bar with the way back, where the build is, and
+  // Save as App once it's done.
   const chip = $("chip");
   chip.hidden = !(S.home && m);
   if (S.home && m) {
@@ -412,22 +461,35 @@ function render() {
     chip.className = "chip" + (stuck ? " bad" : "");
     const label = S.moved ? (S.moved.discarded ? "Discarded" : "Saved to Applications")
       : saving ? "Saving…" : discarding ? "Discarding…"
-      : working ? (m.plan ? "Building · step " + (m.step || 1) : "Planning")
+      : working ? (stepOf(m) ? "Building · step " + stepOf(m) : "Planning")
       : m.phase === "done" ? "Ready to save" : m.phase === "stopped" ? "Stopped" : "Didn't finish";
     // The conversation's own loader shows the work; the bar turns only while
     // nothing else does (saving, or the conversation set aside).
-    const busy = saving || discarding || (working && full);
-    const icon = busy ? '<i class="sp"></i>' : working ? "" : '<i class="ok"></i>';
+    const turning = saving || discarding || (working && full);
+    const icon = turning ? '<i class="sp"></i>' : working ? "" : '<i class="ok"></i>';
     const key = label + "|" + icon;
     if (chip.dataset.l !== key) { chip.dataset.l = key; chip.innerHTML = icon + esc(label); }
   }
   $("tools").hidden = !(S.home && m);
-  // Another build shown, or this one saved: the conversation is back.
-  if (full && (!m || S.moved || m.started !== fullKey)) setFull(false, true);
-  $("tbSave").disabled = !(m && m.phase === "done" && !S.moved && chosenName == null && !discarding);
+  // Code and the whole window only once the app itself shows in the panel.
+  const shown = !!S.shown && !S.moved;
+  $("tools").querySelector('[data-act="code"]').disabled = !shown;
+  if (!full) $("tbFull").disabled = !shown;
+  $("tbSave").hidden = !(m && m.phase === "done" && !S.moved && chosenName == null && !discarding);
+  // Share: the saved app, or a finished draft (saved first); never one
+  // still being built, saved or thrown away.
+  const sb = $("tbShare");
+  // The saved app opened its own sheet; a little later the bar may share again
+  // (that sheet was closed, or couldn't open).
+  if (savedToShare && S.moved && !savedClear) savedClear = setTimeout(() => { savedToShare = false; render(); }, SAVED_SHARE_HOLD);
+  sb.disabled = sharing || !(shareSaved() || shareFirst(m));
+  sb.title = m && !S.moved && m.phase !== "done" ? "It can be shared once it's ready" : "Share";
+  sb.setAttribute("aria-label", sb.title);
   $("close").style.display = S.mode === "making" ? "none" : "";
+  // A saved app's own column: Share, beside Hide (a draft has it in the bar).
+  $("hdShare").hidden = S.mode === "making";
+  $("hdShare").classList.toggle("busy", hdSharing);
   $("homeLink").hidden = !S.home;
-  const busy = !!m && WORKING.includes(m.phase) && (S.mode === "making" || active(m));
   const t = $("t"), send = $("send"), empty = !t.value.trim();
   t.placeholder = busy ? "Add a note while it works…" : "Ask for a change…";
   const ended = !!m && S.mode === "making" && (m.phase === "stopped" || m.phase === "failed") && !discarding;
@@ -442,8 +504,17 @@ function render() {
   // While it works, counted here (the builder writes its status only between
   // events, so a long reply would stop the clock); once it ends, its own end.
   const el = m && m.started ? Math.max(0, Math.floor((busy ? Date.now() / 1000 : m.now || 0) - m.started)) : 0;
-  $("hint").textContent = busy ? (m.plan ? "Step " + (m.step || 1) + " · " : "Planning · ") + mins(el) : S.mode === "making" ? (m && m.phase === "done" && !S.moved && chosenName == null && !S.home ? "Save as App is in the menu bar" : "") : S.pending ? "Edited, not saved yet · Save as App is in the menu bar" : "Your app keeps working while it changes";
+  if (busy) sendErr = ""; // a new run starts clean
+  const hint = $("hint");
+  hint.classList.toggle("bad", !!sendErr && !busy);
+  hint.textContent = busy ? (stepOf(m) ? "Step " + stepOf(m) + " · " : "Planning · ") + mins(el)
+    : sendErr ? sendErr
+    : S.mode === "making" ? (m && m.phase === "done" && !S.moved && chosenName == null && !S.home ? "Save as App is in the menu bar" : "")
+    : S.pending ? "" : "Your app keeps working while it changes";
 }
+// A window that changes size (the column narrowing, the strip under the
+// thread coming and going) keeps the newest in view while it's followed.
+new ResizeObserver(() => { const th = $("thread"); if (follow) th.scrollTop = th.scrollHeight; }).observe($("thread"));
 
 async function tick() {
   try {
@@ -452,6 +523,7 @@ async function tick() {
     // Kept before drawing, so a drawing error can't lose them.
     if (n.prefill) linkWords = n.prefill;
     R.size = n.rounds_size; S = n;
+    if (!S.pending) keeping = null;
     placeLink();
     render();
   } catch (e) {}
@@ -483,7 +555,7 @@ function placeLink() {
 function dropLink() { fromLink = linkUntouched = false; $("fromLink").hidden = true; }
 $("fromLinkX").onclick = () => { const t = $("t"); t.value = ""; t.style.height = "auto"; dropLink(); render(); };
 $("t").addEventListener("pointerdown", () => { linkUntouched = false; });
-$("t").addEventListener("input", e => { if (e.isTrusted) linkUntouched = false; if (fromLink && !$("t").value.trim()) dropLink(); });
+$("t").addEventListener("input", e => { if (e.isTrusted) { linkUntouched = false; sendErr = ""; } if (fromLink && !$("t").value.trim()) dropLink(); });
 // The app's error chip: its error, written in the box for the person to send.
 window.__oaPrefill = text => { const t = $("t"); if (fromLink) { t.value = ""; dropLink(); } t.value = t.value.trim() ? t.value.trimEnd() + "\n" + text : text; t.dispatchEvent(new Event("input")); t.focus(); };
 $("t").addEventListener("input", () => { const t = $("t"); t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; if (S) render(); });
@@ -502,34 +574,61 @@ $("send").onclick = async () => {
   if (!text && !(carry && readyForChange(m) && m.unfinished)) return;
   // A link's words start a change of their own, never a note to one running.
   if (fromLink && busy) return;
-  t.value = ""; t.style.height = "auto"; dropLink();
+  t.value = ""; t.style.height = "auto"; dropLink(); sendErr = "";
   follow = true; // what you just sent, and the answer, come into view
   if (busy) { pending.push(text); await oa.note(text); render(); return; }
   if (carry) { await carryOn(text); return; }
   if (S.mode === "making") return;
   pending = [];
   job = { id: null }; render();
+  // Didn't go through: the words go back in the box and the reason shows
+  // under it, so sending again is the retry.
+  const giveBack = why => {
+    sendErr = why;
+    if (!t.value.trim()) { t.value = text; t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; }
+    render();
+  };
+  const sentAt = Date.now() / 1000;
   let id = null;
   try { id = await oa.start({ op: "change", request: text }); } catch (e) {}
-  if (id == null) { job = null; render(); return; }
+  if (id == null) { job = null; giveBack("That didn't go through. Try again."); return; }
   job.id = id;
   const watch = async () => {
-    const r = await oa.poll(id);
+    let r;
+    try { r = await oa.poll(id); } catch (e) { r = { done: { error: "That didn't go through. Try again." } }; }
     if (!r.done) return setTimeout(watch, 600);
-    job = null; await loadVersions();
+    job = null;
+    // A change that ran and failed tells its own story in the thread; one
+    // that never started (OpenVaffel not answering, say) is told here.
+    const ran = S && S.making && (S.making.started || 0) >= sentAt - 2;
+    if (r.done.error && !ran && !/^Stopped/.test(r.done.error)) giveBack(plainError(r.done.error));
+    await loadVersions();
   };
   watch();
 };
 $("close").onclick = () => oa.hide();
+let hdSharing = false;
+$("hdShare").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("hdShare").click(); } };
+$("hdShare").onclick = async () => {
+  if (!S || S.mode === "making" || hdSharing) return;
+  const b = $("hdShare").getBoundingClientRect();
+  hdSharing = true; sendErr = ""; render();
+  try { await oa.shareThisApp({ x: b.left, y: b.top, w: b.width, h: b.height }); }
+  catch (e) { sendErr = "Couldn't share " + ((S && S.name) || "it") + ". " + plainError(e && e.message || e); }
+  hdSharing = false; render();
+};
 // Save as App and Discard live in the menu bar. Their sheet asks first
 // (the name, or whether to throw it away) and hands the answer here.
 let discarding = false;
-window.__oaChose = async (save, name) => {
+window.__oaChose = async (save, name, share) => {
   if (chosenName != null || discarding || (S && S.moved)) return;
   follow = true; lastSig = "";
   if (save) {
-    chosenName = name || (S && S.making && S.making.name) || ""; render();
-    try { await oa.choose(true, chosenName); } catch (e) { chosenName = null; lastSig = ""; render(); }
+    chosenName = name || (S && S.making && S.making.name) || ""; chosenAt = Date.now(); render();
+    // Save and Share: the new app shares itself once it opens.
+    savedToShare = !!share;
+    try { await oa.choose(true, chosenName, !!share); sendErr = ""; }
+    catch (e) { chosenName = null; savedToShare = false; lastSig = ""; sendErr = "It wasn't saved. " + plainError(e && e.message || e); render(); }
   } else {
     discarding = true; render();
     try { await oa.choose(false, ""); } catch (e) { discarding = false; lastSig = ""; render(); }
@@ -538,7 +637,8 @@ window.__oaChose = async (save, name) => {
 const carryOn = async text => {
   if (!text && !S) return;
   $("t").value = ""; $("t").style.height = "auto"; follow = true;
-  try { await oa.carryOn(text); } catch (e) { $("hint").textContent = String(e); }
+  try { await oa.carryOn(text); sendErr = ""; }
+  catch (e) { sendErr = plainError(e && e.message || e); if (text && !$("t").value.trim()) $("t").value = text; render(); }
 };
 $("homeLink").onclick = () => { $("code").classList.remove("on"); setFull(false, true); oa.home(); };
 // Fill the window: the conversation steps aside and the app takes the room.
@@ -552,6 +652,34 @@ function setFull(on, local) {
 }
 $("tbFull").onclick = () => setFull(!full);
 $("tbSave").onclick = () => oa.ask(true);
+// Share: a saved app goes straight to the share sheet, under the button; a
+// finished draft opens Save as App as "Save and Share", and the new app
+// shares itself once it opens. On Windows the file goes to Downloads and
+// File Explorer shows it.
+// `savedToShare`: the save was made with Share, so the saved app shares
+// itself; the bar doesn't open a second sheet beside it.
+let sharing = false, savedToShare = false, savedClear = 0;
+let SAVED_SHARE_HOLD = 10000; // `let`: the page checks shorten it
+const shareSaved = () => !!(S && S.moved && S.moved.id) && !savedToShare;
+const shareFirst = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
+$("tbShare").onclick = async () => {
+  if (!S || sharing) return;
+  const m = S.making, nm = (m && m.name) || "it";
+  const fail = e => { sendErr = "Couldn't share " + nm + ". " + plainError(e && e.message || e); };
+  if (shareFirst(m)) {
+    try { await oa.ask(true, true); } catch (e) { fail(e); render(); }
+    return;
+  }
+  if (!shareSaved()) return;
+  const b = $("tbShare").getBoundingClientRect(), rect = { x: b.left, y: b.top, w: b.width, h: b.height };
+  sharing = true; sendErr = ""; render();
+  try {
+    const r = await run({ op: "share_export" });
+    if (r.error) fail(r.error);
+    else if (!r.ok.revealed) await oa.shareSheet(r.ok.file, rect);
+  } catch (e) { fail(e); }
+  sharing = false; render();
+};
 document.addEventListener("keydown", e => { if (e.key === "Escape" && full && !$("code").classList.contains("on")) setFull(false); });
 $("nameBtn").onclick = e => {
   if (!S || !S.home) return;
@@ -560,7 +688,11 @@ $("nameBtn").onclick = e => {
   mn.style.left = r.left + "px"; mn.style.top = (r.bottom + 4) + "px";
   const m = S.making, live = m && (m.phase === "done" || m.phase === "stopped" || m.phase === "failed") && !S.moved && chosenName == null && !discarding;
   mn.querySelector('[data-act="ask-discard"]').hidden = !live;
-  mn.querySelector(".msep").hidden = !live;
+  const code = !!S.shown && !S.moved;
+  mn.querySelector('[data-act="code"]').hidden = !code;
+  mn.querySelector(".msep").hidden = !(live && code);
+  // Nothing to offer yet (planning, or saved): no empty menu.
+  if (!live && !code) { mn.hidden = true; return; }
   mn.hidden = !mn.hidden;
 };
 document.addEventListener("click", () => { $("menu").hidden = true; }, true);
@@ -581,12 +713,22 @@ document.addEventListener("click", async e => {
     const keep = follow; follow = false; lastSig = ""; render(); follow = keep; opening = null;
     return;
   }
-  const a = e.target.closest("[data-act]"); if (!a) return;
+  const a = e.target.closest("[data-act]"); if (!a || a.disabled) return;
   if (a.dataset.act === "carry-on") return carryOn("");
   if (a.dataset.act === "ask-discard") return oa.ask(false);
   if (a.dataset.act === "restore") {
     a.textContent = "Going back…";
-    await run({ op: "restore", version: Number(a.dataset.v) }); await loadVersions();
+    const r = await run({ op: "restore", version: Number(a.dataset.v) });
+    sendErr = r.error ? plainError(r.error) : "";
+    lastSig = ""; await loadVersions(); render();
+  }
+  // An installed app's change: kept as a new version, or thrown away.
+  if ((a.dataset.act === "keep" || a.dataset.act === "drop") && !keeping) {
+    keeping = a.dataset.act; render();
+    const r = await run({ op: a.dataset.act === "keep" ? "save_change" : "discard_change" });
+    if (r.error) { keeping = null; sendErr = plainError(r.error); }
+    else sendErr = "";
+    await loadVersions(); render();
   }
   if (a.dataset.act === "code") {
     const files = await oa.code(), tabs = $("tabs");

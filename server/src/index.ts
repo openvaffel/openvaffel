@@ -1,5 +1,5 @@
 // OpenVaffel's account server: sign-in, OpenVaffel's own model, Pro, and
-// publishing to Explore. The routes are listed in handler.ts.
+// publishing to the Gallery. The routes are listed in handler.ts.
 
 import type { Env } from './env';
 import { handle } from './handler';

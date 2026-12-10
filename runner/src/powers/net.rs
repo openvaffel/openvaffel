@@ -32,7 +32,7 @@ fn read(folder: &Path) -> Value {
 }
 
 /// The change being tried, when there is one (its code is what runs).
-fn trying(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn trying(folder: &Path) -> Option<PathBuf> {
     let p = folder.join(".pending");
     p.join("app/index.html").exists().then_some(p)
 }
@@ -73,9 +73,11 @@ pub fn set_net(folder: &Path, on: bool) -> Result<(), String> {
     std::fs::rename(&tmp, dir.join("permissions.json")).map_err(|e| e.to_string())
 }
 
-/// What only an app with the internet has, besides the content policy:
-/// peer connections (their STUN step) and link preconnects (a lookup of any
-/// host name). Sets them on `prefs`; true if anything changed.
+/// What only an app with the internet has, besides the content policy: link
+/// preconnects (a lookup of any host name). Peer connections are off even
+/// online: their TURN and STUN steps go past the gate and the rules, to any
+/// address (calls between apps aren't something an app can do yet). Sets
+/// them on `prefs`; true if anything changed.
 #[cfg(target_os = "macos")]
 unsafe fn web_extras(prefs: &objc2::runtime::AnyObject, on: bool) -> bool {
     use objc2::{class, msg_send, runtime::AnyObject, sel};
@@ -83,8 +85,8 @@ unsafe fn web_extras(prefs: &objc2::runtime::AnyObject, on: bool) -> bool {
     let can: bool = msg_send![prefs, respondsToSelector: sel!(_setPeerConnectionEnabled:)];
     if can {
         let was: bool = msg_send![prefs, _peerConnectionEnabled];
-        if was != on {
-            let _: () = msg_send![prefs, _setPeerConnectionEnabled: on];
+        if was {
+            let _: () = msg_send![prefs, _setPeerConnectionEnabled: false];
             changed = true;
         }
     }
@@ -118,6 +120,360 @@ unsafe fn web_extras(prefs: &objc2::runtime::AnyObject, on: bool) -> bool {
     changed
 }
 
+// ---- The page's own requests -------------------------------------------------
+
+/// Where the page's own https and wss go (`platform::gate`): only to public
+/// addresses, and only while a page here may use the internet. Started once,
+/// before any webview; one that couldn't start points nowhere, so pages reach
+/// nothing rather than everything.
+static GATE: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+static GATE_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+pub(crate) fn start_gate(open: openvaffel_platform::gate::Open) {
+    let addr = openvaffel_platform::gate::start(open).unwrap_or_else(|e| {
+        eprintln!("the web gate didn't start: {e}");
+        ([127, 0, 0, 1], 9).into()
+    });
+    let _ = GATE.set(addr);
+}
+
+/// An app's window (or OpenVaffel's): open while one of its pages may use
+/// the internet, from its setup on (`gate_app`).
+pub(crate) fn app_gate() -> openvaffel_platform::gate::Open {
+    std::sync::Arc::new(|| GATE_APP.get().is_some_and(may_go_online))
+}
+
+pub(crate) fn gate_app(app: &AppHandle) {
+    let _ = GATE_APP.set(app.clone());
+}
+
+fn gate_addr() -> std::net::SocketAddr {
+    *GATE.get_or_init(|| ([127, 0, 0, 1], 9).into())
+}
+
+/// Whether any page of this process may use the internet now: the app's,
+/// or in OpenVaffel's window the draft it shows.
+fn may_go_online(app: &AppHandle) -> bool {
+    let me = app.state::<App>();
+    if me.manager {
+        return app
+            .try_state::<crate::Who>()
+            .and_then(|w| w.shown())
+            .is_some_and(|d| online(&d.app));
+    }
+    online(&me)
+}
+
+/// WebView2's start, the same for every webview of the process (they share
+/// one browser): Tauri's own defaults (media plays without a click, as in
+/// WKWebView), the gate as the only proxy (also for this computer's own
+/// addresses, which Chromium otherwise reaches directly), and peer
+/// connections only through it, so an app offline has none.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn browser_args() -> String {
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --autoplay-policy=no-user-gesture-required \
+         --proxy-server=http://{} --proxy-bypass-list=<-loopback> \
+         --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        gate_addr()
+    )
+}
+
+/// Where WebView2 keeps a run's browser data when the run has a profile of
+/// its own (`own_profile`): processes that share a data folder must start it
+/// with the same arguments, and each process's gate is on a port of its own.
+static OWN_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Gives this process's webviews a data folder of their own, for runs that
+/// can go side by side with the app or with each other (a check, a picture,
+/// a draft being made); they keep nothing anyway. Folders left by earlier
+/// runs are cleared as it starts.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn own_profile() {
+    let base = std::env::temp_dir().join("openvaffel-webview");
+    clear_profiles(&base);
+    let _ = OWN_PROFILE.set(profile_dir(&base, std::process::id()));
+}
+
+fn profile_dir(base: &Path, pid: u32) -> PathBuf {
+    base.join(pid.to_string())
+}
+
+/// Removes the folders of runs that have ended; one whose browser is still
+/// closing stays (Windows won't remove open files) and goes on a later start.
+fn clear_profiles(base: &Path) {
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let ended = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_none_or(|pid| !openvaffel_platform::process_alive(pid));
+        if ended {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The data folder this process's webviews use, if it has its own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn profile() -> Option<PathBuf> {
+    OWN_PROFILE.get().cloned()
+}
+
+/// Sends a data store's network through the gate, unless it already goes
+/// there; true if it was set now. Needs macOS 14 (before it, the content
+/// policy and the loopback rules are all there is).
+#[cfg(target_os = "macos")]
+unsafe fn use_gate(store: &objc2::runtime::AnyObject) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
+    use std::ffi::{c_char, c_int, c_void, CString};
+    extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    type Host = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut AnyObject;
+    type Connect = unsafe extern "C" fn(*mut AnyObject, *mut c_void) -> *mut AnyObject;
+    let can: bool = msg_send![store, respondsToSelector: sel!(setProxyConfigurations:)];
+    if !can {
+        return false;
+    }
+    let now: *mut AnyObject = msg_send![store, proxyConfigurations];
+    if !now.is_null() {
+        let n: usize = msg_send![now, count];
+        if n > 0 {
+            return false;
+        }
+    }
+    let net = dlopen(
+        c"/System/Library/Frameworks/Network.framework/Network".as_ptr(),
+        1,
+    );
+    if net.is_null() {
+        return false;
+    }
+    let (host, connect) = (
+        dlsym(net, c"nw_endpoint_create_host".as_ptr()),
+        dlsym(net, c"nw_proxy_config_create_http_connect".as_ptr()),
+    );
+    if host.is_null() || connect.is_null() {
+        return false;
+    }
+    let host = std::mem::transmute::<*mut c_void, Host>(host);
+    let connect = std::mem::transmute::<*mut c_void, Connect>(connect);
+    let addr = gate_addr();
+    let (ip, port) = (
+        CString::new(addr.ip().to_string()).unwrap(),
+        CString::new(addr.port().to_string()).unwrap(),
+    );
+    let endpoint = host(ip.as_ptr(), port.as_ptr());
+    if endpoint.is_null() {
+        return false;
+    }
+    let proxy = connect(endpoint, std::ptr::null_mut());
+    if proxy.is_null() {
+        return false;
+    }
+    let list: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: proxy];
+    let _: () = msg_send![store, setProxyConfigurations: list];
+    true
+}
+
+/// What a Mac sends past any proxy: this computer's own addresses and its
+/// own networks' (by name or by number). Names that resolve to them go
+/// through the gate, which refuses them; what the page writes as an address
+/// (any IPv4 or IPv6 literal, after the URL is read, so 127.1 is 127.0.0.1)
+/// and `localhost` are blocked here, with or without a user name before the
+/// host. Pages reach the web by name; `app.fetch` still takes public
+/// addresses. `app:` pages are never matched.
+#[cfg(target_os = "macos")]
+const LOOPBACK_RULES: &str = r#"[
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?localhost\\.?[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?[^/:]*\\.localhost\\.?[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\["},"action":{"type":"block"}}
+]"#;
+
+/// `LOOPBACK_RULES` once compiled (a retained WKContentRuleList), else 0.
+#[cfg(target_os = "macos")]
+static RULES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_os = "macos")]
+static COMPILING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts compiling `LOOPBACK_RULES` unless that is under way or done (main
+/// thread). When WebKit can't, it tries again a few seconds later; when
+/// they arrive late, the pages already open get them (`rules_arrived`).
+#[cfg(target_os = "macos")]
+unsafe fn compile_rules() {
+    use block2::RcBlock;
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use std::sync::atomic::Ordering;
+    if RULES.load(Ordering::SeqCst) != 0 || COMPILING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // A store of its own, in temp: nothing kept in the person's Library.
+    let dir = std::env::temp_dir().join("openvaffel-rules");
+    let _ = std::fs::create_dir_all(&dir);
+    let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: ns(&dir.to_string_lossy())];
+    let store: *mut AnyObject = msg_send![class!(WKContentRuleListStore), storeWithURL: url];
+    if store.is_null() {
+        COMPILING.store(false, Ordering::SeqCst);
+        return retry_rules();
+    }
+    let done = RcBlock::new(move |list: *mut AnyObject, _err: *mut AnyObject| {
+        COMPILING.store(false, Ordering::SeqCst);
+        if list.is_null() {
+            eprintln!("the loopback rules didn't compile; trying again");
+            return retry_rules();
+        }
+        let _: *mut AnyObject = msg_send![list, retain];
+        RULES.store(list as usize, Ordering::SeqCst);
+        rules_arrived();
+    });
+    let _: () = msg_send![store, compileContentRuleListForIdentifier: ns("loopback"), encodedContentRuleList: ns(LOOPBACK_RULES), completionHandler: &*done];
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn ns(s: &str) -> *mut objc2::runtime::AnyObject {
+    use objc2::{class, msg_send};
+    let c = std::ffi::CString::new(s).unwrap_or_default();
+    msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
+}
+
+#[cfg(target_os = "macos")]
+fn retry_rules() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if let Some(app) = GATE_APP.get() {
+            let _ = app.run_on_main_thread(|| unsafe { compile_rules() });
+        }
+    });
+}
+
+/// The rules came after pages had opened: those pages get them, and an
+/// app's page loads again (it was given no web until now, `page_web`).
+#[cfg(target_os = "macos")]
+fn rules_arrived() {
+    let Some(app) = GATE_APP.get() else { return };
+    let manager = app.try_state::<App>().is_some_and(|me| me.manager);
+    for (label, w) in app.webviews() {
+        let page = label == "app" || (label == "main" && !manager);
+        let _ = w.with_webview(move |p| unsafe {
+            use objc2::{msg_send, runtime::AnyObject};
+            let view = p.inner().cast::<AnyObject>();
+            if view.is_null() {
+                return;
+            }
+            let cfg: *mut AnyObject = msg_send![view, configuration];
+            if let Some(cfg) = cfg.as_ref() {
+                use_loopback_rules(cfg);
+            }
+            if page {
+                let _: () = msg_send![view, reload];
+            }
+        });
+    }
+}
+
+/// The compiled rules, if they are there. The first ask starts compiling and
+/// waits for WebKit (up to 3 s, on the main thread), so the first page
+/// already has them.
+#[cfg(target_os = "macos")]
+unsafe fn loopback_rules() -> Option<*mut objc2::runtime::AnyObject> {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use std::sync::atomic::Ordering;
+    static WAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let got = || RULES.load(Ordering::SeqCst);
+    if got() == 0 && objc2::MainThreadMarker::new().is_some() {
+        compile_rules();
+        if !WAITED.swap(true, Ordering::SeqCst) {
+            let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while got() == 0 && std::time::Instant::now() < until {
+                let soon: *mut AnyObject =
+                    msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01f64];
+                let _: bool =
+                    msg_send![run_loop, runMode: ns("kCFRunLoopDefaultMode"), beforeDate: soon];
+            }
+        }
+    }
+    (got() != 0).then_some(got() as *mut AnyObject)
+}
+
+/// Whether WebKit here can send a page's requests through a proxy (macOS 14
+/// on: `WKWebsiteDataStore.proxyConfigurations` and Network's proxy calls).
+#[cfg(target_os = "macos")]
+fn proxy_api() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| unsafe {
+        use objc2::{class, msg_send, sel};
+        use std::ffi::{c_char, c_int, c_void};
+        extern "C" {
+            fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        let can: bool = msg_send![class!(WKWebsiteDataStore), instancesRespondToSelector: sel!(setProxyConfigurations:)];
+        let net = dlopen(c"/System/Library/Frameworks/Network.framework/Network".as_ptr(), 1);
+        can && !net.is_null()
+            && !dlsym(net, c"nw_endpoint_create_host".as_ptr()).is_null()
+            && !dlsym(net, c"nw_proxy_config_create_http_connect".as_ptr()).is_null()
+    })
+}
+
+/// What an app's page may reach of the web itself (`serve::policy`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PageWeb {
+    /// Nothing: an app without the internet.
+    Off,
+    /// Pictures, fonts, styles and media by https only. On a Mac without a
+    /// proxy for pages (before macOS 14) the page's own requests would go
+    /// straight to whatever a name points at, this computer included, and
+    /// could read the answer: it fetches with `app.fetch`, which checks
+    /// every address, and has no live feeds (wss) of its own. Pictures and
+    /// the like still go straight to the address a name gives. (Only a Mac
+    /// ever needs it.)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Pictures,
+    /// Through the gate (any https and wss).
+    On,
+}
+
+/// What a page may reach when its app has the internet (`network`): on a
+/// Mac only once the rules are in place (until then, nothing), and without
+/// fetches of its own where WebKit has no proxy for pages.
+pub(crate) fn page_web(network: bool) -> PageWeb {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::Ordering;
+        if !network || RULES.load(Ordering::SeqCst) == 0 {
+            return PageWeb::Off;
+        }
+        if !proxy_api() {
+            return PageWeb::Pictures;
+        }
+        PageWeb::On
+    }
+    #[cfg(not(target_os = "macos"))]
+    if network {
+        PageWeb::On
+    } else {
+        PageWeb::Off
+    }
+}
+
+/// Adds the loopback rules to a configuration's pages (once).
+#[cfg(target_os = "macos")]
+unsafe fn use_loopback_rules(cfg: &objc2::runtime::AnyObject) {
+    use objc2::{msg_send, runtime::AnyObject};
+    if let Some(rules) = loopback_rules() {
+        let ucc: *mut AnyObject = msg_send![cfg, userContentController];
+        if !ucc.is_null() {
+            let _: () = msg_send![ucc, removeContentRuleList: rules];
+            let _: () = msg_send![ucc, addContentRuleList: rules];
+        }
+    }
+}
+
 /// A configuration whose first page starts with the extras set for the
 /// app's answer (`web_extras`), so it loads once. None off the main thread
 /// (the page's start then sets them, reloading once).
@@ -136,6 +492,8 @@ pub(crate) fn no_peers_config(
                 mtm,
             ));
         }
+        use_gate(&cfg.websiteDataStore());
+        use_loopback_rules(&cfg);
         Some(cfg)
     }
 }
@@ -176,7 +534,21 @@ pub(crate) fn peer_connections(w: &impl PageView, on: bool) {
             msg_send![cfg, preferences]
         };
         if let Some(prefs) = prefs.as_ref() {
-            if web_extras(prefs, on) {
+            let mut changed = web_extras(prefs, on);
+            // Rules not there yet (WebKit was slow or failed): they come to
+            // this page too when they do.
+            compile_rules();
+            // A page made without our configuration (off the main thread,
+            // `no_peers_config`): the gate and the rules now, and a fresh
+            // page under them.
+            let store: *mut AnyObject = msg_send![cfg, websiteDataStore];
+            if let Some(store) = store.as_ref() {
+                if use_gate(store) {
+                    use_loopback_rules(&*cfg);
+                    changed = true;
+                }
+            }
+            if changed {
                 let _: () = msg_send![view, reload];
             }
         }
@@ -313,6 +685,85 @@ pub(crate) const LINE: &str = "Connect to the internet";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a proxy for pages, a page keeps pictures, fonts and media but
+    /// fetches nothing itself; and until the rules are in place it has no web.
+    #[test]
+    fn a_page_reaches_the_web_only_where_it_is_checked() {
+        let p = crate::serve::policy_for(PageWeb::Pictures);
+        let part = |name: &str| {
+            p.split(';')
+                .map(str::trim)
+                .find(|d| d.starts_with(name))
+                .unwrap()
+                .to_string()
+        };
+        for d in ["connect-src", "default-src"] {
+            assert!(
+                !part(d).contains("https:") && !part(d).contains("wss:"),
+                "{d}"
+            );
+        }
+        for d in ["img-src", "font-src", "style-src", "media-src"] {
+            assert!(part(d).contains("https:"), "{d}");
+        }
+        assert!(part("form-action").contains("'none'"));
+        assert!(crate::serve::policy_for(PageWeb::On).contains("wss:"));
+        assert_eq!(page_web(false), PageWeb::Off);
+        // No rules compiled in a test run: a Mac page waits for them.
+        #[cfg(target_os = "macos")]
+        assert_eq!(page_web(true), PageWeb::Off);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(page_web(true), PageWeb::On);
+    }
+
+    /// Every run gets the same start but its own gate: runs that go side
+    /// by side keep their own browser data, and media still plays at once.
+    #[test]
+    fn side_by_side_runs_keep_their_own_browser_data() {
+        assert!(browser_args().contains("--autoplay-policy=no-user-gesture-required"));
+        let base = std::env::temp_dir().join(format!("ov-profiles-{}", std::process::id()));
+        // A run that has ended leaves its folder; a run still going keeps it.
+        let mut gone = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit"])
+                .spawn()
+        } else {
+            std::process::Command::new("true").spawn()
+        }
+        .unwrap();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        let old = profile_dir(&base, gone_pid);
+        let live = profile_dir(&base, std::process::id());
+        for d in [&old, &live] {
+            std::fs::create_dir_all(d.join("EBWebView")).unwrap();
+        }
+        clear_profiles(&base);
+        assert!(!old.exists());
+        assert!(live.exists());
+        assert_ne!(profile_dir(&base, 1), profile_dir(&base, 2));
+        own_profile();
+        let p = profile().unwrap();
+        assert!(p.ends_with(std::process::id().to_string()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_loopback_rules_are_a_rule_list() {
+        let v: Value = serde_json::from_str(LOOPBACK_RULES).unwrap();
+        let rules = v.as_array().unwrap();
+        assert_eq!(rules.len(), 4);
+        for r in rules {
+            let f = r["trigger"]["url-filter"].as_str().unwrap();
+            // Only the page's own web requests, never its app: pages; and
+            // no alternation, which WebKit's rule lists can't read.
+            assert!(f.starts_with("^[hw][a-z]*://([^/@]*@)?"), "{f}");
+            assert!(!f.contains('|'), "{f}");
+            assert_eq!(r["action"]["type"], "block");
+        }
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oa-net-{name}-{}", std::process::id()));
@@ -492,6 +943,10 @@ mod fetch_tests {
         assert_eq!(net_state(&dir), Grant::Yes);
         std::fs::write(dir.join("version.json"), r#"{"t":2}"#).unwrap();
         assert_eq!(net_state(&dir), Grant::Stale);
+        // So the page's requests are refused until it's allowed again.
+        assert!(fetch_gate(true, net_state(&dir) == Grant::Yes).is_err());
+        set_net(&dir, true).unwrap();
+        assert!(fetch_gate(true, net_state(&dir) == Grant::Yes).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

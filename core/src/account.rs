@@ -6,6 +6,7 @@
 //! OpenVaffel's model, to publish, and for Pro.
 //!
 //! Signing in: an email gets a six-digit code, and the code gets a session.
+//! Or Google or Apple, in the system browser (`oauth_begin`, `oauth_redeem`).
 //! The session is kept in the OS keychain beside the provider keys (`keys`,
 //! item `SESSION_ITEM`), never in a file, a log or a page. It is sent only
 //! to the account server (`base_url`), as `Authorization: Bearer`. Only
@@ -47,9 +48,17 @@ const OUT_FREE: &str = "You've used today's free builds. Get Pro, or use your ow
 const OUT_PRO: &str = "This month's Pro builds are used up. Use your own key until they renew.";
 const FREE_CAP: &str = "Free builds are taken for today. Get Pro, or use your own key.";
 pub const PRO_ONLY: &str = "The best model comes with Pro.";
+/// Pro's builds still going hold the month's room; one ends in minutes.
+const PRO_BUSY: &str = "Too many builds at once. Try again in a few minutes.";
 const UNAVAILABLE: &str =
     "OpenVaffel's model isn't answering right now. Try again in a moment, or use your own key.";
 const UNREACHABLE: &str = "Couldn't reach OpenVaffel. Check your connection and try again.";
+const CODE_SHAPE: &str = "The code is the 6 digits in the email.";
+const SLOW: &str = "OpenVaffel's server is slow to answer right now.";
+/// How long a look (a GET: the account, the models, the sign-in choices)
+/// may take: someone is waiting at Build. Sending (sign-in, publish) keeps
+/// the minute.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(15);
 const UNREADABLE: &str = "OpenVaffel's server sent an answer that couldn't be read.";
 
 /// The account server's address: `OPENVAFFEL_ACCOUNT_URL` if set (checked
@@ -168,18 +177,33 @@ pub trait Vault {
     }
 }
 
-/// The OS keychain, under this setup's own service (`keys::get_own`).
+/// The OS keychain, under this setup's own service (`keys::get_own`), in
+/// the item for the account server in use (`session_item`).
 pub struct Keychain;
 
 impl Vault for Keychain {
     fn get(&self) -> Option<String> {
-        crate::keys::get_own(SESSION_ITEM).filter(|s| valid_session(s))
+        crate::keys::get_own(&session_item(&base_url().ok()?)).filter(|s| valid_session(s))
     }
     fn set(&self, session: &str) -> Result<()> {
-        crate::keys::set(SESSION_ITEM, session)
+        crate::keys::set(&session_item(&base_url()?), session)
     }
     fn remove(&self) {
-        crate::keys::remove(SESSION_ITEM)
+        if let Ok(base) = base_url() {
+            crate::keys::remove_own(&session_item(&base))
+        }
+    }
+}
+
+/// The keychain item for a session with the server at `base`. Another server
+/// (`OPENVAFFEL_ACCOUNT_URL`, a test or one being built) has an item of its
+/// own: OpenVaffel's session is never sent to it, and its "signed out" never
+/// forgets OpenVaffel's.
+pub fn session_item(base: &str) -> String {
+    if base == DEFAULT_URL {
+        SESSION_ITEM.into()
+    } else {
+        format!("{SESSION_ITEM} ({base})")
     }
 }
 
@@ -195,6 +219,7 @@ fn valid_session(s: &str) -> bool {
 pub struct Server {
     base: String,
     agent: ureq::Agent,
+    look_timeout: Duration,
 }
 
 impl Server {
@@ -213,7 +238,11 @@ impl Server {
             .max_redirects(0)
             .build()
             .into();
-        Ok(Server { base, agent })
+        Ok(Server {
+            base,
+            agent,
+            look_timeout: LOOK_TIMEOUT,
+        })
     }
 
     /// Where OpenVaffel's model answers (OpenAI-compatible).
@@ -221,26 +250,36 @@ impl Server {
         format!("{}/v1", self.base)
     }
 
-    /// One call: the answer's JSON, or a `Refusal`.
+    /// One call: the answer's JSON, or a `Refusal`. A GET is a look, with
+    /// the shorter timeout; POST and PUT send `body` (an empty object if
+    /// none); DELETE sends none.
     fn call(
         &self,
-        put: bool,
+        method: Method,
         path: &str,
         session: Option<&str>,
         body: Option<Value>,
     ) -> Result<Value> {
         let url = format!("{}{path}", self.base);
         let auth = session.map(|s| format!("Bearer {s}"));
-        let sent = match body {
-            None => {
-                let mut r = self.agent.get(&url);
+        let sent = match method {
+            Method::Get | Method::Delete => {
+                let mut r = if method == Method::Get {
+                    self.agent
+                        .get(&url)
+                        .config()
+                        .timeout_global(Some(self.look_timeout))
+                        .build()
+                } else {
+                    self.agent.delete(&url)
+                };
                 if let Some(a) = &auth {
                     r = r.header("authorization", a);
                 }
                 r.call()
             }
-            Some(body) => {
-                let mut r = if put {
+            Method::Post | Method::Put => {
+                let mut r = if method == Method::Put {
                     self.agent.put(&url)
                 } else {
                     self.agent.post(&url)
@@ -248,10 +287,13 @@ impl Server {
                 if let Some(a) = &auth {
                     r = r.header("authorization", a);
                 }
-                r.send_json(body)
+                r.send_json(body.unwrap_or_else(|| json!({})))
             }
         };
-        let mut res = sent.map_err(|_| Refusal::new("unreachable", UNREACHABLE))?;
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::Timeout(_) => Refusal::new("unreachable", SLOW),
+            _ => Refusal::new("unreachable", UNREACHABLE),
+        })?;
         let status = res.status().as_u16();
         let answer: Value = res.body_mut().read_json().unwrap_or(Value::Null);
         if status == 200 {
@@ -261,8 +303,107 @@ impl Server {
     }
 
     fn post(&self, path: &str, session: Option<&str>, body: Value) -> Result<Value> {
-        self.call(false, path, session, Some(body))
+        self.call(Method::Post, path, session, Some(body))
     }
+
+    fn get(&self, path: &str, session: Option<&str>) -> Result<Value> {
+        self.call(Method::Get, path, session, None)
+    }
+
+    /// Sends a `multipart/form-data` body (`Form`) with the session, with
+    /// time for a large file: the answer's JSON (200 or 201), or a `Refusal`.
+    fn upload(&self, path: &str, session: &str, form: &Form) -> Result<Value> {
+        let sent = self
+            .agent
+            .post(&format!("{}{path}", self.base))
+            .config()
+            .timeout_global(Some(UPLOAD_TIMEOUT))
+            .build()
+            .header("authorization", &format!("Bearer {session}"))
+            .header(
+                "content-type",
+                &format!("multipart/form-data; boundary={}", form.boundary),
+            )
+            .send(&form.body[..]);
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::Timeout(_) => Refusal::new("unreachable", SLOW),
+            _ => Refusal::new("unreachable", UNREACHABLE),
+        })?;
+        let status = res.status().as_u16();
+        let answer: Value = res.body_mut().read_json().unwrap_or(Value::Null);
+        if status == 200 || status == 201 {
+            return Ok(answer);
+        }
+        Err(Refusal::from_answer(status, &answer).into())
+    }
+}
+
+/// How long sending an app to the Gallery may take: its file is up to 25 MB.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// A `multipart/form-data` body and the boundary between its parts.
+struct Form {
+    boundary: String,
+    body: Vec<u8>,
+}
+
+/// One part of a form: a text field, or a file with its name and type.
+enum Part<'a> {
+    Text(&'a str, &'a str),
+    File(&'a str, &'a str, &'a str, &'a [u8]),
+}
+
+impl Form {
+    /// The parts, in order, between a random boundary that none of them holds.
+    fn new(parts: &[Part]) -> Result<Form> {
+        let holds = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        for _ in 0..4 {
+            let boundary = format!("openvaffel-{}", random_token(18)?);
+            let mark = format!("--{boundary}");
+            let clash = parts.iter().any(|p| match p {
+                Part::Text(_, v) => v.contains(&mark),
+                Part::File(_, _, _, b) => holds(b, mark.as_bytes()),
+            });
+            if clash {
+                continue;
+            }
+            let mut body = Vec::new();
+            for p in parts {
+                body.extend_from_slice(format!("{mark}\r\n").as_bytes());
+                match p {
+                    Part::Text(name, value) => {
+                        body.extend_from_slice(
+                            format!("content-disposition: form-data; name=\"{name}\"\r\n\r\n")
+                                .as_bytes(),
+                        );
+                        body.extend_from_slice(value.as_bytes());
+                    }
+                    Part::File(name, file, kind, bytes) => {
+                        body.extend_from_slice(
+                            format!("content-disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\ncontent-type: {kind}\r\n\r\n")
+                                .as_bytes(),
+                        );
+                        body.extend_from_slice(bytes);
+                    }
+                }
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(format!("{mark}--\r\n").as_bytes());
+            return Ok(Form { boundary, body });
+        }
+        Err(anyhow!(
+            "This computer couldn't make a secure random number."
+        ))
+    }
+}
+
+/// How a call to the account server asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
 }
 
 /// What the app shows of an account (`GET /v1/account`).
@@ -277,7 +418,37 @@ pub struct Summary {
     pub plan: String,
     #[serde(default)]
     pub past_due: bool,
+    /// Pro set to cancel: when it ends (Unix milliseconds); None while it
+    /// renews, and on Free.
+    #[serde(default)]
+    pub cancels_at: Option<i64>,
     pub left: Left,
+    /// Pro's builds this period; None on Free, or from a server from
+    /// before Pro counted builds.
+    #[serde(default)]
+    pub pro_builds: Option<ProBuilds>,
+}
+
+/// Pro's builds as the server counts them. Each part may be missing (null,
+/// or an older server), so none of it is required.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProBuilds {
+    /// Builds left this period, of `of`.
+    #[serde(default)]
+    pub left: Option<i64>,
+    #[serde(default)]
+    pub of: Option<i64>,
+    /// Of those, how many may still use the best model, of `best_of`.
+    #[serde(default)]
+    pub best_left: Option<i64>,
+    #[serde(default)]
+    pub best_of: Option<i64>,
+    /// The model the next build gets (None once none are left).
+    #[serde(default)]
+    pub next_model: Option<String>,
+    /// When the period ends and its builds come back (Unix milliseconds).
+    #[serde(default)]
+    pub period_end: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -338,18 +509,21 @@ pub fn verify(
     email: &str,
     code: &str,
 ) -> Result<(Summary, bool)> {
+    // Only the digits ("381 122" pasted); anything else is never sent, as
+    // each try sent counts against the few the server allows.
+    let code: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(anyhow!(CODE_SHAPE));
+    }
     let v = server.post(
         "/v1/auth/verify",
         None,
-        json!({ "email": email.trim(), "code": code.trim() }),
+        json!({ "email": email.trim(), "code": code }),
     )?;
-    let session = v["session"]
-        .as_str()
-        .filter(|s| valid_session(s))
-        .ok_or_else(|| anyhow!(UNREADABLE))?;
-    let account = summary_in(v["account"].clone())?;
-    vault.set(session)?;
-    Ok((account, v["created"].as_bool().unwrap_or(false)))
+    keep_session(vault, v)
 }
 
 /// Runs `f` with the kept session. None when there is none, or when the
@@ -373,9 +547,7 @@ fn need_session<T>(r: Result<Option<T>>) -> Result<T> {
 
 /// The account, or None when signed out.
 pub fn summary(server: &Server, vault: &dyn Vault) -> Result<Option<Summary>> {
-    signed(vault, |s| {
-        summary_in(server.call(false, "/v1/account", Some(s), None)?)
-    })
+    signed(vault, |s| summary_in(server.get("/v1/account", Some(s))?))
 }
 
 /// Sets the name, and the handle (once).
@@ -387,12 +559,12 @@ pub fn set_profile(
 ) -> Result<Summary> {
     need_session(signed(vault, |s| {
         let body = json!({ "name": name.trim(), "handle": handle.trim().trim_start_matches('@') });
-        summary_in(server.call(true, "/v1/profile", Some(s), Some(body))?)
+        summary_in(server.call(Method::Put, "/v1/profile", Some(s), Some(body))?)
     }))
 }
 
 /// What signing out says when the server couldn't be told.
-pub const SIGNED_OUT_HERE: &str = "Signed out here. We couldn't reach the server, so other sessions stay signed in until it ends.";
+pub const SIGNED_OUT_HERE: &str = "Signed out on this computer. We couldn't reach OpenVaffel, so this sign-in stays valid there until it ends.";
 
 /// Ends the session on the server and forgets it here, either way.
 /// Returns whether the server ended it (false: it couldn't be reached, or
@@ -409,26 +581,62 @@ pub fn sign_out(server: &Server, vault: &dyn Vault) -> bool {
     }
 }
 
+/// The answer's `url`, if it is one to give the browser: `https://`, of a
+/// sane length, with no spaces or control characters.
+fn browser_url(v: &Value) -> Result<String> {
+    v["url"]
+        .as_str()
+        .filter(|u| {
+            u.starts_with("https://")
+                && u.len() <= 2000
+                && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!(UNREADABLE))
+}
+
 /// A Paddle checkout for Pro: its `https://` address, for the browser.
 pub fn checkout(server: &Server, vault: &dyn Vault) -> Result<String> {
     need_session(signed(vault, |s| {
-        let v = server.post("/v1/checkout", Some(s), json!({}))?;
-        v["url"]
-            .as_str()
-            .filter(|u| {
-                u.starts_with("https://")
-                    && u.len() <= 2000
-                    && !u.chars().any(|c| c.is_whitespace() || c.is_control())
-            })
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!(UNREADABLE))
+        browser_url(&server.post("/v1/checkout", Some(s), json!({}))?)
     }))
+}
+
+/// Paddle's customer portal for the account (cancel Pro, change the card,
+/// see invoices): its `https://` address, for the browser.
+pub fn billing_portal(server: &Server, vault: &dyn Vault) -> Result<String> {
+    need_session(signed(vault, |s| {
+        browser_url(&server.post("/v1/billing/portal", Some(s), json!({}))?)
+    }))
+}
+
+/// The server's code for an account that can't be deleted while Pro still
+/// renews (`DELETE /v1/account`).
+pub const CANCEL_PRO_FIRST: &str = "cancel_pro_first";
+
+/// Deletes the account on the server; once it is gone, its session is
+/// forgotten here too. A refusal (Pro still renewing: `CANCEL_PRO_FIRST`)
+/// or not reaching the server keeps the session: the account is still
+/// there.
+pub fn delete_account(server: &Server, vault: &dyn Vault) -> Result<()> {
+    need_session(signed(vault, |s| {
+        server.call(Method::Delete, "/v1/account", Some(s), None)?;
+        vault.forget(s);
+        Ok(())
+    }))
+}
+
+/// Whether `e` is the server refusing to delete the account until Pro is
+/// cancelled.
+pub fn is_cancel_pro_first(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refusal>()
+        .is_some_and(|r| r.code == CANCEL_PRO_FIRST)
 }
 
 /// The model tiers this account may use, or None when signed out.
 pub fn models(server: &Server, vault: &dyn Vault) -> Result<Option<Vec<String>>> {
     signed(vault, |s| {
-        let v = server.call(false, "/v1/models", Some(s), None)?;
+        let v = server.get("/v1/models", Some(s))?;
         Ok(v["data"]
             .as_array()
             .into_iter()
@@ -441,7 +649,7 @@ pub fn models(server: &Server, vault: &dyn Vault) -> Result<Option<Vec<String>>>
 /// Whether the session's account is on Pro (false if that can't be told).
 pub fn is_pro(session: &str) -> bool {
     Server::current()
-        .and_then(|s| summary_in(s.call(false, "/v1/account", Some(session), None)?))
+        .and_then(|s| summary_in(s.get("/v1/account", Some(session))?))
         .is_ok_and(|a| a.pro())
 }
 
@@ -494,12 +702,96 @@ pub fn get_app<T>(
         .ok()
         .filter(|e| e.valid() && e.id == id)
         .ok_or_else(|| {
-            anyhow!("Explore sent a listing that isn't valid, so nothing was installed.")
+            anyhow!("The Gallery sent a listing that isn't valid, so nothing was installed.")
         })?;
     if shown.is_some_and(|s| !s.covers(&entry)) {
         return Ok(Gate::Changed(Box::new(entry)));
     }
     install(&entry).map(Gate::Done)
+}
+
+/// An app as the Gallery's review queue takes it (`POST /v1/apps`): its
+/// listing, the `.vaffel` that Share makes, its icon and a screenshot.
+#[derive(Debug, Clone)]
+pub struct Submission {
+    /// The listing's id, which stays the maker's for good.
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub category: String,
+    pub licence: String,
+    /// The Gallery app this one was got from, if any.
+    pub remixed_from: Option<String>,
+    pub file: Vec<u8>,
+    pub icon: String,
+    /// PNG or JPEG.
+    pub screenshot: Vec<u8>,
+}
+
+/// What publishing came to. Signed out, or with no name and @handle yet,
+/// nothing was sent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Published {
+    NeedsSignIn,
+    NeedsProfile,
+    /// Sent: it waits for review. `submission` is the queue's id for it.
+    Waiting {
+        app: String,
+        submission: String,
+    },
+}
+
+/// Sends `s` for review. The permissions are left to the server, which
+/// reads them from the code.
+pub fn publish(server: &Server, vault: &dyn Vault, s: &Submission) -> Result<Published> {
+    let sha = openvaffel_platform::sha256(&s.file);
+    let shot = if s.screenshot.starts_with(&[0xff, 0xd8, 0xff]) {
+        ("shot.jpg", "image/jpeg")
+    } else {
+        ("shot.png", "image/png")
+    };
+    let mut parts = vec![
+        Part::Text("id", &s.id),
+        Part::Text("name", &s.name),
+        Part::Text("tagline", &s.tagline),
+        Part::Text("description", &s.description),
+        Part::Text("category", &s.category),
+        Part::Text("licence", &s.licence),
+        Part::Text("sha256", &sha),
+    ];
+    if let Some(r) = &s.remixed_from {
+        parts.push(Part::Text("remixed_from", r));
+    }
+    parts.extend([
+        Part::File("file", "app.vaffel", "application/octet-stream", &s.file),
+        Part::File("icon", "icon.svg", "image/svg+xml", s.icon.as_bytes()),
+        Part::File("screenshot", shot.0, shot.1, &s.screenshot),
+    ]);
+    let form = Form::new(&parts)?;
+    match signed(vault, |session| server.upload("/v1/apps", session, &form)) {
+        Ok(None) => Ok(Published::NeedsSignIn),
+        Ok(Some(v)) => {
+            let text = |k: &str| v[k].as_str().map(str::to_string);
+            match (text("app"), text("submission")) {
+                (Some(app), Some(submission)) => Ok(Published::Waiting { app, submission }),
+                _ => Err(anyhow!(UNREADABLE)),
+            }
+        }
+        Err(e)
+            if e.downcast_ref::<Refusal>()
+                .is_some_and(|r| r.code == "profile_needed") =>
+        {
+            Ok(Published::NeedsProfile)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The account's own Gallery apps and what it sent (`GET /v1/apps/mine`),
+/// or None when signed out.
+pub fn my_apps(server: &Server, vault: &dyn Vault) -> Result<Option<Value>> {
+    signed(vault, |s| server.get("/v1/apps/mine", Some(s)))
 }
 
 /// What the builder says when OpenVaffel's model refuses a call. `pro`
@@ -514,6 +806,7 @@ pub fn model_refusal(status: u16, answer: &Value, pro: impl FnOnce() -> bool) ->
         ("out_of_credits", _) => if pro() { OUT_PRO } else { OUT_FREE }.into(),
         ("free_cap", _) => FREE_CAP.into(),
         ("pro_only", _) => PRO_ONLY.into(),
+        ("pro_busy", _) => PRO_BUSY.into(),
         ("model_unavailable", _) | (_, 500..=599) => UNAVAILABLE.into(),
         _ => said(answer).unwrap_or_else(|| format!("OpenVaffel's model answered {status}.")),
     }
@@ -554,6 +847,243 @@ pub fn provider() -> crate::model::Provider {
     }
 }
 
+// ---- Signing in with Google or Apple ------------------------------------------
+//
+// The system browser, never a web view (RFC 8252). `oauth_begin` makes a
+// random verifier and state, kept only in this process (the Helper), and
+// the address to open: the server's `/v1/oauth/<provider>/start` with the
+// verifier's S256 challenge. The server signs the person in with the
+// provider and sends the browser on to `openvaffel://signin?code=…&state=…`.
+// That link reaches OpenVaffel's window like any other; `oauth_finish` takes
+// it only when a sign-in is waiting here and the state is that one's, then
+// trades the code and the verifier for a session at `/v1/oauth/redeem`.
+// Any page can fire such a link: without the verifier its code is no use,
+// and a link with some other state is ignored without ending the sign-in
+// that is waiting.
+
+/// The providers the app knows, in the order their buttons show.
+pub const OAUTH_PROVIDERS: [&str; 2] = ["google", "apple"];
+
+/// How long a sign-in waits for the browser (the server's flow lasts as long).
+pub const OAUTH_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// A sign-in waiting for the browser to come back.
+pub struct OAuthPending {
+    provider: &'static str,
+    verifier: String,
+    state: String,
+    started: std::time::Instant,
+}
+
+impl OAuthPending {
+    /// "google" or "apple".
+    pub fn provider(&self) -> &'static str {
+        self.provider
+    }
+
+    /// Whether `link_state` is this sign-in's, and it hasn't run out.
+    pub fn expects(&self, link_state: &str) -> bool {
+        !self.expired() && same(self.state.as_bytes(), link_state.as_bytes())
+    }
+
+    /// Waited too long: the server has forgotten it too.
+    pub fn expired(&self) -> bool {
+        self.started.elapsed() >= OAUTH_WAIT
+    }
+}
+
+/// Compared without stopping at the first difference.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// base64url without padding.
+fn b64url(bytes: &[u8]) -> String {
+    openvaffel_platform::base64(bytes)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+/// `n` random bytes from the system's secure generator, base64url.
+fn random_token(n: usize) -> Result<String> {
+    let mut buf = vec![0u8; n];
+    getrandom::fill(&mut buf)
+        .map_err(|_| anyhow!("This computer couldn't make a secure random number."))?;
+    Ok(b64url(&buf))
+}
+
+/// The PKCE S256 challenge of a verifier (RFC 7636).
+pub fn s256(verifier: &str) -> String {
+    use sha2::{Digest, Sha256};
+    b64url(&Sha256::digest(verifier.as_bytes()))
+}
+
+/// The providers the server has set up. Anything going wrong (an older
+/// server, no network) means none: email still works.
+pub fn oauth_providers(server: &Server) -> Vec<String> {
+    let Ok(v) = server.get("/v1/oauth/providers", None) else {
+        return vec![];
+    };
+    OAUTH_PROVIDERS
+        .iter()
+        .filter(|p| {
+            v["providers"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == **p))
+        })
+        .map(|p| p.to_string())
+        .collect()
+}
+
+/// A new sign-in with `provider`: what to keep, and the address for the browser.
+pub fn oauth_begin(server: &Server, provider: &str) -> Result<(OAuthPending, String)> {
+    let Some(provider) = OAUTH_PROVIDERS.iter().copied().find(|p| *p == provider) else {
+        return Err(anyhow!("OpenVaffel can't sign in with {provider}."));
+    };
+    let verifier = random_token(32)?;
+    let state = random_token(24)?;
+    let url = format!(
+        "{}/v1/oauth/{provider}/start?challenge={}&state={state}",
+        server.base,
+        s256(&verifier)
+    );
+    let pending = OAuthPending {
+        provider,
+        verifier,
+        state,
+        started: std::time::Instant::now(),
+    };
+    Ok((pending, url))
+}
+
+/// What `openvaffel://signin?…` says.
+#[derive(Debug, PartialEq)]
+pub enum Returned {
+    /// Signed in at the provider: the one-time code to redeem.
+    Code { code: String, state: String },
+    /// Stopped (`cancelled`, `no_email`, …): `oauth_stopped` says it in words.
+    Stopped { error: String, state: String },
+}
+
+impl Returned {
+    pub fn state(&self) -> &str {
+        match self {
+            Returned::Code { state, .. } | Returned::Stopped { state, .. } => state,
+        }
+    }
+}
+
+/// Why the server may stop a sign-in, as it names them.
+const STOPS: [&str; 7] = [
+    "cancelled",
+    "no_email",
+    "unverified_email",
+    "use_email",
+    "disposable_email",
+    "too_many",
+    "failed",
+];
+
+/// Whether `s` is base64url and `min..=max` long.
+fn b64url_len(s: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Reads a sign-in link: `openvaffel://signin?code=<43>&state=<16-128>`, or
+/// `?error=<known>&state=…`. Its values are base64url or known words, so
+/// nothing in them is decoded; anything else (a second `code`, a `#`, `%`)
+/// is refused. Other names are ignored.
+pub fn parse_signin_link(link: &str) -> Result<Returned> {
+    let bad = || anyhow!("this sign-in link isn't one OpenVaffel made");
+    let scheme = openvaffel_platform::names::LINK_SCHEME;
+    // With or without a `/` before the `?` (some systems add one).
+    let query = [
+        format!("{scheme}://signin?"),
+        format!("{scheme}://signin/?"),
+    ]
+    .iter()
+    .find_map(|prefix| {
+        link.get(..prefix.len())
+            .filter(|p| p.eq_ignore_ascii_case(prefix) && link.len() <= 1024)
+            .map(|_| &link[prefix.len()..])
+    })
+    .ok_or_else(bad)?;
+    let (mut code, mut state, mut error) = (None, None, None);
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').ok_or_else(bad)?;
+        let slot = match k {
+            "code" => &mut code,
+            "state" => &mut state,
+            "error" => &mut error,
+            _ => continue,
+        };
+        if slot.replace(v).is_some() {
+            return Err(bad());
+        }
+    }
+    let state = state
+        .filter(|s| b64url_len(s, 16, 128))
+        .ok_or_else(bad)?
+        .to_string();
+    match (code, error) {
+        (Some(c), None) if b64url_len(c, 43, 43) => Ok(Returned::Code {
+            code: c.into(),
+            state,
+        }),
+        (None, Some(e)) if STOPS.contains(&e) => Ok(Returned::Stopped {
+            error: e.into(),
+            state,
+        }),
+        _ => Err(bad()),
+    }
+}
+
+/// A stopped sign-in with `provider` ("google" or "apple") in words.
+pub fn oauth_stopped(provider: &str, error: &str) -> &'static str {
+    match error {
+        "cancelled" => "Sign-in was cancelled.",
+        "no_email" if provider == "google" => "Google didn't share an email address. Try again, or continue with email.",
+        "no_email" => "Apple didn't share an email address. In your Apple Account settings, stop using Sign in with Apple for OpenVaffel, then try again. Or continue with email.",
+        "unverified_email" => "Google hasn't verified that email address. Verify it with Google, or continue with email.",
+        "use_email" => "This email already has an account. Continue with email to sign in to it.",
+        "disposable_email" => "Throwaway email addresses can't make an account. Use one you keep.",
+        "too_many" => "Too many tries. Wait a while and try again.",
+        _ => "Signing in didn't work. Try again in a moment.",
+    }
+}
+
+/// The code came back for `pending`: the session is kept, and the account
+/// comes back with whether it was made just now. The caller has checked
+/// the link's state with `OAuthPending::expects` and taken the sign-in.
+pub fn oauth_redeem(
+    server: &Server,
+    vault: &dyn Vault,
+    pending: OAuthPending,
+    code: &str,
+) -> Result<(Summary, bool)> {
+    let v = server.post(
+        "/v1/oauth/redeem",
+        None,
+        json!({ "code": code, "verifier": pending.verifier }),
+    )?;
+    keep_session(vault, v)
+}
+
+/// A sign-in's answer (`{session, created, account}`): the session is kept,
+/// never returned.
+fn keep_session(vault: &dyn Vault, v: Value) -> Result<(Summary, bool)> {
+    let session = v["session"]
+        .as_str()
+        .filter(|s| valid_session(s))
+        .ok_or_else(|| anyhow!(UNREADABLE))?;
+    let account = summary_in(v["account"].clone())?;
+    vault.set(session)?;
+    Ok((account, v["created"].as_bool().unwrap_or(false)))
+}
+
 #[cfg(test)]
 pub(crate) mod test_server {
     //! A tiny HTTP server for tests: answers each connection with the next
@@ -570,6 +1100,8 @@ pub(crate) mod test_server {
         /// Header names in lowercase.
         pub headers: Vec<(String, String)>,
         pub body: String,
+        /// The body as it came, byte for byte.
+        pub raw: Vec<u8>,
     }
 
     impl Seen {
@@ -622,6 +1154,7 @@ pub(crate) mod test_server {
                     path,
                     headers,
                     body: String::from_utf8_lossy(&buf).into_owned(),
+                    raw: buf,
                 });
                 let mut w = stream;
                 let _ = write!(
@@ -755,6 +1288,27 @@ mod tests {
         assert_eq!(a.view()["left"], "About 4-5 builds left today");
     }
 
+    /// A code that isn't 6 digits never reaches the server (each try counts there).
+    #[test]
+    fn only_a_six_digit_code_is_sent() {
+        let answer = json!({ "session": SESSION, "created": false, "account": account(None) });
+        let (base, seen) = serve(vec![json_answer(answer)]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        for bad in ["12345", "abcdef", "1234567", "12 34 5", ""] {
+            let e = verify(&server, &vault, "a@b.co", bad).unwrap_err();
+            assert_eq!(e.to_string(), CODE_SHAPE, "{bad}");
+        }
+        assert!(seen.try_recv().is_err());
+        // Pasted with a space or a dash: the digits are sent.
+        verify(&server, &vault, "a@b.co", " 381 122 ").unwrap();
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&r.body).unwrap()["code"],
+            "381122"
+        );
+    }
+
     #[test]
     fn a_strange_session_is_never_kept() {
         let (base, _seen) = serve(vec![json_answer(
@@ -813,6 +1367,7 @@ mod tests {
         assert_eq!(model_refusal(402, &err("free_cap"), never), FREE_CAP);
         assert!(FREE_CAP.contains("today"));
         assert_eq!(model_refusal(403, &err("pro_only"), never), PRO_ONLY);
+        assert_eq!(model_refusal(429, &err("pro_busy"), never), PRO_BUSY);
         assert_eq!(
             model_refusal(502, &err("model_unavailable"), never),
             UNAVAILABLE
@@ -829,6 +1384,7 @@ mod tests {
             OUT_PRO,
             FREE_CAP,
             PRO_ONLY,
+            PRO_BUSY,
             UNAVAILABLE,
             UNREACHABLE,
             UNREADABLE,
@@ -882,6 +1438,23 @@ mod tests {
     #[test]
     fn the_session_is_no_providers_key() {
         assert_eq!(crate::keys::get(SESSION_ITEM), None);
+        assert_eq!(
+            crate::keys::get(&session_item("http://127.0.0.1:8797")),
+            None
+        );
+    }
+
+    /// OpenVaffel's session stays with OpenVaffel's server.
+    #[test]
+    fn another_server_keeps_its_own_session() {
+        assert_eq!(session_item(DEFAULT_URL), SESSION_ITEM);
+        assert_eq!(
+            session_item(&valid_base("https://api.openvaffel.com/").unwrap()),
+            SESSION_ITEM
+        );
+        let local = session_item(&valid_base("http://127.0.0.1:8797").unwrap());
+        assert_eq!(local, "account session (http://127.0.0.1:8797)");
+        assert_ne!(session_item("https://staging.example"), SESSION_ITEM);
     }
 
     #[test]
@@ -932,6 +1505,125 @@ mod tests {
         );
         assert!(checkout(&server, &vault).is_err());
         assert!(checkout(&server, &Memory::default()).is_err());
+    }
+
+    #[test]
+    fn the_billing_portal_is_asked_with_the_session_and_gives_only_an_https_address() {
+        let (base, seen) = serve(vec![
+            json_answer(json!({ "url": "https://customer-portal.paddle.com/cpl_1?token=t" })),
+            json_answer(json!({ "url": "http://customer-portal.paddle.com/cpl_1" })),
+            json_answer(json!({ "url": "https://x.test/a b" })),
+            refusal(
+                404,
+                "no_subscription",
+                "This account has no Pro subscription to manage.",
+            ),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        assert_eq!(
+            billing_portal(&server, &vault).unwrap(),
+            "https://customer-portal.paddle.com/cpl_1?token=t"
+        );
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("POST", "/v1/billing/portal")
+        );
+        assert_eq!(
+            r.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
+        assert!(billing_portal(&server, &vault).is_err());
+        assert!(billing_portal(&server, &vault).is_err());
+        let e = billing_portal(&server, &vault).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "This account has no Pro subscription to manage."
+        );
+        // A refusal keeps the session.
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        // Signed out: nothing is asked.
+        let e = billing_portal(
+            &Server::at("http://127.0.0.1:1").unwrap(),
+            &Memory::default(),
+        )
+        .unwrap_err();
+        assert!(is_signed_out(&e));
+    }
+
+    #[test]
+    fn deleting_the_account_forgets_the_session_only_once_it_is_gone() {
+        let (base, seen) = serve(vec![
+            refusal(
+                409,
+                CANCEL_PRO_FIRST,
+                "Cancel OpenVaffel Pro first, then delete the account.",
+            ),
+            (500, "text/plain", "down".into()),
+            json_answer(json!({ "ok": true })),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        // Pro still renews: refused, said so, and still signed in.
+        let e = delete_account(&server, &vault).unwrap_err();
+        assert!(is_cancel_pro_first(&e));
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("DELETE", "/v1/account")
+        );
+        assert_eq!(
+            r.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
+        assert_eq!(r.body, "");
+        // The server failing: not deleted, not that refusal, still signed in.
+        let e = delete_account(&server, &vault).unwrap_err();
+        assert!(!is_cancel_pro_first(&e));
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        // Deleted: the session goes here too.
+        delete_account(&server, &vault).unwrap();
+        assert_eq!(vault.get(), None);
+    }
+
+    #[test]
+    fn deleting_with_the_server_out_of_reach_keeps_the_session() {
+        let vault = signed_in_vault();
+        let e = delete_account(&Server::at("http://127.0.0.1:1").unwrap(), &vault).unwrap_err();
+        assert!(!is_cancel_pro_first(&e));
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+    }
+
+    #[test]
+    fn deleting_a_session_the_server_already_ended_signs_out_here_and_asks_to_sign_in() {
+        let (base, _seen) = serve(vec![refusal(401, "signed_out", "Sign in.")]);
+        let vault = signed_in_vault();
+        let e = delete_account(&Server::at(&base).unwrap(), &vault).unwrap_err();
+        assert!(is_signed_out(&e));
+        assert_eq!(vault.get(), None);
+        // With no session, nothing is asked.
+        let e = delete_account(&Server::at("http://127.0.0.1:1").unwrap(), &vault).unwrap_err();
+        assert!(is_signed_out(&e));
+    }
+
+    #[test]
+    fn the_summary_says_when_a_cancelled_pro_ends() {
+        let mut v = account(None);
+        assert_eq!(summary_in(v.clone()).unwrap().cancels_at, None);
+        v["plan"] = json!("pro");
+        v["cancels_at"] = json!(1_767_916_800_000_i64);
+        let a = summary_in(v).unwrap();
+        assert_eq!(a.cancels_at, Some(1_767_916_800_000));
+        assert_eq!(
+            a.view()["account"]["cancels_at"],
+            json!(1_767_916_800_000_i64)
+        );
+        // An older server that doesn't send it: None.
+        let mut old = account(None);
+        old.as_object_mut().unwrap().remove("cancels_at");
+        assert_eq!(summary_in(old).unwrap().cancels_at, None);
     }
 
     #[test]
@@ -1046,6 +1738,58 @@ mod tests {
         assert_eq!(a.left_words(), "About 40-50 builds left this month");
     }
 
+    /// A server that takes the connection and never answers: a look gives
+    /// up with plain words instead of a minute's silence.
+    #[test]
+    fn a_slow_server_is_said_plainly_and_soon() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let held = std::thread::spawn(move || {
+            let held: Vec<_> = (0..2).filter_map(|_| listener.accept().ok()).collect();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(held);
+        });
+        let mut server = Server::at(&base).unwrap();
+        assert_eq!(server.look_timeout, LOOK_TIMEOUT);
+        assert!(LOOK_TIMEOUT <= Duration::from_secs(15));
+        server.look_timeout = Duration::from_millis(300);
+        let vault = signed_in_vault();
+        let t = std::time::Instant::now();
+        let e = summary(&server, &vault).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(e.to_string(), SLOW);
+        // Still signed in: slow is not signed out.
+        assert!(vault.get().is_some());
+        assert!(oauth_providers(&server).is_empty());
+        held.join().unwrap();
+    }
+
+    #[test]
+    fn pro_builds_are_read_whole_partly_or_not_at_all() {
+        // Free, and a server from before Pro counted builds: none.
+        let mut v = account(Some("ada"));
+        let a: Summary = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(a.pro_builds, None);
+        v["pro_builds"] = Value::Null;
+        assert_eq!(summary_in(v.clone()).unwrap().pro_builds, None);
+        // Pro, all of it: passed on to the window as it came.
+        v["plan"] = json!("pro");
+        v["pro_builds"] = json!({ "left": 12, "of": 30, "best_left": 3, "best_of": 5,
+            "next_model": "openvaffel-best", "period_end": 1_767_225_600_000u64 });
+        let a = summary_in(v.clone()).unwrap();
+        let p = a.pro_builds.clone().unwrap();
+        assert_eq!(
+            (p.left, p.of, p.best_left, p.best_of),
+            (Some(12), Some(30), Some(3), Some(5))
+        );
+        assert_eq!(p.period_end, Some(1_767_225_600_000));
+        assert_eq!(a.view()["account"]["pro_builds"]["best_of"], json!(5));
+        // Nulls and gaps don't make the account unreadable.
+        v["pro_builds"] = json!({ "left": 0, "of": 30, "next_model": null, "period_end": null });
+        let p = summary_in(v).unwrap().pro_builds.unwrap();
+        assert_eq!((p.left, p.best_left, p.next_model), (Some(0), None, None));
+    }
+
     #[test]
     fn build_ids_are_new_each_time_and_fit_the_header() {
         let (a, b) = (new_build_id(), new_build_id());
@@ -1128,5 +1872,449 @@ mod tests {
         assert!(sign_out(&server, &vault));
         assert_eq!(vault.get(), None);
         assert_eq!(summary(&server, &kept).unwrap(), None);
+    }
+
+    // ---- Google and Apple ----
+
+    #[test]
+    fn pkce_matches_rfc_7636() {
+        assert_eq!(
+            s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+    }
+
+    /// The query of the address `oauth_begin` opens.
+    fn start_query(url: &str) -> (String, String) {
+        let q = url.split_once('?').unwrap().1;
+        let get = |k: &str| {
+            q.split('&')
+                .find_map(|p| p.strip_prefix(&format!("{k}=")))
+                .unwrap()
+                .to_string()
+        };
+        (get("challenge"), get("state"))
+    }
+
+    #[test]
+    fn a_sign_in_starts_with_a_fresh_secret_only_this_app_has() {
+        let server = Server::at("https://api.openvaffel.com").unwrap();
+        let (p1, u1) = oauth_begin(&server, "google").unwrap();
+        let (p2, u2) = oauth_begin(&server, "apple").unwrap();
+        assert!(u1.starts_with("https://api.openvaffel.com/v1/oauth/google/start?challenge="));
+        assert!(u2.starts_with("https://api.openvaffel.com/v1/oauth/apple/start?challenge="));
+        let (c1, s1) = start_query(&u1);
+        let (c2, s2) = start_query(&u2);
+        // The challenge is the verifier's S256; the verifier itself never leaves.
+        assert_eq!(c1, s256(&p1.verifier));
+        assert!(!u1.contains(&p1.verifier));
+        assert_eq!((p1.verifier.len(), s1.len()), (43, 32));
+        assert!(b64url_len(&p1.verifier, 43, 43) && b64url_len(&s1, 32, 32));
+        assert_eq!(p1.state, s1);
+        assert!(p1.verifier != p2.verifier && s1 != s2 && c1 != c2);
+        assert!(oauth_begin(&server, "github").is_err());
+        assert!(oauth_begin(&server, "google/../x").is_err());
+    }
+
+    #[test]
+    fn a_sign_in_takes_only_its_own_state_while_it_waits() {
+        let server = Server::at("https://api.openvaffel.com").unwrap();
+        let (p, _) = oauth_begin(&server, "google").unwrap();
+        let state = p.state.clone();
+        assert!(p.expects(&state));
+        assert!(!p.expects(&state[1..]));
+        assert!(!p.expects(&format!("{}x", &state[..state.len() - 1])));
+        assert!(!p.expects(""));
+        let old = OAuthPending {
+            started: std::time::Instant::now() - OAUTH_WAIT - Duration::from_secs(1),
+            ..p
+        };
+        assert!(!old.expects(&state));
+    }
+
+    #[test]
+    fn reads_only_the_sign_in_links_the_server_makes() {
+        let code = "c".repeat(43);
+        let state = "s".repeat(32);
+        assert_eq!(
+            parse_signin_link(&format!("openvaffel://signin?code={code}&state={state}")).unwrap(),
+            Returned::Code {
+                code: code.clone(),
+                state: state.clone()
+            }
+        );
+        // Order, the scheme's case, and names it doesn't know don't matter.
+        assert_eq!(
+            parse_signin_link(&format!(
+                "OpenVaffel://signin?state={state}&x=1&code={code}"
+            ))
+            .unwrap(),
+            Returned::Code {
+                code: code.clone(),
+                state: state.clone()
+            }
+        );
+        assert!(
+            parse_signin_link(&format!("openvaffel://signin/?code={code}&state={state}")).is_ok()
+        );
+        let stopped = parse_signin_link(&format!(
+            "openvaffel://signin?error=cancelled&state={state}"
+        ))
+        .unwrap();
+        assert_eq!(
+            stopped,
+            Returned::Stopped {
+                error: "cancelled".into(),
+                state: state.clone()
+            }
+        );
+        assert_eq!(stopped.state(), state);
+        for e in STOPS {
+            assert!(
+                parse_signin_link(&format!("openvaffel://signin?error={e}&state={state}")).is_ok()
+            );
+            for p in OAUTH_PROVIDERS {
+                assert!(!oauth_stopped(p, e).contains('—'));
+            }
+        }
+        // Each provider is named only for its own sign-in.
+        assert!(oauth_stopped("google", "no_email").starts_with("Google "));
+        assert!(!oauth_stopped("google", "no_email").contains("Apple"));
+        assert!(oauth_stopped("apple", "no_email").starts_with("Apple "));
+        for bad in [
+            format!("openvaffel://signin?code={code}"),
+            format!("openvaffel://signin?state={state}"),
+            format!("openvaffel://signin?code={code}&error=failed&state={state}"),
+            format!("openvaffel://signin?code={code}&code={code}&state={state}"),
+            format!("openvaffel://signin?code={code}&state={state}&state={state}"),
+            format!("openvaffel://signin?code={}&state={state}", "c".repeat(42)),
+            format!("openvaffel://signin?code={}&state={state}", "c".repeat(44)),
+            format!(
+                "openvaffel://signin?code={}%41&state={state}",
+                "c".repeat(40)
+            ),
+            format!("openvaffel://signin?code={code}&state={}", "s".repeat(15)),
+            format!("openvaffel://signin?code={code}&state={}", "s".repeat(129)),
+            format!("openvaffel://signin?code={code}&state={state}#x"),
+            format!(
+                "openvaffel://signin?code={code}&state={state}&pad={}",
+                "p".repeat(1024)
+            ),
+            format!("openvaffel://signin?error=sure&state={state}"),
+            format!("openvaffel://signin?code&state={state}"),
+            format!("openvaffel://explore/x?code={code}&state={state}"),
+            format!("https://signin?code={code}&state={state}"),
+            "openvaffel://signin".into(),
+        ] {
+            assert!(parse_signin_link(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_code_and_verifier_become_a_kept_session() {
+        let (base, seen) = serve(vec![json_answer(
+            json!({ "session": SESSION, "created": true, "account": account(None) }),
+        )]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        let (p, _) = oauth_begin(&server, "apple").unwrap();
+        let verifier = p.verifier.clone();
+        let (a, created) = oauth_redeem(&server, &vault, p, &"c".repeat(43)).unwrap();
+        assert!(created);
+        assert_eq!(a.email, "a@b.co");
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        assert!(!a.view().to_string().contains(SESSION));
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("POST", "/v1/oauth/redeem")
+        );
+        assert_eq!(r.header("authorization"), None);
+        assert_eq!(
+            serde_json::from_str::<Value>(&r.body).unwrap(),
+            json!({ "code": "c".repeat(43), "verifier": verifier })
+        );
+    }
+
+    #[test]
+    fn a_refused_code_keeps_nothing() {
+        let (base, _seen) = serve(vec![
+            refusal(
+                400,
+                "wrong_verifier",
+                "That sign-in was started somewhere else. Try again.",
+            ),
+            json_answer(
+                json!({ "session": "abc\r\nx: 1", "created": false, "account": account(None) }),
+            ),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        let (p, _) = oauth_begin(&server, "google").unwrap();
+        let e = oauth_redeem(&server, &vault, p, &"c".repeat(43)).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "That sign-in was started somewhere else. Try again."
+        );
+        let (p, _) = oauth_begin(&server, "google").unwrap();
+        assert!(oauth_redeem(&server, &vault, p, &"c".repeat(43)).is_err());
+        assert_eq!(vault.get(), None);
+    }
+
+    #[test]
+    fn the_buttons_are_the_providers_the_server_has_set_up() {
+        let (base, _seen) = serve(vec![
+            json_answer(json!({ "providers": ["apple", "github", 7] })),
+            refusal(401, "signed_out", "Sign in to OpenVaffel to do this."),
+            (200, "text/html", "<html>".into()),
+        ]);
+        let server = Server::at(&base).unwrap();
+        assert_eq!(oauth_providers(&server), ["apple"]);
+        // An older server (signed-out answer for a route it lacks), or nonsense: email only.
+        assert!(oauth_providers(&server).is_empty());
+        assert!(oauth_providers(&server).is_empty());
+    }
+
+    // ---- Publishing to the Gallery ----
+
+    /// One part of a form: its name, file name and type (files only), and bytes.
+    type FormPart = (String, Option<String>, Option<String>, Vec<u8>);
+
+    /// A form's parts as the server's `formData()` reads them.
+    fn parts(seen: &test_server::Seen) -> Vec<FormPart> {
+        let kind = seen.header("content-type").unwrap();
+        let boundary = kind
+            .strip_prefix("multipart/form-data; boundary=")
+            .expect("a multipart body");
+        let mark = format!("--{boundary}");
+        let raw = &seen.raw;
+        let at = |from: usize, needle: &[u8]| {
+            raw[from..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .map(|i| i + from)
+        };
+        let mut out = vec![];
+        let mut i = at(0, mark.as_bytes()).unwrap();
+        assert_eq!(i, 0, "the body starts with the boundary");
+        loop {
+            i += mark.len();
+            if raw[i..].starts_with(b"--\r\n") {
+                assert_eq!(i + 4, raw.len(), "nothing after the last boundary");
+                return out;
+            }
+            assert!(raw[i..].starts_with(b"\r\n"));
+            let head_end = at(i, b"\r\n\r\n").unwrap();
+            let head = String::from_utf8(raw[i + 2..head_end].to_vec()).unwrap();
+            let next = at(head_end, format!("\r\n{mark}").as_bytes()).unwrap();
+            let value = |k: &str| {
+                head.split(&format!("{k}=\""))
+                    .nth(1)
+                    .map(|v| v.split('"').next().unwrap().to_string())
+            };
+            let ty = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-type: "))
+                .map(str::to_string);
+            out.push((
+                value(" name").unwrap(),
+                value("filename"),
+                ty,
+                raw[head_end + 4..next].to_vec(),
+            ));
+            i = next + 2;
+        }
+    }
+
+    fn submission() -> Submission {
+        Submission {
+            id: "tally-ada".into(),
+            name: "Tally".into(),
+            tagline: "Counts things".into(),
+            description: "Taps add one. \"Quotes\" stay.".into(),
+            category: "Life".into(),
+            licence: "MIT".into(),
+            remixed_from: None,
+            // Bytes that look like a boundary line are only bytes.
+            file: b"PK\x03\x04\r\n--openvaffel-x\r\n\x00\xff".to_vec(),
+            icon: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
+            screenshot: b"\x89PNG\r\n\x1a\nrest".to_vec(),
+        }
+    }
+
+    #[test]
+    fn publishing_sends_the_form_the_server_reads() {
+        let (base, seen) = serve(vec![(
+            201,
+            "application/json",
+            json!({ "submission": "a".repeat(24), "app": "tally-ada", "status": "pending" })
+                .to_string(),
+        )]);
+        let server = Server::at(&base).unwrap();
+        let s = submission();
+        let r = publish(&server, &signed_in_vault(), &s).unwrap();
+        assert_eq!(
+            r,
+            Published::Waiting {
+                app: "tally-ada".into(),
+                submission: "a".repeat(24)
+            }
+        );
+        let req = seen.recv().unwrap();
+        assert_eq!(
+            (req.method.as_str(), req.path.as_str()),
+            ("POST", "/v1/apps")
+        );
+        assert_eq!(
+            req.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
+        assert_eq!(
+            req.header("content-length"),
+            Some(req.raw.len().to_string().as_str())
+        );
+        let got = parts(&req);
+        let names: Vec<&str> = got.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "id",
+                "name",
+                "tagline",
+                "description",
+                "category",
+                "licence",
+                "sha256",
+                "file",
+                "icon",
+                "screenshot"
+            ]
+        );
+        let field = |k: &str| {
+            let p = got.iter().find(|p| p.0 == k).unwrap();
+            (p.1.as_deref(), p.2.as_deref(), p.3.as_slice())
+        };
+        let text = |k: &str| {
+            let (file, _, bytes) = field(k);
+            assert_eq!(file, None, "{k} is a text field");
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        assert_eq!(text("id"), "tally-ada");
+        assert_eq!(text("name"), "Tally");
+        assert_eq!(text("tagline"), "Counts things");
+        assert_eq!(text("description"), "Taps add one. \"Quotes\" stay.");
+        assert_eq!(text("category"), "Life");
+        assert_eq!(text("licence"), "MIT");
+        assert_eq!(text("sha256"), openvaffel_platform::sha256(&s.file));
+        assert_eq!(
+            field("file"),
+            (
+                Some("app.vaffel"),
+                Some("application/octet-stream"),
+                &s.file[..]
+            )
+        );
+        assert_eq!(
+            field("icon"),
+            (Some("icon.svg"), Some("image/svg+xml"), s.icon.as_bytes())
+        );
+        assert_eq!(
+            field("screenshot"),
+            (Some("shot.png"), Some("image/png"), &s.screenshot[..])
+        );
+    }
+
+    #[test]
+    fn a_remix_says_where_it_came_from_and_a_jpeg_is_a_jpeg() {
+        let (base, seen) = serve(vec![(
+            201,
+            "application/json",
+            json!({ "submission": "b".repeat(24), "app": "tally-ada" }).to_string(),
+        )]);
+        let mut s = submission();
+        s.remixed_from = Some("tally".into());
+        s.screenshot = b"\xff\xd8\xff\xe0jpeg".to_vec();
+        publish(&Server::at(&base).unwrap(), &signed_in_vault(), &s).unwrap();
+        let got = parts(&seen.recv().unwrap());
+        let p = got.iter().find(|p| p.0 == "remixed_from").unwrap();
+        assert_eq!(p.3, b"tally");
+        let p = got.iter().find(|p| p.0 == "screenshot").unwrap();
+        assert_eq!(
+            (p.1.as_deref(), p.2.as_deref()),
+            (Some("shot.jpg"), Some("image/jpeg"))
+        );
+    }
+
+    #[test]
+    fn publishing_needs_an_account_and_a_name() {
+        // Signed out: nothing is sent.
+        let nowhere = Server::at("http://127.0.0.1:1").unwrap();
+        assert_eq!(
+            publish(&nowhere, &Memory::default(), &submission()).unwrap(),
+            Published::NeedsSignIn
+        );
+        let (base, _seen) = serve(vec![
+            refusal(
+                409,
+                "profile_needed",
+                "Choose a name and a handle before publishing.",
+            ),
+            refusal(401, "signed_out", "Sign in to OpenVaffel to do this."),
+            refusal(
+                400,
+                "bad_listing",
+                "The tagline must be one line of 1 to 100 characters.",
+            ),
+            refusal(
+                403,
+                "id_taken",
+                "That id belongs to another app. Choose another.",
+            ),
+            (500, "text/html", "<html>".into()),
+            json_answer(json!({ "ok": true })),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        assert_eq!(
+            publish(&server, &vault, &submission()).unwrap(),
+            Published::NeedsProfile
+        );
+        // A session that ended: signed out here too.
+        assert_eq!(
+            publish(&server, &vault, &submission()).unwrap(),
+            Published::NeedsSignIn
+        );
+        assert_eq!(vault.get(), None);
+        // Any other refusal is the server's own words.
+        let vault = signed_in_vault();
+        for want in [
+            "The tagline must be one line of 1 to 100 characters.",
+            "That id belongs to another app. Choose another.",
+            "OpenVaffel's server couldn't do that (500). Try again in a moment.",
+            UNREADABLE,
+        ] {
+            let e = publish(&server, &vault, &submission()).unwrap_err();
+            assert_eq!(e.to_string(), want);
+        }
+    }
+
+    #[test]
+    fn my_apps_asks_only_when_signed_in() {
+        let nowhere = Server::at("http://127.0.0.1:1").unwrap();
+        assert_eq!(my_apps(&nowhere, &Memory::default()).unwrap(), None);
+        let mine = json!({ "apps": [], "submissions": [] });
+        let (base, seen) = serve(vec![json_answer(mine.clone())]);
+        let got = my_apps(&Server::at(&base).unwrap(), &signed_in_vault()).unwrap();
+        assert_eq!(got, Some(mine));
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("GET", "/v1/apps/mine")
+        );
+        assert_eq!(
+            r.header("authorization"),
+            Some(format!("Bearer {SESSION}").as_str())
+        );
     }
 }
