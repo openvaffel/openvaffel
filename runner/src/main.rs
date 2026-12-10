@@ -321,6 +321,7 @@ fn main() {
             // unchecked, and nobody is there to have clicked.
             // No browser tabs opened from a check or from the making window.
             let quiet = checking.is_some() || app.state::<App>().making;
+            let downloads_ok = may_download(checking.is_some());
             let (net_nav, net_win) = (me_web.clone(), me_web.clone());
             // OpenVaffel's own window may open its few help links (a new window,
             // like the token page) in the browser; it never navigates away.
@@ -373,8 +374,13 @@ fn main() {
                         install_fx::page_loaded(w.app_handle());
                     }
                 })
-                // Downloads (an app's Export button) land in Downloads.
+                // Downloads (an app's Export button) land in Downloads; never
+                // from the load check, where nobody clicked (as the making
+                // preview, `who::show`).
                 .on_download(move |_w, event| {
+                    if !downloads_ok {
+                        return false;
+                    }
                     if let DownloadEvent::Requested { url, destination } = event {
                         let name = destination
                             .file_name()
@@ -686,9 +692,21 @@ fn main() {
         });
 }
 
+/// Whether a page may save a download: not in the load check, whose page
+/// is unchecked and where nobody is there to have clicked.
+fn may_download(checking: bool) -> bool {
+    !checking
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_load_check_downloads_nothing() {
+        assert!(!may_download(true));
+        assert!(may_download(false));
+    }
 
     #[test]
     fn links_and_shared_files_come_from_the_command_line() {
