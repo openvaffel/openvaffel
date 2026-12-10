@@ -4,8 +4,11 @@
 //! swapped in with one rename. Windows: Setup runs, silently.
 //!
 //! What to install is `core::update`'s to decide (a manifest signed with the
-//! update key); this only installs a file whose bytes the caller's `check`
-//! accepts as it's opened here.
+//! update key); this only installs a file the caller's `check` accepts.
+//! On the Mac the file is checked, then read again by its path to unpack,
+//! so it must sit where only this user can write (core keeps it in a 0700
+//! folder), and the unpacked app is checked again (its signature) before
+//! the swap.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

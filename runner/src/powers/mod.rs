@@ -286,15 +286,15 @@ mod tests {
         let d = tmp("pending");
         let f = d.join("root");
         std::fs::write(f.join("version.json"), r#"{"t":1}"#).unwrap();
-        grant(&f, &[("system", json!(true))]).unwrap();
-        assert_eq!(state(&f, "system"), Grant::Yes);
+        grant(&f, &[("full", json!(true))]).unwrap();
+        assert_eq!(state(&f, "full"), Grant::Yes);
         // A change is waiting: its code runs, and must ask again.
         std::fs::create_dir_all(f.join(".pending/app")).unwrap();
         std::fs::write(f.join(".pending/app/index.html"), "x").unwrap();
-        assert_eq!(state(&f, "system"), Grant::Stale);
+        assert_eq!(state(&f, "full"), Grant::Stale);
         // Discarded: the saved version's grant holds again.
         std::fs::remove_dir_all(f.join(".pending")).unwrap();
-        assert_eq!(state(&f, "system"), Grant::Yes);
+        assert_eq!(state(&f, "full"), Grant::Yes);
     }
 
     /// A grant given while a change is tried belongs to that change: the
@@ -424,7 +424,9 @@ mod tests {
     /// Settled code is read once and then served from the cache; code
     /// whose files are recent is read again every time.
     #[test]
-    fn settled_code_is_hashed_once() {
+    /// Settled code is hashed once and then cached; where the change time
+    /// can't be set back (Unix), the test can only check it's read again.
+    fn code_is_cached_only_once_settled() {
         let f = tmp("settled").join("root");
         std::fs::create_dir_all(f.join("app")).unwrap();
         let index = f.join("app/index.html");

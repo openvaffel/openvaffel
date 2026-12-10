@@ -941,6 +941,10 @@ mod fetch_tests {
         assert_eq!(net_state(&dir), Grant::Yes);
         std::fs::write(dir.join("version.json"), r#"{"t":2}"#).unwrap();
         assert_eq!(net_state(&dir), Grant::Stale);
+        // So the page's requests are refused until it's allowed again.
+        assert!(fetch_gate(true, net_state(&dir) == Grant::Yes).is_err());
+        set_net(&dir, true).unwrap();
+        assert!(fetch_gate(true, net_state(&dir) == Grant::Yes).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
