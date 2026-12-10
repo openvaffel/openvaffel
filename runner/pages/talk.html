@@ -186,8 +186,11 @@ const when = t => { if (!t) return ""; const d = new Date(t * 1000), today = new
 const mins = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 const who = extra => `<div class="who"><svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg><b>OpenVaffel</b>${extra ? " · " + esc(extra) : ""}</div>`;
 const run = req => new Promise(async res => {
-  try { const job = await oa.start(req); const tick = async () => { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 400); }; tick(); }
-  catch (e) { res({ error: String(e) }); }
+  try {
+    const job = await oa.start(req);
+    const tick = async () => { try { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 400); } catch (e) { res({ error: "That didn't go through. Try again." }); } };
+    tick();
+  } catch (e) { res({ error: "That didn't go through. Try again." }); }
 });
 const WORKING = ["planning", "building", "checking"];
 // Where a build stands, as the plan counts it ("2 of 5"), the same measure
@@ -199,7 +202,7 @@ const stepOf = m => {
 };
 // An error as the person reads it: an older build may still carry a marker
 // like "[limit] " in front of its words.
-const plainError = e => String(e || "It stopped.").replace(/^\s*\[[a-z_-]+\]\s*/i, "");
+const plainError = e => { const t = String(e || "It stopped.").replace(/^\s*\[[a-z_-]+\]\s*/i, ""); return t.charAt(0).toUpperCase() + t.slice(1); };
 // What it cost and took, without the model's turn count.
 const costLine = (model, minutes, usd) => [model ? modelName(model) : "", minutes != null ? minutes + " min" : "", usd != null ? "$" + Number(usd).toFixed(2) : ""].filter(Boolean).map(esc).join(" · ");
 // Each step's Vaffel has its own colour while it works; done, it's Vaffel yellow.
@@ -314,7 +317,7 @@ function actsHtml(m, busy) {
   if (!S.pending || busy) return "";
   const off = keeping ? " disabled" : "";
   return `<span class="say">${keeping ? (keeping === "keep" ? "Keeping the change…" : "Throwing the change away…") : "Your app is showing a change that isn't kept yet."}</span>`
-    + `<button class="b1" data-act="keep"${off}>Keep change</button><button class="b2" data-act="drop"${off}>Discard</button>`;
+    + `<button class="b1" data-act="keep"${off}>Keep changes</button><button class="b2" data-act="drop"${off}>Discard</button>`;
 }
 function makingHtml(m) {
   let h = "";
@@ -482,6 +485,7 @@ function render() {
   // While it works, counted here (the builder writes its status only between
   // events, so a long reply would stop the clock); once it ends, its own end.
   const el = m && m.started ? Math.max(0, Math.floor((busy ? Date.now() / 1000 : m.now || 0) - m.started)) : 0;
+  if (busy) sendErr = ""; // a new run starts clean
   const hint = $("hint");
   hint.classList.toggle("bad", !!sendErr && !busy);
   hint.textContent = busy ? (stepOf(m) ? "Step " + stepOf(m) + " · " : "Planning · ") + mins(el)
@@ -578,7 +582,7 @@ $("send").onclick = async () => {
     // A change that ran and failed tells its own story in the thread; one
     // that never started (OpenVaffel not answering, say) is told here.
     const ran = S && S.making && (S.making.started || 0) >= sentAt - 2;
-    if (r.done.error && !ran) giveBack(plainError(r.done.error));
+    if (r.done.error && !ran && !/^Stopped/.test(r.done.error)) giveBack(plainError(r.done.error));
     await loadVersions();
   };
   watch();
@@ -601,7 +605,8 @@ window.__oaChose = async (save, name) => {
 const carryOn = async text => {
   if (!text && !S) return;
   $("t").value = ""; $("t").style.height = "auto"; follow = true;
-  try { await oa.carryOn(text); sendErr = ""; } catch (e) { sendErr = plainError(e && e.message || e); render(); }
+  try { await oa.carryOn(text); sendErr = ""; }
+  catch (e) { sendErr = plainError(e && e.message || e); if (text && !$("t").value.trim()) $("t").value = text; render(); }
 };
 $("homeLink").onclick = () => { $("code").classList.remove("on"); setFull(false, true); oa.home(); };
 // Fill the window: the conversation steps aside and the app takes the room.
@@ -623,8 +628,11 @@ $("nameBtn").onclick = e => {
   mn.style.left = r.left + "px"; mn.style.top = (r.bottom + 4) + "px";
   const m = S.making, live = m && (m.phase === "done" || m.phase === "stopped" || m.phase === "failed") && !S.moved && chosenName == null && !discarding;
   mn.querySelector('[data-act="ask-discard"]').hidden = !live;
-  mn.querySelector('[data-act="code"]').hidden = !S.shown || !!S.moved;
-  mn.querySelector(".msep").hidden = !live;
+  const code = !!S.shown && !S.moved;
+  mn.querySelector('[data-act="code"]').hidden = !code;
+  mn.querySelector(".msep").hidden = !(live && code);
+  // Nothing to offer yet (planning, or saved): no empty menu.
+  if (!live && !code) { mn.hidden = true; return; }
   mn.hidden = !mn.hidden;
 };
 document.addEventListener("click", () => { $("menu").hidden = true; }, true);
@@ -645,7 +653,7 @@ document.addEventListener("click", async e => {
     const keep = follow; follow = false; lastSig = ""; render(); follow = keep; opening = null;
     return;
   }
-  const a = e.target.closest("[data-act]"); if (!a) return;
+  const a = e.target.closest("[data-act]"); if (!a || a.disabled) return;
   if (a.dataset.act === "carry-on") return carryOn("");
   if (a.dataset.act === "ask-discard") return oa.ask(false);
   if (a.dataset.act === "restore") {
