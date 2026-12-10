@@ -141,11 +141,17 @@ button,input,textarea{-webkit-appearance:none;appearance:none}
 .opt .tx{min-width:0;display:flex;flex-direction:column}
 .opt b{font-weight:600;font-size:15px;line-height:21px}
 .opt span{color:var(--mute);font-size:13px;line-height:19px}
-.det{margin-top:22px;font-size:13.5px;line-height:20px;min-height:44px}
-.det .dl{color:var(--fg)}.det .dm{color:var(--mute);margin-top:2px}
 .opt.open{border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:0;padding-bottom:17px}
-.ovdrop{margin-top:-10px;padding:4px 20px 18px 56px;border:1.5px solid var(--fg);border-top:0;border-radius:0 0 16px 16px;background:var(--card);display:grid;gap:10px}
-.acrow{display:flex;align-items:center;gap:12px;padding:12px 0 4px;border-top:1px solid var(--line)}
+.drop{margin-top:-10px;padding:4px 20px 18px 56px;font-size:13.5px;line-height:20px;border:1.5px solid var(--fg);border-top:0;border-radius:0 0 16px 16px;background:var(--card);display:grid;gap:10px}
+.acrow{display:flex;align-items:center;gap:12px;padding:12px 0 4px}
+.drop>:first-child{border-top:1px solid var(--line);padding-top:12px}
+.drop .dl{color:var(--fg)}.drop .dm{color:var(--mute);margin-top:2px}
+.drop .cap{margin:6px 0 0}.drop>.cap:first-child{margin-top:0}
+.drop .hint:empty,.drop .row[hidden]{display:none}
+.drop .stack{gap:10px}
+.drop .klist{gap:8px}
+.drop .kl{padding:8px 14px;min-height:48px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+.drop .kl[aria-checked="true"]{border:1.5px solid var(--fg);padding:7.5px 13.5px}
 .acav{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:#F6B93B;color:#2A1D0A;font-weight:600;font-size:14px}
 .actx{flex:1;min-width:0;font-size:13.5px;line-height:20px}.actx .dl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.actx .dm{color:var(--mute)}
 .acbtns{display:flex;gap:8px;flex:none}
@@ -184,7 +190,6 @@ button,input,textarea{-webkit-appearance:none;appearance:none}
 #detKey .field{width:100%;font:400 13.5px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--card)}
 #detKey .field:focus{border-color:var(--accent)}
 #olModel:empty{display:none}
-.det .buttons{margin-top:8px}
 .foot4{display:flex;align-items:center;gap:12px;margin-top:20px}
 .foot4 .msg{margin:0;text-align:left;flex:1;min-width:0}
 .foot4 .go,.foot4 .btn2{flex:none;min-height:38px;padding:0 20px;border-radius:11px;font-size:14px}
@@ -320,7 +325,7 @@ svg.av{border-radius:0}
   <p class="lead2" id="setLead">Which AI should build your apps?</p>
   <div class="opts" id="opts" role="radiogroup" aria-labelledby="setLead">
     <div class="opt" data-v="ov" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Our AI</b><span>Free to start. Sign in with Google, Apple or email.</span></div></div>
-    <div class="ovdrop" id="detOv" hidden>
+    <div class="drop" id="detOv" hidden>
       <div class="acrow" id="acRow"><div class="acav" id="acAv" aria-hidden="true" hidden></div>
         <div class="actx"><div class="dl" id="acNow"></div><div class="dm" id="ovLeft" hidden></div></div>
         <div class="acbtns"><button class="btn2" id="acName" hidden>Choose a name</button><button class="btn2" id="acIn" hidden>Sign in</button><button class="btn2" id="acNew" hidden>Create account</button><button class="btn2" id="acOut" hidden>Sign out</button><button class="btn2" id="acRetry" hidden>Try again</button></div></div>
@@ -330,24 +335,24 @@ svg.av{border-radius:0}
       </div>
     </div>
     <div class="opt" data-v="key" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Your own AI key</b><span>Claude, OpenRouter and others. You pay them.</span></div></div>
-    <div class="opt" data-v="local" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>AI on this computer</b><span>Free and private. Needs Ollama.</span></div></div>
-  </div>
-  <div class="det" id="detKey" hidden>
-    <div class="cap" id="kCap">Your keys</div>
-    <div class="klist" id="cards" role="radiogroup" aria-labelledby="kCap"></div>
-    <div class="cap" id="kAdd">Add a key</div>
-    <div class="stack" id="owKey">
-      <input class="field" id="okKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key from Anthropic, OpenRouter…" aria-labelledby="kAdd">
-      <div class="row" id="okWho" hidden></div>
-      <div class="row" id="okModel" hidden></div>
-      <div class="hint" id="okMsg"></div>
-      <div class="hint"><a id="okWhere" href="https://console.anthropic.com/settings/keys" target="_blank" class="link">Where do I get a key?</a> A Claude or ChatGPT plan is not a key.</div>
+    <div class="drop" id="detKey" hidden>
+      <div class="cap" id="kCap">Your keys</div>
+      <div class="klist" id="cards" role="radiogroup" aria-labelledby="kCap"></div>
+      <div class="cap" id="kAdd">Add a key</div>
+      <div class="stack" id="owKey">
+        <input class="field" id="okKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a key from Anthropic, OpenRouter…" aria-labelledby="kAdd">
+        <div class="row" id="okWho" hidden></div>
+        <div class="row" id="okModel" hidden></div>
+        <div class="hint" id="okMsg"></div>
+        <div class="hint"><a id="okWhere" href="https://console.anthropic.com/settings/keys" target="_blank" class="link">Where do I get a key?</a> A Claude or ChatGPT plan is not a key.</div>
+      </div>
     </div>
-  </div>
-  <div class="det" id="detLocal" hidden>
-    <div class="row"><span class="dl" id="olFound"></span><span id="olModel"></span></div>
-    <div class="dm" id="olNote"></div>
-    <div class="hint" id="olMsg"></div>
+    <div class="opt" data-v="local" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>AI on this computer</b><span>Free and private. Needs Ollama.</span></div></div>
+    <div class="drop" id="detLocal" hidden>
+      <div class="row"><span class="dl" id="olFound"></span><span id="olModel"></span></div>
+      <div class="dm" id="olNote"></div>
+      <div class="hint" id="olMsg"></div>
+    </div>
   </div>
   <div class="foot4"><div class="msg" id="cs"></div><button class="btn2" id="setAlt" hidden>Check again</button><a class="go" id="setGet" href="https://ollama.com/download" target="_blank" hidden>Download Ollama</a><button class="go" id="setGo">Done</button></div>
   <div class="quiet" id="more">
@@ -894,7 +899,7 @@ function drawCards() {
   // Not under an open menu: it's drawn again once the menu closes.
   if (openPop() && $("setup").contains(openPop())) { cardsStale = true; return; }
   $("setTitle").textContent = S.first_run ? "Welcome to OpenVaffel" : "Settings";
-  for (const o of $("opts").querySelectorAll(".opt")) { const on = o.dataset.v === setCard; o.classList.toggle("open", on && o.dataset.v === "ov"); o.setAttribute("aria-checked", on); o.tabIndex = on ? 0 : -1; }
+  for (const o of $("opts").querySelectorAll(".opt")) { const on = o.dataset.v === setCard; o.classList.toggle("open", on); o.setAttribute("aria-checked", on); o.tabIndex = on ? 0 : -1; }
   $("detOv").hidden = setCard !== "ov"; $("detKey").hidden = setCard !== "key"; $("detLocal").hidden = setCard !== "local";
   drawKeys(); drawSpend(); drawAccount();
 }
