@@ -171,7 +171,7 @@ pub(super) fn run_live(
     ev: &make::Events,
     live: &Live,
 ) -> Result<Finished> {
-    let (cap, app_cap) = limits();
+    let (cap, build_cap) = limits();
     let client = Backend::for_model(&model(), &crate::account::new_build_id())?;
     // A model on this Mac costs nothing, so no limit applies to it. Nor to
     // OpenVaffel's model: its server meters the account's budget, and none
@@ -206,7 +206,7 @@ pub(super) fn run_live(
     log(&json!({ "request": request, "model": model() }));
     let mut finished: Option<Finished> = None;
     // What this build has spent: each build (a new app, or one change) has
-    // the per-app limit to itself, checked before every call.
+    // the safety limit to itself, checked before every call.
     let mut run_spent = 0.0;
     // Turns in a row with words but no tool call.
     let mut talked = 0usize;
@@ -225,8 +225,8 @@ pub(super) fn run_live(
         if !free && month >= cap {
             return Err(LimitReached::month(month, cap).into());
         }
-        if !free && run_spent >= app_cap {
-            return Err(LimitReached::app(run_spent, app_cap).into());
+        if !free && run_spent >= build_cap {
+            return Err(LimitReached::build(build_cap).into());
         }
         // The whole conversation goes with every call: old file bodies and
         // pictures are cut down once it grows large, and a build whose

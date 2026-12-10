@@ -315,7 +315,7 @@ function actsHtml(m, busy) {
   if (S.mode === "making") {
     if (!m || !["failed", "stopped"].includes(m.phase)) return "";
     if (discarding) return `<div class="ready"><div><b>Discarding…</b></div></div>`;
-    return `<button class="b1" data-act="carry-on">${m.phase === "failed" ? "Try again" : "Continue"}</button><button class="b2" data-act="ask-discard">Discard</button>`;
+    return `<button class="b1" data-act="carry-on">${m.phase === "failed" && !m.limit ? "Try again" : "Continue"}</button><button class="b2" data-act="ask-discard">Discard</button>`;
   }
   if (!S.pending || busy) return "";
   const off = keeping ? " disabled" : "";

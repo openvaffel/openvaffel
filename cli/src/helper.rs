@@ -281,10 +281,10 @@ pub enum Request {
         #[serde(default)]
         build_model: Option<String>,
     },
-    /// The spending limits, in dollars: per calendar month and per app.
+    /// The spending limit, in dollars per calendar month (a `per_app` from
+    /// an older window is ignored).
     LimitsSet {
         monthly: f64,
-        per_app: f64,
     },
     /// The account (`core::account`), for OpenVaffel's window only. Whether
     /// a session is kept here, without asking the server.
@@ -478,7 +478,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
                     .any(|p| p["id"] == json!(s.provider) && p["has_key"] == json!(true));
             Ok(
                 json!({ "provider": s.provider, "build_model": s.build_model, "providers": providers, "ready": ready,
-                       "first_run": !configured, "monthly_limit": s.monthly_limit, "app_limit": s.app_limit,
+                       "first_run": !configured, "monthly_limit": s.monthly_limit,
                        "spent_this_month": openvaffel_core::agent::spent_this_month(), "signed_in": signed_in }),
             )
         }
@@ -658,13 +658,12 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             model::save_settings(&s)?;
             Ok(json!({ "saved": true }))
         }
-        Request::LimitsSet { monthly, per_app } => {
-            if !(monthly.is_finite() && per_app.is_finite() && monthly > 0.0 && per_app > 0.0) {
-                bail!("limits must be more than $0");
+        Request::LimitsSet { monthly } => {
+            if !(monthly.is_finite() && monthly > 0.0) {
+                bail!("the limit must be more than $0");
             }
             let mut s = model::settings();
             s.monthly_limit = monthly;
-            s.app_limit = per_app;
             model::save_settings(&s)?;
             Ok(json!({ "saved": true }))
         }

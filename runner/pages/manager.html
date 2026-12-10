@@ -257,7 +257,6 @@ svg.av{border-radius:0}
       <div class="line"><b>Spending</b><span class="val" id="spNow"></span><span class="link" id="spEdit" role="button" tabindex="0">Change</span></div>
       <div class="keyline" id="spForm" hidden>
         <label>Month<span class="usd">$<input id="limM" type="number" min="1" step="1" aria-label="Limit per month in dollars"></span></label>
-        <label>Per app<span class="usd">$<input id="limA" type="number" min="1" step="1" aria-label="Limit per app in dollars"></span></label>
         <button class="go" id="limSave">Save</button>
       </div>
       <div class="hint" id="spHint"></div>
@@ -819,23 +818,23 @@ async function setModel(p, id) {
 function drawSpend() {
   // Own keys only, and saving them ends the first run: not shown until one is set up.
   $("adv").hidden = S.first_run;
-  $("spNow").textContent = "Own keys stop at " + dollars(S.monthly_limit) + " a month, " + dollars(S.app_limit) + " an app";
+  $("spNow").textContent = "Own keys stop at " + dollars(S.monthly_limit) + " a month";
 }
 const spClose = () => { $("spForm").hidden = true; $("spEdit").textContent = "Change"; $("spHint").textContent = ""; };
 $("spEdit").onclick = () => {
   if (!$("spForm").hidden) return spClose();
-  $("limM").value = Math.round(S.monthly_limit); $("limA").value = Math.round(S.app_limit);
+  $("limM").value = Math.round(S.monthly_limit);
   $("spForm").hidden = false; $("spEdit").textContent = "Cancel"; $("spHint").className = "hint"; $("spHint").textContent = ""; $("limM").focus();
 };
 $("limSave").onclick = async () => {
-  const monthly = Number($("limM").value), per_app = Number($("limA").value);
+  const monthly = Number($("limM").value);
   $("spHint").className = "hint bad";
-  if (!(monthly > 0 && per_app > 0)) { $("spHint").textContent = "Both limits need to be more than $0."; return; }
-  $("limSave").disabled = true; const r = await run({ op: "limits_set", monthly, per_app }); $("limSave").disabled = false;
+  if (!(monthly > 0)) { $("spHint").textContent = "The limit needs to be more than $0."; return; }
+  $("limSave").disabled = true; const r = await run({ op: "limits_set", monthly }); $("limSave").disabled = false;
   if (r.error) { $("spHint").textContent = r.error; return; }
   await loadSettings(); spClose(); drawSpend();
 };
-onEnterKeys(["limM", "limA"], () => $("limSave").click());
+onEnterKeys(["limM"], () => $("limSave").click());
 // Get Pro: the checkout opens in the browser; `msg` says so.
 async function getPro(link, msg) {
   if (link.dataset.busy) return;

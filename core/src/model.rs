@@ -43,9 +43,8 @@ pub struct Settings {
     /// dollars. It catches a build that runs away; the person sets it.
     #[serde(default = "default_monthly_limit")]
     pub monthly_limit: f64,
-    /// One app (or one change) stops at this many dollars.
-    #[serde(default = "default_app_limit")]
-    pub app_limit: f64,
+    // A per-app limit (`app_limit`) in an older settings.json is ignored:
+    // each build stops at a fixed safety limit instead (`agent::BUILD_SAFETY`).
 }
 
 fn default_max_tokens() -> u32 {
@@ -56,10 +55,6 @@ fn default_monthly_limit() -> f64 {
     50.0
 }
 
-fn default_app_limit() -> f64 {
-    10.0
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -67,7 +62,6 @@ impl Default for Settings {
             build_model: "claude-opus-5-5".into(),
             max_tokens: default_max_tokens(),
             monthly_limit: default_monthly_limit(),
-            app_limit: default_app_limit(),
         }
     }
 }
@@ -372,5 +366,18 @@ mod legacy_tests {
             super::legacy_files(root, Some("/Users/x/AppData/Programs/OpenVaffel".into())),
             [PathBuf::from("/r/.env")]
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::Settings;
+
+    #[test]
+    fn settings_with_the_old_per_app_limit_still_load() {
+        let old = r#"{"provider":"mock","build_model":"m","max_tokens":48000,"monthly_limit":20.0,"app_limit":3.0}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!((s.provider.as_str(), s.monthly_limit), ("mock", 20.0));
+        assert!(!serde_json::to_string(&s).unwrap().contains("app_limit"));
     }
 }

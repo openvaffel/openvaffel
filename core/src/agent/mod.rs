@@ -46,11 +46,11 @@ impl LimitReached {
         ))
     }
 
-    /// One build (a new app, or one change) reached its own limit. Each
-    /// build has the whole limit: carrying on is a new build.
-    pub fn app(spent: f64, cap: f64) -> Self {
+    /// One build (a new app, or one change) reached the safety limit.
+    /// Carrying on is a new build, with the whole limit again.
+    pub fn build(cap: f64) -> Self {
         Self(format!(
-            "This build reached its spending limit (${spent:.2} of ${cap:.2}). Each try may spend up to ${cap:.2}; to let one spend more, raise the limit in OpenVaffel's settings, under Advanced, then Spending."
+            "This build stopped at ${cap:.2}, OpenVaffel's safety limit for one build. Press Continue to keep going."
         ))
     }
 }
@@ -85,6 +85,10 @@ pub(super) fn builder_prompt() -> std::borrow::Cow<'static, str> {
         std::borrow::Cow::Borrowed(BUILDER_MD)
     }
 }
+/// What one build (a new app, or one change) may spend on your own key
+/// before it stops and asks to carry on. Not a setting: a safety stop for a
+/// build that runs away. The monthly limit is the person's own.
+pub const BUILD_SAFETY: f64 = 10.0;
 pub const MODEL_DEFAULT: &str = "claude-opus-5-5";
 pub(super) fn model() -> String {
     openvaffel_platform::names::var("AGENT_MODEL")
@@ -168,13 +172,10 @@ mod limit_tests {
 
     #[test]
     fn a_limit_reads_as_plain_words_and_is_known_by_its_type() {
-        for e in [
-            LimitReached::month(50.0, 50.0),
-            LimitReached::app(10.2, 10.0),
-        ] {
+        for e in [LimitReached::month(50.0, 50.0), LimitReached::build(10.0)] {
             let words = e.to_string();
             assert!(!words.contains('['), "{words}");
-            assert!(words.contains("Spending"), "{words}");
+            assert!(!words.contains('\u{2014}'), "{words}");
             let err: anyhow::Error = e.into();
             assert!(err.downcast_ref::<LimitReached>().is_some());
             assert_eq!(err.to_string(), words);
@@ -182,6 +183,10 @@ mod limit_tests {
         assert!(LimitReached::month(50.0, 50.0)
             .to_string()
             .contains("($50.00 of $50.00)"));
+        assert_eq!(
+            LimitReached::build(10.0).to_string(),
+            "This build stopped at $10.00, OpenVaffel's safety limit for one build. Press Continue to keep going."
+        );
         let other = anyhow::anyhow!("the model refused");
         assert!(other.downcast_ref::<LimitReached>().is_none());
     }
