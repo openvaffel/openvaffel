@@ -211,3 +211,11 @@ PC.test("build", "Escape closes the sign-in card, like its close", null, async t
   t.ok("closed", !t.vis("signVeil"));
   t.eq("the words stay", t.$("t").value, "A budget");
 });
+
+PC.test("build", "out of Pro builds with Pro set to end: no promise they come back", W => PCSTUB.signIn({ plan: "pro", cancels_at: Date.UTC(2027, 0, 9, 12), left: { builds: { low: 0, high: 0 } }, pro_builds: { left: 0, of: 30, period_end: Date.now() + 5 * 86400000 } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.until("the out sheet opens", () => t.vis("outVeil"));
+  const day = t.page("dayWords")(Date.UTC(2027, 0, 9, 12));
+  t.eq("when Pro ends, and what's after", t.text("ouWhen"), "Pro ends on " + day + ". After that, Free gives you 1 build a day.");
+});

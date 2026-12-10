@@ -966,6 +966,17 @@ pub(crate) fn lock_app(folder: &Path) -> Result<Option<std::fs::File>> {
     Ok(None)
 }
 
+/// `lock_app` asked once, for going over every app (held: that one is
+/// skipped this time).
+fn lock_app_now(folder: &Path) -> Result<Option<std::fs::File>> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(APP_LOCK))?;
+    Ok(lock.try_lock().is_ok().then_some(lock))
+}
+
 /// What Undo, Go back, Keep and Discard say while a change is being made.
 pub const BEING_CHANGED: &str =
     "This app is being changed. Wait for it to finish, or stop it first.";
@@ -1025,7 +1036,7 @@ fn refresh(folder: &Path, info: &AppInfo) -> Refreshed {
     {
         return Refreshed::Open;
     }
-    match lock_app(folder) {
+    match lock_app_now(folder) {
         Ok(Some(_held)) => match reinstall_held(folder) {
             Ok(_) => Refreshed::Updated,
             Err(e) => Refreshed::Failed(e.to_string()),
@@ -1043,6 +1054,10 @@ mod tests {
     /// data folder for every test running beside it.
     fn alone(name: &str, vars: &[(&str, &std::path::Path)]) -> bool {
         if std::env::var_os("OPENVAFFEL_TEST_ALONE").is_some() {
+            // Never on the person's own folders.
+            for (k, _) in vars {
+                assert!(std::env::var_os(k).is_some(), "{k} isn't set");
+            }
             return false;
         }
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());

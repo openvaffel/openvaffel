@@ -938,7 +938,10 @@ function openOut() {
   const pro = !!(buildsLeft() || {}).pro;
   $("ouTitle").textContent = pro ? "No Pro builds left this month" : "No free builds left today";
   const back = pro ? proBack(buildsLeft()) : "";
-  $("ouWhen").textContent = pro ? (back ? "They come back on " + back + "." : "They come back when your next month starts.") : "Your next free build is ready at " + nextFree() + ".";
+  // Pro set to end: its builds don't come back; Free's daily one does.
+  const ends = pro && A && A.account && typeof A.account.cancels_at === "number" ? dayWords(A.account.cancels_at) : "";
+  $("ouWhen").textContent = ends ? "Pro ends on " + ends + ". After that, Free gives you 1 build a day."
+    : pro ? (back ? "They come back on " + back + "." : "They come back when your next month starts.") : "Your next free build is ready at " + nextFree() + ".";
   $("ouPro").hidden = $("ouPro").nextElementSibling.hidden = pro;
   $("ouWait").textContent = pro ? "Not now" : "Wait for tomorrow";
   $("ouMsg").textContent = ""; $("outVeil").hidden = false;
