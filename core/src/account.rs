@@ -6,6 +6,7 @@
 //! OpenVaffel's model, to publish, and for Pro.
 //!
 //! Signing in: an email gets a six-digit code, and the code gets a session.
+//! Or Google or Apple, in the system browser (`oauth_begin`, `oauth_redeem`).
 //! The session is kept in the OS keychain beside the provider keys (`keys`,
 //! item `SESSION_ITEM`), never in a file, a log or a page. It is sent only
 //! to the account server (`base_url`), as `Authorization: Bearer`. Only
@@ -343,13 +344,7 @@ pub fn verify(
         None,
         json!({ "email": email.trim(), "code": code.trim() }),
     )?;
-    let session = v["session"]
-        .as_str()
-        .filter(|s| valid_session(s))
-        .ok_or_else(|| anyhow!(UNREADABLE))?;
-    let account = summary_in(v["account"].clone())?;
-    vault.set(session)?;
-    Ok((account, v["created"].as_bool().unwrap_or(false)))
+    keep_session(vault, v)
 }
 
 /// Runs `f` with the kept session. None when there is none, or when the
@@ -552,6 +547,235 @@ pub fn provider() -> crate::model::Provider {
         kind: Some(PROVIDER.into()),
         key_url: None,
     }
+}
+
+// ---- Signing in with Google or Apple ------------------------------------------
+//
+// The system browser, never a web view (RFC 8252). `oauth_begin` makes a
+// random verifier and state, kept only in this process (the Helper), and
+// the address to open: the server's `/v1/oauth/<provider>/start` with the
+// verifier's S256 challenge. The server signs the person in with the
+// provider and sends the browser on to `openvaffel://signin?code=…&state=…`.
+// That link reaches OpenVaffel's window like any other; `oauth_finish` takes
+// it only when a sign-in is waiting here and the state is that one's, then
+// trades the code and the verifier for a session at `/v1/oauth/redeem`.
+// Any page can fire such a link: without the verifier its code is no use,
+// and a link with some other state is ignored without ending the sign-in
+// that is waiting.
+
+/// The providers the app knows, in the order their buttons show.
+pub const OAUTH_PROVIDERS: [&str; 2] = ["google", "apple"];
+
+/// How long a sign-in waits for the browser (the server's flow lasts as long).
+pub const OAUTH_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// A sign-in waiting for the browser to come back.
+pub struct OAuthPending {
+    verifier: String,
+    state: String,
+    started: std::time::Instant,
+}
+
+impl OAuthPending {
+    /// Whether `link_state` is this sign-in's, and it hasn't run out.
+    pub fn expects(&self, link_state: &str) -> bool {
+        !self.expired() && same(self.state.as_bytes(), link_state.as_bytes())
+    }
+
+    /// Waited too long: the server has forgotten it too.
+    pub fn expired(&self) -> bool {
+        self.started.elapsed() >= OAUTH_WAIT
+    }
+}
+
+/// Compared without stopping at the first difference.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// base64url without padding.
+fn b64url(bytes: &[u8]) -> String {
+    openvaffel_platform::base64(bytes)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+/// `n` random bytes from the system's secure generator, base64url.
+fn random_token(n: usize) -> Result<String> {
+    let mut buf = vec![0u8; n];
+    getrandom::fill(&mut buf)
+        .map_err(|_| anyhow!("This computer couldn't make a secure random number."))?;
+    Ok(b64url(&buf))
+}
+
+/// The PKCE S256 challenge of a verifier (RFC 7636).
+pub fn s256(verifier: &str) -> String {
+    use sha2::{Digest, Sha256};
+    b64url(&Sha256::digest(verifier.as_bytes()))
+}
+
+/// The providers the server has set up. Anything going wrong (an older
+/// server, no network) means none: email still works.
+pub fn oauth_providers(server: &Server) -> Vec<String> {
+    let Ok(v) = server.call(false, "/v1/oauth/providers", None, None) else {
+        return vec![];
+    };
+    OAUTH_PROVIDERS
+        .iter()
+        .filter(|p| {
+            v["providers"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == **p))
+        })
+        .map(|p| p.to_string())
+        .collect()
+}
+
+/// A new sign-in with `provider`: what to keep, and the address for the browser.
+pub fn oauth_begin(server: &Server, provider: &str) -> Result<(OAuthPending, String)> {
+    if !OAUTH_PROVIDERS.contains(&provider) {
+        return Err(anyhow!("OpenVaffel can't sign in with {provider}."));
+    }
+    let verifier = random_token(32)?;
+    let state = random_token(24)?;
+    let url = format!(
+        "{}/v1/oauth/{provider}/start?challenge={}&state={state}",
+        server.base,
+        s256(&verifier)
+    );
+    let pending = OAuthPending {
+        verifier,
+        state,
+        started: std::time::Instant::now(),
+    };
+    Ok((pending, url))
+}
+
+/// What `openvaffel://signin?…` says.
+#[derive(Debug, PartialEq)]
+pub enum Returned {
+    /// Signed in at the provider: the one-time code to redeem.
+    Code { code: String, state: String },
+    /// Stopped (`cancelled`, `no_email`, …): `oauth_stopped` says it in words.
+    Stopped { error: String, state: String },
+}
+
+impl Returned {
+    pub fn state(&self) -> &str {
+        match self {
+            Returned::Code { state, .. } | Returned::Stopped { state, .. } => state,
+        }
+    }
+}
+
+/// Why the server may stop a sign-in, as it names them.
+const STOPS: [&str; 7] = [
+    "cancelled",
+    "no_email",
+    "unverified_email",
+    "use_email",
+    "disposable_email",
+    "too_many",
+    "failed",
+];
+
+/// Whether `s` is base64url and `min..=max` long.
+fn b64url_len(s: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Reads a sign-in link: `openvaffel://signin?code=<43>&state=<16-128>`, or
+/// `?error=<known>&state=…`. Its values are base64url or known words, so
+/// nothing in them is decoded; anything else (a second `code`, a `#`, `%`)
+/// is refused. Other names are ignored.
+pub fn parse_signin_link(link: &str) -> Result<Returned> {
+    let bad = || anyhow!("this sign-in link isn't one OpenVaffel made");
+    let scheme = openvaffel_platform::names::LINK_SCHEME;
+    // With or without a `/` before the `?` (some systems add one).
+    let query = [
+        format!("{scheme}://signin?"),
+        format!("{scheme}://signin/?"),
+    ]
+    .iter()
+    .find_map(|prefix| {
+        link.get(..prefix.len())
+            .filter(|p| p.eq_ignore_ascii_case(prefix) && link.len() <= 1024)
+            .map(|_| &link[prefix.len()..])
+    })
+    .ok_or_else(bad)?;
+    let (mut code, mut state, mut error) = (None, None, None);
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').ok_or_else(bad)?;
+        let slot = match k {
+            "code" => &mut code,
+            "state" => &mut state,
+            "error" => &mut error,
+            _ => continue,
+        };
+        if slot.replace(v).is_some() {
+            return Err(bad());
+        }
+    }
+    let state = state
+        .filter(|s| b64url_len(s, 16, 128))
+        .ok_or_else(bad)?
+        .to_string();
+    match (code, error) {
+        (Some(c), None) if b64url_len(c, 43, 43) => Ok(Returned::Code {
+            code: c.into(),
+            state,
+        }),
+        (None, Some(e)) if STOPS.contains(&e) => Ok(Returned::Stopped {
+            error: e.into(),
+            state,
+        }),
+        _ => Err(bad()),
+    }
+}
+
+/// A stopped sign-in in words.
+pub fn oauth_stopped(error: &str) -> &'static str {
+    match error {
+        "cancelled" => "Sign-in was cancelled.",
+        "no_email" => "Apple didn't share an email address. In your Apple Account settings, stop using Sign in with Apple for OpenVaffel, then try again. Or continue with email.",
+        "unverified_email" => "Google hasn't verified that email address. Verify it with Google, or continue with email.",
+        "use_email" => "This email already has an account. Continue with email to sign in to it.",
+        "disposable_email" => "Throwaway email addresses can't make an account. Use one you keep.",
+        "too_many" => "Too many tries. Wait a while and try again.",
+        _ => "Signing in didn't work. Try again in a moment.",
+    }
+}
+
+/// The code came back for `pending`: the session is kept, and the account
+/// comes back with whether it was made just now. The caller has checked
+/// the link's state with `OAuthPending::expects` and taken the sign-in.
+pub fn oauth_redeem(
+    server: &Server,
+    vault: &dyn Vault,
+    pending: OAuthPending,
+    code: &str,
+) -> Result<(Summary, bool)> {
+    let v = server.post(
+        "/v1/oauth/redeem",
+        None,
+        json!({ "code": code, "verifier": pending.verifier }),
+    )?;
+    keep_session(vault, v)
+}
+
+/// A sign-in's answer (`{session, created, account}`): the session is kept,
+/// never returned.
+fn keep_session(vault: &dyn Vault, v: Value) -> Result<(Summary, bool)> {
+    let session = v["session"]
+        .as_str()
+        .filter(|s| valid_session(s))
+        .ok_or_else(|| anyhow!(UNREADABLE))?;
+    let account = summary_in(v["account"].clone())?;
+    vault.set(session)?;
+    Ok((account, v["created"].as_bool().unwrap_or(false)))
 }
 
 #[cfg(test)]
@@ -1128,5 +1352,201 @@ mod tests {
         assert!(sign_out(&server, &vault));
         assert_eq!(vault.get(), None);
         assert_eq!(summary(&server, &kept).unwrap(), None);
+    }
+
+    // ---- Google and Apple ----
+
+    #[test]
+    fn pkce_matches_rfc_7636() {
+        assert_eq!(
+            s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+    }
+
+    /// The query of the address `oauth_begin` opens.
+    fn start_query(url: &str) -> (String, String) {
+        let q = url.split_once('?').unwrap().1;
+        let get = |k: &str| {
+            q.split('&')
+                .find_map(|p| p.strip_prefix(&format!("{k}=")))
+                .unwrap()
+                .to_string()
+        };
+        (get("challenge"), get("state"))
+    }
+
+    #[test]
+    fn a_sign_in_starts_with_a_fresh_secret_only_this_app_has() {
+        let server = Server::at("https://api.openvaffel.com").unwrap();
+        let (p1, u1) = oauth_begin(&server, "google").unwrap();
+        let (p2, u2) = oauth_begin(&server, "apple").unwrap();
+        assert!(u1.starts_with("https://api.openvaffel.com/v1/oauth/google/start?challenge="));
+        assert!(u2.starts_with("https://api.openvaffel.com/v1/oauth/apple/start?challenge="));
+        let (c1, s1) = start_query(&u1);
+        let (c2, s2) = start_query(&u2);
+        // The challenge is the verifier's S256; the verifier itself never leaves.
+        assert_eq!(c1, s256(&p1.verifier));
+        assert!(!u1.contains(&p1.verifier));
+        assert_eq!((p1.verifier.len(), s1.len()), (43, 32));
+        assert!(b64url_len(&p1.verifier, 43, 43) && b64url_len(&s1, 32, 32));
+        assert_eq!(p1.state, s1);
+        assert!(p1.verifier != p2.verifier && s1 != s2 && c1 != c2);
+        assert!(oauth_begin(&server, "github").is_err());
+        assert!(oauth_begin(&server, "google/../x").is_err());
+    }
+
+    #[test]
+    fn a_sign_in_takes_only_its_own_state_while_it_waits() {
+        let server = Server::at("https://api.openvaffel.com").unwrap();
+        let (p, _) = oauth_begin(&server, "google").unwrap();
+        let state = p.state.clone();
+        assert!(p.expects(&state));
+        assert!(!p.expects(&state[1..]));
+        assert!(!p.expects(&format!("{}x", &state[..state.len() - 1])));
+        assert!(!p.expects(""));
+        let old = OAuthPending {
+            started: std::time::Instant::now() - OAUTH_WAIT - Duration::from_secs(1),
+            ..p
+        };
+        assert!(!old.expects(&state));
+    }
+
+    #[test]
+    fn reads_only_the_sign_in_links_the_server_makes() {
+        let code = "c".repeat(43);
+        let state = "s".repeat(32);
+        assert_eq!(
+            parse_signin_link(&format!("openvaffel://signin?code={code}&state={state}")).unwrap(),
+            Returned::Code {
+                code: code.clone(),
+                state: state.clone()
+            }
+        );
+        // Order, the scheme's case, and names it doesn't know don't matter.
+        assert_eq!(
+            parse_signin_link(&format!(
+                "OpenVaffel://signin?state={state}&x=1&code={code}"
+            ))
+            .unwrap(),
+            Returned::Code {
+                code: code.clone(),
+                state: state.clone()
+            }
+        );
+        assert!(
+            parse_signin_link(&format!("openvaffel://signin/?code={code}&state={state}")).is_ok()
+        );
+        let stopped = parse_signin_link(&format!(
+            "openvaffel://signin?error=cancelled&state={state}"
+        ))
+        .unwrap();
+        assert_eq!(
+            stopped,
+            Returned::Stopped {
+                error: "cancelled".into(),
+                state: state.clone()
+            }
+        );
+        assert_eq!(stopped.state(), state);
+        for e in STOPS {
+            assert!(
+                parse_signin_link(&format!("openvaffel://signin?error={e}&state={state}")).is_ok()
+            );
+            assert!(!oauth_stopped(e).contains('—'));
+        }
+        for bad in [
+            format!("openvaffel://signin?code={code}"),
+            format!("openvaffel://signin?state={state}"),
+            format!("openvaffel://signin?code={code}&error=failed&state={state}"),
+            format!("openvaffel://signin?code={code}&code={code}&state={state}"),
+            format!("openvaffel://signin?code={code}&state={state}&state={state}"),
+            format!("openvaffel://signin?code={}&state={state}", "c".repeat(42)),
+            format!("openvaffel://signin?code={}&state={state}", "c".repeat(44)),
+            format!(
+                "openvaffel://signin?code={}%41&state={state}",
+                "c".repeat(40)
+            ),
+            format!("openvaffel://signin?code={code}&state={}", "s".repeat(15)),
+            format!("openvaffel://signin?code={code}&state={}", "s".repeat(129)),
+            format!("openvaffel://signin?code={code}&state={state}#x"),
+            format!(
+                "openvaffel://signin?code={code}&state={state}&pad={}",
+                "p".repeat(1024)
+            ),
+            format!("openvaffel://signin?error=sure&state={state}"),
+            format!("openvaffel://signin?code&state={state}"),
+            format!("openvaffel://explore/x?code={code}&state={state}"),
+            format!("https://signin?code={code}&state={state}"),
+            "openvaffel://signin".into(),
+        ] {
+            assert!(parse_signin_link(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_code_and_verifier_become_a_kept_session() {
+        let (base, seen) = serve(vec![json_answer(
+            json!({ "session": SESSION, "created": true, "account": account(None) }),
+        )]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        let (p, _) = oauth_begin(&server, "apple").unwrap();
+        let verifier = p.verifier.clone();
+        let (a, created) = oauth_redeem(&server, &vault, p, &"c".repeat(43)).unwrap();
+        assert!(created);
+        assert_eq!(a.email, "a@b.co");
+        assert_eq!(vault.get().as_deref(), Some(SESSION));
+        assert!(!a.view().to_string().contains(SESSION));
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("POST", "/v1/oauth/redeem")
+        );
+        assert_eq!(r.header("authorization"), None);
+        assert_eq!(
+            serde_json::from_str::<Value>(&r.body).unwrap(),
+            json!({ "code": "c".repeat(43), "verifier": verifier })
+        );
+    }
+
+    #[test]
+    fn a_refused_code_keeps_nothing() {
+        let (base, _seen) = serve(vec![
+            refusal(
+                400,
+                "wrong_verifier",
+                "That sign-in was started somewhere else. Try again.",
+            ),
+            json_answer(
+                json!({ "session": "abc\r\nx: 1", "created": false, "account": account(None) }),
+            ),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        let (p, _) = oauth_begin(&server, "google").unwrap();
+        let e = oauth_redeem(&server, &vault, p, &"c".repeat(43)).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "That sign-in was started somewhere else. Try again."
+        );
+        let (p, _) = oauth_begin(&server, "google").unwrap();
+        assert!(oauth_redeem(&server, &vault, p, &"c".repeat(43)).is_err());
+        assert_eq!(vault.get(), None);
+    }
+
+    #[test]
+    fn the_buttons_are_the_providers_the_server_has_set_up() {
+        let (base, _seen) = serve(vec![
+            json_answer(json!({ "providers": ["apple", "github", 7] })),
+            refusal(401, "signed_out", "Sign in to OpenVaffel to do this."),
+            (200, "text/html", "<html>".into()),
+        ]);
+        let server = Server::at(&base).unwrap();
+        assert_eq!(oauth_providers(&server), ["apple"]);
+        // An older server (signed-out answer for a route it lacks), or nonsense: email only.
+        assert!(oauth_providers(&server).is_empty());
+        assert!(oauth_providers(&server).is_empty());
     }
 }
