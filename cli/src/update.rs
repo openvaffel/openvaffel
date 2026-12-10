@@ -1,0 +1,227 @@
+//! Updating OpenVaffel itself (docs/updates.md), as the Helper does it: the
+//! check now and then, what OpenVaffel's window is told, Restart, and
+//! `openvaffel update-apply`, the short process that installs.
+
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, bail, Result};
+use openvaffel_core::paths;
+use openvaffel_core::update::{self, Updater, MAX_ATTEMPTS};
+use openvaffel_platform::update::{self as install, Place};
+use serde_json::{json, Value};
+
+/// Where the website offers the download, for when updating doesn't work.
+pub const DOWNLOAD_PAGE: &str = "https://openvaffel.com";
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Where this OpenVaffel is, for updates. Found once per process: it runs
+/// codesign on a Mac, and a Helper doesn't move.
+fn place() -> &'static Place {
+    static PLACE: OnceLock<Place> = OnceLock::new();
+    PLACE.get_or_init(install::place)
+}
+
+/// The updater, if this OpenVaffel updates itself at all (an update key is
+/// compiled in, it's the person's own setup, and it's a downloaded one).
+fn updater() -> Option<Updater> {
+    if *place() == Place::NotUpdated {
+        return None;
+    }
+    Updater::for_this()
+}
+
+/// For the Helper's loop: tidies, then checks if it's time (and checks are
+/// on), downloading the update when it can be installed here. Never fails:
+/// no network or a bad release is a line in the log.
+pub fn tick() {
+    let Some(u) = updater() else {
+        return;
+    };
+    if let Place::Here(here) = place() {
+        if let Ok(Some(_lock)) = u.lock() {
+            install::tidy(here);
+        }
+    }
+    u.tidy();
+    if !update::auto_checks(&paths::root()) {
+        return;
+    }
+    let mut state = u.state();
+    let at = now();
+    if !state.due(at) {
+        return;
+    }
+    state.tried = at;
+    let _ = u.save_state(&state);
+    let download = matches!(place(), Place::Here(_));
+    match u.check(&update::Web::default(), download) {
+        Ok(newest) => {
+            let mut state = u.state();
+            state.checked = at;
+            state.newest = newest.map(|v| v.to_string());
+            let _ = u.save_state(&state);
+        }
+        Err(e) => eprintln!("checking for an update: {e}"),
+    }
+}
+
+/// What OpenVaffel's window shows about updates:
+/// - `updates`: whether this OpenVaffel updates itself (the setting shows);
+/// - `auto`: whether it checks by itself;
+/// - `ready`: a version that's downloaded and checked, for Restart;
+/// - `failed` / `why`: a version that didn't install `MAX_ATTEMPTS` times;
+/// - `blocked`: a newer version, and why it can't be installed here.
+pub fn status() -> Value {
+    let auto = update::auto_checks(&paths::root());
+    let Some(u) = updater() else {
+        return json!({ "updates": false, "auto": auto });
+    };
+    let mut out = json!({ "updates": true, "auto": auto, "page": DOWNLOAD_PAGE });
+    let state = u.state();
+    match place() {
+        Place::Here(_) => {
+            if let Some(s) = u.staged() {
+                let version = s.version.to_string();
+                let tried = state.attempts.get(&version).cloned().unwrap_or_default();
+                if tried.count >= MAX_ATTEMPTS {
+                    out["failed"] = json!(version);
+                } else {
+                    out["ready"] = json!(version);
+                }
+                if !tried.why.is_empty() {
+                    out["why"] = json!(tried.why);
+                }
+            }
+        }
+        Place::Blocked(why) => {
+            let newer = state
+                .newest
+                .as_deref()
+                .and_then(update::release_version)
+                .filter(|v| *v > u.current);
+            if let Some(v) = newer {
+                out["blocked"] = json!(why);
+                out["version"] = json!(v.to_string());
+            }
+        }
+        Place::NotUpdated => {}
+    }
+    out
+}
+
+/// Turns the daily check on or off.
+pub fn set_auto(on: bool) -> Result<Value> {
+    update::set_auto_checks(&paths::root(), on)?;
+    Ok(status())
+}
+
+/// Restart, from OpenVaffel's window (process `window`): checks the staged
+/// update and starts `update-apply`, which installs it once the window has
+/// closed. The window quits when this answers.
+pub fn restart(window: Option<u32>) -> Result<Value> {
+    let u = updater().ok_or_else(|| anyhow!("this OpenVaffel doesn't update itself"))?;
+    let here = match place() {
+        Place::Here(here) => here,
+        Place::Blocked(why) => bail!("{why}"),
+        Place::NotUpdated => bail!("this OpenVaffel doesn't update itself"),
+    };
+    let staged = u.staged().ok_or_else(|| anyhow!("no update is ready"))?;
+    let version = staged.version.to_string();
+    if u.state()
+        .attempts
+        .get(&version)
+        .is_some_and(|a| a.count >= MAX_ATTEMPTS)
+    {
+        bail!("The update didn't install. Get the new version from openvaffel.com.");
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("update-apply");
+    if let Some(pid) = window {
+        cmd.arg(pid.to_string());
+    }
+    // Its own log, beside the update (the Helper's is nowhere).
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(u.dir.join("apply.log"))?;
+    cmd.stdout(log.try_clone()?).stderr(log);
+    install::spawn_detached(&mut cmd)?;
+    Ok(json!({ "restarting": true, "version": version, "app": here }))
+}
+
+/// `openvaffel update-apply [<window pid>]`: installs the staged update,
+/// then opens OpenVaffel (the new one, or the old one if it failed).
+pub fn apply(window: Option<u32>) -> Result<()> {
+    let u = updater().ok_or_else(|| anyhow!("this OpenVaffel doesn't update itself"))?;
+    let Place::Here(here) = place().clone() else {
+        bail!("this OpenVaffel can't be updated where it is");
+    };
+    let Some(_lock) = u.lock()? else {
+        bail!("an update is being fetched or installed already");
+    };
+    let result = apply_held(&u, &here, window);
+    if let Err(e) = &result {
+        eprintln!("the update didn't install: {e:#}");
+    }
+    // On Windows Setup opens it again when it's done.
+    if cfg!(target_os = "macos") || result.is_err() {
+        if let Err(e) = openvaffel_platform::launch(&here, false) {
+            eprintln!("couldn't open OpenVaffel again: {e}");
+        }
+    }
+    result
+}
+
+fn apply_held(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
+    let staged = u.staged().ok_or_else(|| anyhow!("no update is ready"))?;
+    let version = staged.version.to_string();
+    if u.count_attempt(&version)? > MAX_ATTEMPTS {
+        bail!("it failed {MAX_ATTEMPTS} times already");
+    }
+    let manifest = staged.manifest.clone();
+    let result = install::install(here, &staged.payload, &version, window, &|f| {
+        update::check_payload(f, &manifest)
+    });
+    if let Err(e) = &result {
+        u.record_failure(&version, &e.to_string());
+    }
+    result
+}
+
+/// `openvaffel update-verify <manifest> <signature> <file>`, for the release
+/// scripts: whether a manifest they just signed is signed with the key
+/// compiled into this build, is for this build's version, and describes
+/// `file`. A release signed with any other key can't go out.
+pub fn verify_release(manifest: &Path, signature: &Path, file: &Path) -> Result<()> {
+    let key = update::public_key()
+        .ok_or_else(|| anyhow!("no update key is compiled in (core/update-key.pub)"))?;
+    let bytes = std::fs::read(manifest)?;
+    let m: update::Manifest = serde_json::from_slice(&bytes)?;
+    let platform = match m.platform.as_str() {
+        "mac" => update::Platform::Mac,
+        "windows" => update::Platform::Windows,
+        other => bail!("no such platform: {other}"),
+    };
+    let m = update::verify_manifest(
+        key,
+        &bytes,
+        &std::fs::read(signature)?,
+        platform,
+        &update::Version::new(0, 0, 0),
+    )?;
+    let own = update::current().ok_or_else(|| anyhow!("this build has no release version"))?;
+    if m.release() != Some(own.clone()) {
+        bail!("the manifest is for {}, this build is {own}", m.version);
+    }
+    update::check_payload(&mut std::fs::File::open(file)?, &m)?;
+    eprintln!("{} {} is signed with the update key.", m.file, m.version);
+    Ok(())
+}

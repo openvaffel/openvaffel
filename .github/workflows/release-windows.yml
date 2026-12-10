@@ -2,6 +2,11 @@ name: Release (Windows)
 
 # OpenVaffel-Setup.exe: a per-user installer, so Windows users need no Rust or git.
 # Built on every v* tag (and attached to its GitHub Release) or by hand.
+#
+# Updates (docs/updates.md): for a tag, the release job also attaches
+# OpenVaffel-windows.json and its signature, OpenVaffel-windows.json.minisig,
+# made with the secret OPENVAFFEL_UPDATE_KEY (the update key's secret key
+# file). Only that one step sees the secret.
 
 on:
   push:
@@ -31,6 +36,20 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The app compares its own version (Cargo.toml) with the release's: a
+      # tag that says otherwise would offer the same version forever.
+      - name: Check the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:REF_NAME -ne "v$cargo") {
+            Write-Output "::error::The tag $env:REF_NAME isn't the version in Cargo.toml ($cargo)."
+            exit 1
+          }
 
       - name: Build
         run: cargo build --release --locked
@@ -97,9 +116,51 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the app's update key (the public half).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: core/update-key.pub
+          sparse-checkout-cone-mode: false
+          path: source
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpenVaffel-Setup
+      # The update's manifest, signed with the update key and checked with
+      # the public key the app carries. Without the secret no update files
+      # are made, which is an error once the app carries a key.
+      - name: Sign the update
+        env:
+          OPENVAFFEL_UPDATE_KEY: ${{ secrets.OPENVAFFEL_UPDATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          public=""
+          if grep -q '^RW' source/core/update-key.pub; then public=source/core/update-key.pub; fi
+          if [ -z "$OPENVAFFEL_UPDATE_KEY" ]; then
+            if [ -n "$public" ]; then
+              echo "::error::The app has an update key, but the secret OPENVAFFEL_UPDATE_KEY isn't set."
+              exit 1
+            fi
+            echo "::warning::No OPENVAFFEL_UPDATE_KEY: this release has no update files."
+            exit 0
+          fi
+          if [ -z "$public" ]; then
+            echo "::error::OPENVAFFEL_UPDATE_KEY is set, but the app has no update key yet (core/update-key.pub)."
+            exit 1
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends minisign >/dev/null
+          version="${TAG#v}"
+          printf '{"product":"openvaffel","platform":"windows","version":"%s","file":"OpenVaffel-Setup.exe","size":%s,"sha256":"%s"}\n' \
+            "$version" "$(stat -c %s OpenVaffel-Setup.exe)" "$(sha256sum OpenVaffel-Setup.exe | cut -d' ' -f1)" \
+            >OpenVaffel-windows.json
+          key="$RUNNER_TEMP/update.key"
+          (umask 077 && printf '%s\n' "$OPENVAFFEL_UPDATE_KEY" >"$key")
+          minisign -S -s "$key" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig \
+            -t "OpenVaffel $version windows" </dev/null
+          rm -f "$key"
+          minisign -V -p "$public" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig
       # A draft when the release doesn't exist yet (the Mac build may make it
       # first), so nothing is public until it's published by hand.
       - name: Attach to the release
@@ -112,3 +173,6 @@ jobs:
             || gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "" \
             || gh release view "$TAG" >/dev/null
           gh release upload "$TAG" OpenVaffel-Setup.exe --clobber
+          if [ -f OpenVaffel-windows.json.minisig ]; then
+            gh release upload "$TAG" OpenVaffel-windows.json OpenVaffel-windows.json.minisig --clobber
+          fi

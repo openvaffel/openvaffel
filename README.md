@@ -110,6 +110,10 @@ it until they change.
 an app, screenshots and test results of it running with its saved data. All of it
 goes only to the model provider you chose.
 
+**What OpenVaffel itself contacts** (your model's provider, its account
+server if you use it, and GitHub once a day to look for an update):
+[PRIVACY.md](PRIVACY.md).
+
 ## How it works
 
     describe ──► the builder (a model, in steps) ──► a draft folder ──► Save as App

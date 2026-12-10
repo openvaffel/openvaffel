@@ -336,6 +336,23 @@ pub fn helper_start(
     Ok(start_job(&app, req))
 }
 
+/// After Restart for an update (the Helper has started what installs it):
+/// OpenVaffel's own window quits, so the update can replace it. No other
+/// window may.
+#[tauri::command]
+pub fn quit_for_update(
+    webview: tauri::Webview,
+    app: AppHandle,
+    who: State<Who>,
+) -> Result<(), String> {
+    let me = who.me(&webview)?;
+    if webview.label() != "main" || !me.manager {
+        return Err("not allowed".into());
+    }
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn helper_poll(
     job: u64,

@@ -91,7 +91,7 @@ pub fn make_copy(
 /// Puts the copy built at `new` in place at `app` in one step: the two are
 /// exchanged (renamex_np's RENAME_SWAP), so there's no moment without an
 /// app, and the old copy, now at `new`, is removed.
-fn swap_in(new: &Path, app: &Path) -> Result<()> {
+pub(crate) fn swap_in(new: &Path, app: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     if !app.exists() {
         std::fs::rename(new, app)?;
