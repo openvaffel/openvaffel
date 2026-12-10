@@ -11,6 +11,8 @@ pub(crate) struct App {
     pub(crate) check: Option<PathBuf>,
     /// The `openvaffel` binary that runs the Helper.
     pub(crate) helper: Option<PathBuf>,
+    /// The Helper's signing team when this copy was installed, if any.
+    pub(crate) helper_team: Option<String>,
     pub(crate) manager: bool,
     /// A draft being made: the column shows the making and can't be closed.
     pub(crate) making: bool,
@@ -49,6 +51,7 @@ pub(crate) fn which_app() -> App {
             id: Some(who.id).filter(|i| !i.is_empty() && !RUNNER_IDS.contains(&i.as_str())),
             check: None,
             helper: who.helper,
+            helper_team: who.helper_team,
             manager: who.manager,
             making: false,
             env: who.env,
@@ -89,6 +92,7 @@ pub(crate) fn which_app() -> App {
         helper: openvaffel_platform::names::var("HELPER")
             .ok()
             .map(PathBuf::from),
+        helper_team: None,
         manager: false,
         making,
         env: vec![],

@@ -309,7 +309,7 @@ impl Oai {
                 // An ended session is forgotten, so OpenVaffel asks to sign in.
                 if status == 401 {
                     use crate::account::Vault;
-                    crate::account::Keychain.remove();
+                    crate::account::Keychain.forget(&self.key);
                 }
                 bail!(
                     "{}",

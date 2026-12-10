@@ -43,12 +43,60 @@ fn is_old_id_of(id: &str, app_id: &str) -> bool {
         .is_some_and(|rest| rest == app_id || rest.ends_with(&format!(".{app_id}")))
 }
 
+/// The largest icon.svg read at all (an app's icon is a few kilobytes).
+pub const MAX_ICON: u64 = 256 * 1024;
+
+/// The most attributes one element of an icon may have. The XML reader
+/// checks each attribute against the others before it does anything else,
+/// so thousands on one element would take minutes.
+const MAX_ATTRIBUTES: usize = 256;
+
+/// Whether `svg` may be handed to an XML reader at all: at most `MAX_ICON`
+/// bytes and `MAX_ATTRIBUTES` attributes on any element, found by one pass
+/// over the text (each `=` inside a tag, outside quotes, starts one). Every
+/// parse of an icon is behind this.
+pub fn icon_parsable(svg: &str) -> bool {
+    if svg.len() as u64 > MAX_ICON {
+        return false;
+    }
+    let (mut in_tag, mut quote, mut count) = (false, None, 0usize);
+    for b in svg.bytes() {
+        match (in_tag, quote) {
+            (true, Some(q)) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            (true, None) => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'=' => {
+                    count += 1;
+                    if count > MAX_ATTRIBUTES {
+                        return false;
+                    }
+                }
+                b'>' => in_tag = false,
+                _ => {}
+            },
+            (false, _) => {
+                if b == b'<' {
+                    (in_tag, count) = (true, 0);
+                }
+            }
+        }
+    }
+    true
+}
+
 /// The icon as macOS draws app icons: the artwork inside the system's rounded
 /// shape (a superellipse, 824 of 1024 points, centred) with a soft shadow,
 /// so every app sits in the Dock like any other Mac app. The model draws
 /// square artwork edge to edge; the shape is ours.
 pub fn shaped(svg: &str, px: u32) -> Result<resvg::tiny_skia::Pixmap> {
     use resvg::tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
+    if !icon_parsable(svg) {
+        bail!("the icon is too big to draw");
+    }
     let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
         .context("reading the icon")?;
     let u = px as f32 / 1024.0;
@@ -278,6 +326,7 @@ pub fn install_as(
         name: safe_name.clone(),
         id: id_for(&app, folder, app_id),
         helper: helper(),
+        helper_team: helper().and_then(|h| openvaffel_platform::signing_team(&h)),
         manager,
         // Apps opened from the Finder get no environment, so a non-default
         // setup (a test root) travels in the copy, on to the Helper it starts.
@@ -319,6 +368,39 @@ fn shipped_identity() -> openvaffel_platform::Identity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An icon too big, or with too many attributes on one element, is
+    /// refused at once, before any XML reader sees it (one with 20,000
+    /// attributes took minutes to read); an ordinary one still draws.
+    #[test]
+    fn a_huge_icon_is_refused_at_once() {
+        let attrs = |n: usize| (0..n).map(|i| format!(" a{i}=\"x>y\"")).collect::<String>();
+        let many = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"{}/>",
+            attrs(20_000)
+        );
+        assert!((many.len() as u64) < MAX_ICON);
+        let big = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!--{}--></svg>",
+            "x".repeat(MAX_ICON as usize)
+        );
+        let start = std::time::Instant::now();
+        for svg in [&many, &big] {
+            assert!(!icon_parsable(svg));
+            assert!(shaped(svg, 64).is_err());
+            assert!(!crate::explore::icon_is_inert(svg));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // Many attributes spread over many elements are fine.
+        let spread = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\">{}</svg>",
+            "<rect x=\"1\" y=\"1\" width=\"9\" height=\"9\"/>".repeat(500)
+        );
+        assert!(icon_parsable(&spread));
+        assert!(shaped(&spread, 64).is_ok());
+        let edge = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"{}/>", attrs(255));
+        assert!(icon_parsable(&edge));
+    }
 
     #[test]
     fn names_lose_path_and_invisible_characters() {

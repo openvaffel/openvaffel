@@ -75,10 +75,31 @@ fn start_helper(helper: &Path, env: &[(String, String)]) -> std::io::Result<()> 
         .map(drop)
 }
 
+/// What to say when no Helper can be trusted to start.
+pub(crate) const OPEN_OPENVAFFEL: &str = "Open OpenVaffel once, then try again.";
+
 /// The Helper to start: the one this app was made with, or, when
 /// OpenVaffel has moved since (until it next opens and brings its apps up
-/// to date), the one in the OpenVaffel Launch Services knows.
+/// to date), the one in the OpenVaffel Launch Services knows, if it is
+/// signed by the team recorded at install (`moved_helper`). Found once per
+/// process, so the folders closed to apps at start (`close_own_code`) are
+/// always those of the Helper used.
 pub(crate) fn helper_path(me: &App) -> Option<PathBuf> {
+    static FOUND: Mutex<Option<(Option<PathBuf>, Option<PathBuf>)>> = Mutex::new(None);
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((recorded, helper)) = found.as_ref() {
+        if *recorded == me.helper {
+            return helper.clone();
+        }
+    }
+    let helper = find_helper(me);
+    *found = Some((me.helper.clone(), helper.clone()));
+    helper
+}
+
+fn find_helper(me: &App) -> Option<PathBuf> {
     let recorded = me.helper.as_deref()?;
     if recorded.exists() {
         return Some(recorded.to_path_buf());
@@ -89,7 +110,34 @@ pub(crate) fn helper_path(me: &App) -> Option<PathBuf> {
         .find(|(k, _)| k == "OPENVAFFEL_ID_PREFIX")
         .map_or(openvaffel_platform::names::ID_PREFIX, |(_, v)| v.as_str());
     let app = openvaffel_platform::app_with_id(&format!("{prefix}manager"))?;
-    Some(openvaffel_platform::shipped_in(&app)?.helper)
+    moved_helper(
+        &openvaffel_platform::canonical(&app),
+        me.helper_team.as_deref(),
+        openvaffel_platform::signing_team,
+    )
+}
+
+/// The Helper of the OpenVaffel at `app` (found by Launch Services, so
+/// anything claiming its id), only if: a team was recorded at install, its
+/// Helper is signed by that team, and it isn't somewhere it can't stay
+/// (the disk image, a translocated copy) or in the Trash.
+fn moved_helper(
+    app: &Path,
+    recorded_team: Option<&str>,
+    team_of: impl Fn(&Path) -> Option<String>,
+) -> Option<PathBuf> {
+    let team = recorded_team?;
+    if in_trash(app) || openvaffel_platform::temporary_place(app) {
+        return None;
+    }
+    let shipped = openvaffel_platform::shipped_in(app)?;
+    (team_of(&shipped.helper).as_deref() == Some(team)).then_some(shipped.helper)
+}
+
+/// Whether `path` is in a Trash (the home's, or a volume's).
+fn in_trash(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c.as_os_str().to_str(), Some(".Trash" | ".Trashes")))
 }
 
 /// Whether this is a downloaded OpenVaffel running from the disk image or a
@@ -107,7 +155,7 @@ fn connect_or_start(me: &App, root: &Path) -> Result<openvaffel_platform::ipc::C
     if let Ok(s) = ipc::connect(root) {
         return Ok(s);
     }
-    let helper = helper_path(me).ok_or("this app doesn't know where OpenVaffel is")?;
+    let helper = helper_path(me).ok_or(OPEN_OPENVAFFEL)?;
     let helper = helper.as_path();
     start_helper(helper, &me.env)
         .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
@@ -365,5 +413,51 @@ mod check_tests {
     fn only_openvaffels_own_window_checks() {
         assert!(!should_check(false, Some(43), Some(Some(42))));
         assert!(!should_check(false, None, None));
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::{in_trash, moved_helper};
+    use std::path::{Path, PathBuf};
+
+    fn shipped(tag: &str, under: &str) -> (PathBuf, PathBuf) {
+        let d = std::env::temp_dir().join(format!("ov-moved-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let app = d.join(under).join("OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        (d, app)
+    }
+
+    /// A moved OpenVaffel's Helper is used only when it is signed by the
+    /// team recorded at install; an unsigned one, another team's, or none
+    /// recorded all fail.
+    #[test]
+    fn a_moved_helper_needs_the_team_recorded_at_install() {
+        let (d, app) = shipped("team", "Apps");
+        let helper = app.join("Contents/Helpers/openvaffel");
+        let team = |t: Option<&'static str>| move |_: &Path| t.map(str::to_string);
+        assert_eq!(
+            moved_helper(&app, Some("TEAM1"), team(Some("TEAM1"))),
+            Some(helper)
+        );
+        assert_eq!(moved_helper(&app, Some("TEAM1"), team(Some("OTHER"))), None);
+        assert_eq!(moved_helper(&app, Some("TEAM1"), team(None)), None);
+        assert_eq!(moved_helper(&app, None, team(Some("TEAM1"))), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_moved_helper_in_the_trash_is_never_used() {
+        let (d, app) = shipped("trash", ".Trash");
+        let signed = |_: &Path| Some("TEAM1".to_string());
+        assert_eq!(moved_helper(&app, Some("TEAM1"), signed), None);
+        assert!(in_trash(Path::new(
+            "/Volumes/X/.Trashes/501/OpenVaffel.app"
+        )));
+        assert!(!in_trash(Path::new("/Applications/OpenVaffel.app")));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

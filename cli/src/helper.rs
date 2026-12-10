@@ -75,8 +75,13 @@ pub fn manager_record_in(root: &Path) -> Option<Value> {
 
 /// Records `app` as the manager of the setup at `root`: the one copy
 /// trusted to make apps, while its code hash is still `cdhash`.
-pub fn record_manager(root: &Path, app: &Path, cdhash: Option<&str>) -> Result<()> {
-    let record = json!({ "installed": app, "cdhash": cdhash });
+/// `forced`: set up by hand over a downloaded OpenVaffel (`setup --force`),
+/// so a downloaded one opening later doesn't take the job back by itself.
+pub fn record_manager(root: &Path, app: &Path, cdhash: Option<&str>, forced: bool) -> Result<()> {
+    let mut record = json!({ "installed": app, "cdhash": cdhash });
+    if forced {
+        record["forced"] = json!(true);
+    }
     std::fs::write(
         root.join("manager.json"),
         serde_json::to_string_pretty(&record)?,
@@ -243,9 +248,12 @@ pub enum Request {
         #[serde(default)]
         screenshot: bool,
     },
-    /// Get pressed. `prompt`: words from a link, for the app's change box.
+    /// Get pressed. `shown`: the listing the sheet showed (installed only
+    /// if the server's still is). `prompt`: words from a link, for the
+    /// app's change box.
     ExploreInstall {
         id: String,
+        shown: account::Shown,
         #[serde(default)]
         prompt: String,
     },
@@ -479,12 +487,22 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
                 .ok_or_else(|| anyhow!("Explore has no app called {id}"))?;
             Ok(json!({ "src": explore::image(&source, e, screenshot)? }))
         }
-        Request::ExploreInstall { id, prompt } => {
+        Request::ExploreInstall { id, shown, prompt } => {
             let words = explore::clean_words(&prompt)?;
             let server = account::Server::current()?;
-            match account::get_app(&server, &account::Keychain, &id, explore::install_listed)? {
+            match account::get_app(
+                &server,
+                &account::Keychain,
+                &id,
+                Some(&shown),
+                explore::install_listed,
+            )? {
                 // The window signs in, then presses Get again.
                 account::Gate::NeedsSignIn => Ok(json!({ "needs_sign_in": true })),
+                // The window shows the listing as it is now, for Get again.
+                account::Gate::Changed(entry) => Ok(json!({
+                    "changed": explore_view(vec![*entry], &make::list()?).pop(),
+                })),
                 account::Gate::Done(info) => {
                     // Installed either way; the window may still fail to open.
                     let opened = open_with_words(&info, &words).is_ok();
@@ -640,8 +658,15 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(account::set_profile(&server, &account::Keychain, &name, &handle)?.view())
         }
         Request::SignOut => {
+            let had = account::Keychain.get().is_some();
             let revoked = account::sign_out(&account::Server::current()?, &account::Keychain);
-            Ok(json!({ "signed_in": account::Keychain.get().is_some(), "revoked": revoked }))
+            // Forgotten here either way; said plainly when the server wasn't told.
+            let note = (had && !revoked).then_some(account::SIGNED_OUT_HERE);
+            Ok(json!({
+                "signed_in": account::Keychain.get().is_some(),
+                "revoked": revoked,
+                "note": note,
+            }))
         }
         Request::AccountSummary => {
             let server = account::Server::current()?;
@@ -962,9 +987,16 @@ mod tests {
         assert_eq!((r.op(), r.app()), ("explore_link", None));
         assert!(!allowed(&Caller::App("a".into()), r.op(), None));
         // Get, with or without a link's words.
+        let shown = json!({ "version": 1, "sha256": "ab", "powers": [] });
         let r: Request =
-            serde_json::from_value(json!({ "op": "explore_install", "id": "a" })).unwrap();
+            serde_json::from_value(json!({ "op": "explore_install", "id": "a", "shown": shown }))
+                .unwrap();
         assert!(matches!(&r, Request::ExploreInstall { prompt, .. } if prompt.is_empty()));
+        // Never without what the sheet showed.
+        assert!(
+            serde_json::from_value::<Request>(json!({ "op": "explore_install", "id": "a" }))
+                .is_err()
+        );
         // Missing fields and unknown ops are refused before anything runs.
         assert!(
             serde_json::from_value::<Request>(json!({ "op": "restore", "app": "plants" })).is_err()
@@ -1040,7 +1072,7 @@ mod tests {
             json!({ "op": "sign_out" }),
             json!({ "op": "account_summary" }),
             json!({ "op": "pro_checkout" }),
-            json!({ "op": "explore_install", "id": "plants" }),
+            json!({ "op": "explore_install", "id": "plants", "shown": { "version": 1, "sha256": "ab", "powers": [] } }),
         ];
         let app = Caller::App("plants".into());
         for req in ops {

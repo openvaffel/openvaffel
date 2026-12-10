@@ -56,22 +56,46 @@ pub fn runner_bundle() -> Result<PathBuf> {
     runner_for(&exe)
 }
 
-/// The Runner for the program at `exe`. One inside a downloaded OpenVaffel
-/// is trusted by its signature (the same developer's as the Helper's), not
-/// by who owns it: an app in /Applications may belong to another account
-/// on the Mac. Any other must belong to this user, as nobody else may
-/// change what OpenVaffel copies and runs.
+/// The Runner for the program at `exe`.
 fn runner_for(exe: &Path) -> Result<PathBuf> {
+    runner_checked(exe, openvaffel_platform::signing_team)
+}
+
+/// The Runner for the program at `exe`, with `team_of` saying who signed
+/// what. One inside a downloaded OpenVaffel signed by a developer (`exe`,
+/// else its Helper, has a team) is used only when the Helper and the
+/// Runner are both intact and signed by that same team, whoever owns them:
+/// an app in /Applications may belong to another account on the Mac. One
+/// signed by no developer (ad hoc, a test build), and any other Runner,
+/// must belong to this user, as nobody else may change what OpenVaffel
+/// copies and runs.
+fn runner_checked(exe: &Path, team_of: impl Fn(&Path) -> Option<String>) -> Result<PathBuf> {
     if let Some(shipped) = openvaffel_platform::bundle_of(exe)
         .as_deref()
         .and_then(openvaffel_platform::shipped_in)
     {
-        if let Some(team) = openvaffel_platform::signing_team(&shipped.helper) {
-            if openvaffel_platform::signing_team(&shipped.runner).as_deref() != Some(&*team) {
-                bail!(
-                    "{} isn't signed by OpenVaffel's developer, or it was changed",
-                    shipped.runner.display()
-                );
+        let team = team_of(exe).or_else(|| team_of(&shipped.helper));
+        match team {
+            Some(team) => {
+                for part in [&shipped.helper, &shipped.runner] {
+                    if team_of(part).as_deref() != Some(&*team) {
+                        bail!(
+                            "{} isn't signed by OpenVaffel's developer, or it was changed",
+                            part.display()
+                        );
+                    }
+                }
+            }
+            None => {
+                let runner_exe = openvaffel_platform::exe_in(&shipped.runner);
+                if !openvaffel_platform::only_mine(&shipped.runner)
+                    || !openvaffel_platform::only_mine(&runner_exe)
+                {
+                    bail!(
+                        "{} isn't signed by OpenVaffel's developer, and others may change it",
+                        shipped.runner.display()
+                    );
+                }
             }
         }
         return Ok(shipped.runner);
@@ -163,8 +187,10 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The Runner inside a downloaded OpenVaffel is used whoever owns it
-    /// (here: one others may change, as stands in for another account's).
+    /// A signed downloaded OpenVaffel's Runner is used whoever owns it
+    /// (here: one others may change, as stands in for another account's),
+    /// but only when the Helper and the Runner are signed by the program's
+    /// own team; an unsigned Helper doesn't skip the check.
     #[test]
     #[cfg(target_os = "macos")]
     fn a_downloaded_openvaffels_runner_is_trusted_by_signature_not_owner() {
@@ -172,12 +198,42 @@ mod tests {
         let d = scratch("shipped");
         let helpers = d.join("OpenVaffel.app/Contents/Helpers");
         let runner = runner_in(&helpers);
-        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        let helper = helpers.join("openvaffel");
+        std::fs::write(&helper, "").unwrap();
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let signed = |unsigned: Option<PathBuf>| {
+            move |p: &Path| (Some(p) != unsigned.as_deref()).then(|| "TEAM1".to_string())
+        };
         for exe in ["MacOS/OpenVaffel", "Helpers/openvaffel"] {
             let exe = d.join("OpenVaffel.app/Contents").join(exe);
-            assert_eq!(runner_for(&exe).unwrap(), runner);
+            assert_eq!(runner_checked(&exe, signed(None)).unwrap(), runner);
+            assert!(runner_checked(&exe, signed(Some(runner.clone()))).is_err());
         }
+        // The window is signed but its Helper isn't: refused, not skipped.
+        let window = d.join("OpenVaffel.app/Contents/MacOS/OpenVaffel");
+        assert!(runner_checked(&window, signed(Some(helper.clone()))).is_err());
+        // Another team's Runner.
+        let other = |p: &Path| Some(if p == runner { "OTHER" } else { "TEAM1" }.to_string());
+        assert!(runner_checked(&window, other).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Signed by no developer (ad hoc, a test build): its Runner must be
+    /// this user's alone, like any other.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_unsigned_downloaded_openvaffels_runner_must_be_mine() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("adhoc");
+        let helpers = d.join("OpenVaffel.app/Contents/Helpers");
+        let runner = runner_in(&helpers);
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        let window = d.join("OpenVaffel.app/Contents/MacOS/OpenVaffel");
+        let unsigned = |_: &Path| None;
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(runner_checked(&window, unsigned).is_err());
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(runner_checked(&window, unsigned).unwrap(), runner);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

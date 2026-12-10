@@ -93,8 +93,10 @@ fn apps_summary(results: &[(String, Refreshed)]) -> Vec<String> {
 /// stay, or isn't signed by the developer its Helper is. Another downloaded
 /// OpenVaffel already recorded keeps the job unless `take_over` (setup run
 /// by hand), so two copies never take it from each other in turn. A copy
-/// built from source gives the job up and stays where it is: the person is
-/// told once that it can go.
+/// built from source gives the job up and stays where it is (the person is
+/// told once that it can go), unless it was set up by hand over a
+/// downloaded one (`setup --force`): then it too keeps the job until setup
+/// is run by hand.
 pub(crate) fn own_shipped(
     root: &Path,
     shipped: &openvaffel_platform::Shipped,
@@ -134,6 +136,13 @@ pub(crate) fn own_shipped(
                     other.display()
                 );
             }
+        } else if field_true(&record, "forced") && !take_over {
+            bail!(
+                "The OpenVaffel at {} was set up to look after your apps. To use this one \
+                 instead, run its setup: {} setup",
+                other.display(),
+                shipped.helper.display()
+            );
         } else {
             let place = other.parent().unwrap_or(&other);
             eprintln!(
@@ -142,7 +151,14 @@ pub(crate) fn own_shipped(
             );
         }
     }
-    helper::record_manager(root, &shipped.app, cdhash.as_deref())
+    helper::record_manager(root, &shipped.app, cdhash.as_deref(), false)
+}
+
+fn field_true(record: &Option<serde_json::Value>, k: &str) -> bool {
+    record
+        .as_ref()
+        .and_then(|r| r.get(k)?.as_bool())
+        .unwrap_or(false)
 }
 
 /// Setup for a downloaded OpenVaffel: nothing to install, only to record it
@@ -182,6 +198,13 @@ fn setup(force: bool) -> Result<()> {
             downloaded.display()
         );
     }
+    // Set up over a downloaded OpenVaffel (by hand: `--force`), or over a
+    // build set up so before: a downloaded one opening later doesn't take
+    // the job back by itself (`own_shipped`).
+    let forced = recorded
+        .as_deref()
+        .is_some_and(|p| openvaffel_platform::shipped_in(p).is_some())
+        || field_true(&helper::manager_record(), "forced");
     let quit = recorded
         .as_deref()
         .map(|p| openvaffel_platform::quit_app(p, Duration::from_secs(10)));
@@ -213,7 +236,12 @@ fn setup(force: bool) -> Result<()> {
         openvaffel_platform::remove_install(&old);
         eprintln!("Removed {}", old.display());
     }
-    helper::record_manager(&paths::root(), &app, install::cdhash(&app).as_deref())?;
+    helper::record_manager(
+        &paths::root(),
+        &app,
+        install::cdhash(&app).as_deref(),
+        forced,
+    )?;
     eprintln!("Installed {}", app.display());
     // Saved apps are copies of the Runner too: the closed ones get the new
     // one now, the open ones from the Helper once they're closed.
@@ -290,8 +318,9 @@ summary: {}", f.summary);
         // Like Get in OpenVaffel's window: it needs the account signed in there.
         ["explore-install", id] => {
             use openvaffel_core::account;
-            match account::get_app(&account::Server::current()?, &account::Keychain, id, openvaffel_core::explore::install_listed)? {
+            match account::get_app(&account::Server::current()?, &account::Keychain, id, None, openvaffel_core::explore::install_listed)? {
                 account::Gate::NeedsSignIn => anyhow::bail!("Getting apps from Explore needs an account. Sign in in OpenVaffel's window first."),
+                account::Gate::Changed(_) => anyhow::bail!("Explore's listing changed while getting it. Try again."),
                 account::Gate::Done(info) => println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default()),
             }
         }
@@ -449,6 +478,38 @@ mod tests {
 
     /// Two downloaded copies never take the job from each other in turn:
     /// only setup run by hand moves it to the second.
+    /// A build set up by hand over a downloaded OpenVaffel (`setup
+    /// --force`) keeps the job when a downloaded one opens; one set up
+    /// plainly gives it up, and the downloaded one's own setup takes it.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_build_set_up_by_force_keeps_the_job() {
+        let tmp = std::env::temp_dir().join(format!("ov-forced-{}", std::process::id()));
+        let root = tmp.join("root");
+        let me = downloaded(&tmp.join("Applications/OpenVaffel.app"));
+        let built = tmp.join("Built/OpenVaffel.app");
+        std::fs::create_dir_all(&built).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        helper::record_manager(&root, &built, None, true).unwrap();
+        assert!(own_shipped(&root, &me, false).is_err());
+        assert_eq!(
+            helper::manager_record_in(&root).unwrap()["installed"],
+            json_path(&built)
+        );
+        own_shipped(&root, &me, true).unwrap();
+        let record = helper::manager_record_in(&root).unwrap();
+        assert_eq!(record["installed"], json_path(&me.app));
+        assert!(record.get("forced").is_none());
+        // Set up plainly: the downloaded one takes over when it opens.
+        helper::record_manager(&root, &built, None, false).unwrap();
+        own_shipped(&root, &me, false).unwrap();
+        assert_eq!(
+            helper::manager_record_in(&root).unwrap()["installed"],
+            json_path(&me.app)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn a_second_downloaded_openvaffel_takes_over_only_by_hand() {
@@ -468,6 +529,7 @@ mod tests {
             json_path(&second.app)
         );
         // The first, gone, gives the job up to whichever opens next.
+        // (See below for a build set up by hand.)
         std::fs::remove_dir_all(&second.app).unwrap();
         own_shipped(&root, &first, false).unwrap();
         assert_eq!(

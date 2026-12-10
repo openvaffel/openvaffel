@@ -899,6 +899,9 @@ pub fn icon_is_inert(svg: &str) -> bool {
     const SVG_NS: &str = "http://www.w3.org/2000/svg";
     const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
     const NAMED: [&str; 5] = ["amp;", "lt;", "gt;", "quot;", "apos;"];
+    if !crate::install::icon_parsable(svg) {
+        return false;
+    }
     if svg
         .match_indices('&')
         .any(|(i, _)| !NAMED.iter().any(|n| svg[i + 1..].starts_with(n)))

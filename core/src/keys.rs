@@ -95,6 +95,10 @@ fn read(service: &str, provider: &str) -> Option<String> {
 /// copied), so the one real key serves both.
 #[cfg(target_os = "macos")]
 pub fn get(provider: &str) -> Option<String> {
+    // OpenVaffel's session is no provider's key (`account` reads it with `get_own`).
+    if provider == crate::account::SESSION_ITEM {
+        return None;
+    }
     read(&service(), provider)
         .or_else(|| {
             (service() != SERVICE)
@@ -172,6 +176,10 @@ fn read(service: &str, provider: &str) -> Option<String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn get(provider: &str) -> Option<String> {
+    // OpenVaffel's session is no provider's key (`account` reads it with `get_own`).
+    if provider == crate::account::SESSION_ITEM {
+        return None;
+    }
     read(&service(), provider)
         .or_else(|| {
             (service() != SERVICE)

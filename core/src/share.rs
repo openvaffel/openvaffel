@@ -98,6 +98,14 @@ pub fn open(file: &Path) -> Result<Received> {
     if !dir.join("app/index.html").is_file() {
         bail!("This shared app has no page to show.");
     }
+    // Checked before anything reads it as XML (see `install::icon_parsable`).
+    let icon = dir.join("icon.svg");
+    if std::fs::metadata(&icon).is_ok_and(|m| m.len() > install::MAX_ICON) {
+        bail!("This shared app's icon is too big.");
+    }
+    if std::fs::read_to_string(&icon).is_ok_and(|svg| !install::icon_parsable(&svg)) {
+        bail!("This shared app's icon can't be read.");
+    }
     let m: Value = std::fs::read_to_string(dir.join(MANIFEST))
         .or_else(|_| std::fs::read_to_string(dir.join(OLD_MANIFEST)))
         .ok()
@@ -152,10 +160,15 @@ pub fn code(r: &Received) -> Vec<Value> {
     out
 }
 
+/// Its icon, or a plain one when it has none, or one too big or too
+/// tangled to read (`install::icon_parsable`).
 pub fn icon(r: &Received) -> String {
-    std::fs::read_to_string(r.dir.join("icon.svg"))
+    let path = r.dir.join("icon.svg");
+    std::fs::metadata(&path)
         .ok()
-        .filter(|s| s.contains("<svg"))
+        .filter(|m| m.len() <= install::MAX_ICON)
+        .and_then(|_| std::fs::read_to_string(&path).ok())
+        .filter(|s| s.contains("<svg") && install::icon_parsable(s))
         .unwrap_or_else(|| install::fallback_icon("shared"))
 }
 
@@ -391,5 +404,28 @@ mod tests {
         assert!(e.contains("outside"), "{e}");
         assert!(!out.parent().unwrap().join("escaped.txt").exists());
         let _ = std::fs::remove_dir_all(out);
+    }
+    /// A shared app whose icon is huge, or has thousands of attributes on
+    /// one element, is refused at once instead of hanging the install.
+    #[test]
+    fn a_shared_app_with_a_huge_icon_is_refused_at_once() {
+        let start = std::time::Instant::now();
+        let many: String = (0..20_000).map(|i| format!(" a{i}=\"1\"")).collect();
+        let big = format!("<svg>{}</svg>", "x".repeat(install::MAX_ICON as usize));
+        for (tag, svg, says) in [
+            ("many", format!("<svg{many}/>"), "can't be read"),
+            ("big", big, "too big"),
+        ] {
+            let (src, out) = (tmp(tag), tmp(&format!("{tag}out")));
+            sample(&src);
+            std::fs::write(src.join("icon.svg"), svg).unwrap();
+            let file = out.join("Tea.vaffel");
+            zip_dir(&src, &file).unwrap();
+            let e = open(&file).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains(says), "{e}");
+            let _ = std::fs::remove_dir_all(src);
+            let _ = std::fs::remove_dir_all(out);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

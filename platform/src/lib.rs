@@ -47,6 +47,10 @@ pub struct Identity {
     /// The `openvaffel` program that runs the Helper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<PathBuf>,
+    /// The Helper's signing team at install, if it had one: a moved
+    /// OpenVaffel found again is trusted only if its Helper has the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_team: Option<String>,
     /// The OpenVaffel window itself (may ask the Helper to make apps).
     #[serde(default)]
     pub manager: bool,
@@ -627,6 +631,7 @@ mod tests {
             name: "Tea Timer".into(),
             id: "com.openvaffel.test.tea".into(),
             helper: Some(tmp.join("openvaffel")),
+            helper_team: Some("TEAM123456".into()),
             manager: false,
             env: vec![("OPENVAFFEL_ROOT".into(), tmp.to_string_lossy().into_owned())],
         };

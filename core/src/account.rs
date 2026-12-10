@@ -8,7 +8,18 @@
 //! Signing in: an email gets a six-digit code, and the code gets a session.
 //! The session is kept in the OS keychain beside the provider keys (`keys`,
 //! item `SESSION_ITEM`), never in a file, a log or a page. It is sent only
-//! to the account server (`base_url`), as `Authorization: Bearer`.
+//! to the account server (`base_url`), as `Authorization: Bearer`. Only
+//! `Keychain` reads it (`keys::get_own`); `keys::get`, which hands out
+//! provider keys, refuses the item.
+//!
+//! On a Mac it is written the way provider keys are, through Apple's
+//! `security` tool, so for the moment it is being saved it is in that
+//! child process's arguments, visible to other programs running as you
+//! (which could read the item from the keychain anyway). Not written with
+//! the Security framework (SecItemAdd) on purpose: an item OpenVaffel's own
+//! program adds is tied to that program's signature, and every build or
+//! update would then ask for the keychain password. A session lasts until
+//! it is signed out or ends on the server, and signing out ends it there.
 
 use std::time::Duration;
 
@@ -146,6 +157,13 @@ pub trait Vault {
     fn get(&self) -> Option<String>;
     fn set(&self, session: &str) -> Result<()>;
     fn remove(&self);
+    /// Forgets the session `used` once the server said it ended, only if it
+    /// is still the one kept: a sign-in since then must stay.
+    fn forget(&self, used: &str) {
+        if self.get().as_deref() == Some(used) {
+            self.remove();
+        }
+    }
 }
 
 /// The OS keychain, under this setup's own service (`keys::get_own`).
@@ -340,7 +358,7 @@ fn signed<T>(vault: &dyn Vault, f: impl FnOnce(&str) -> Result<T>) -> Result<Opt
     };
     match f(&session) {
         Err(e) if is_signed_out(&e) => {
-            vault.remove();
+            vault.forget(&session);
             Ok(None)
         }
         r => r.map(Some),
@@ -370,6 +388,9 @@ pub fn set_profile(
         summary_in(server.call(true, "/v1/profile", Some(s), Some(body))?)
     }))
 }
+
+/// What signing out says when the server couldn't be told.
+pub const SIGNED_OUT_HERE: &str = "Signed out here. We couldn't reach the server, so other sessions stay signed in until it ends.";
 
 /// Ends the session on the server and forgets it here, either way.
 /// Returns whether the server ended it (false: it couldn't be reached, or
@@ -422,11 +443,32 @@ pub fn is_pro(session: &str) -> bool {
         .is_ok_and(|a| a.pro())
 }
 
+/// What Explore's sheet showed when Get was pressed: the version, the
+/// file's fingerprint and what it asks for.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Shown {
+    pub version: u64,
+    pub sha256: String,
+    pub powers: Vec<String>,
+}
+
+impl Shown {
+    /// Whether `e` is what was shown: the same version and file, asking for
+    /// nothing more.
+    fn covers(&self, e: &Entry) -> bool {
+        e.version == self.version
+            && e.sha256 == self.sha256
+            && e.powers.iter().all(|p| self.powers.contains(p))
+    }
+}
+
 /// Get pressed in Explore: signed out, nothing happens; signed in, the get
 /// is recorded with the server, and the listing it answers with is
-/// installed by `install`.
+/// installed by `install`, unless it isn't what the sheet showed (`Changed`:
+/// show it again, so the person sees what they'd get).
 pub enum Gate<T> {
     NeedsSignIn,
+    Changed(Box<Entry>),
     Done(T),
 }
 
@@ -434,11 +476,15 @@ pub fn get_app<T>(
     server: &Server,
     vault: &dyn Vault,
     id: &str,
+    shown: Option<&Shown>,
     install: impl FnOnce(&Entry) -> Result<T>,
 ) -> Result<Gate<T>> {
-    let got = signed(vault, |s| {
-        server.post("/v1/explore/get", Some(s), json!({ "id": id }))
-    })?;
+    let mut body = json!({ "id": id });
+    if let Some(s) = shown {
+        body["version"] = json!(s.version);
+        body["sha256"] = json!(s.sha256);
+    }
+    let got = signed(vault, |s| server.post("/v1/explore/get", Some(s), body))?;
     let Some(got) = got else {
         return Ok(Gate::NeedsSignIn);
     };
@@ -448,6 +494,9 @@ pub fn get_app<T>(
         .ok_or_else(|| {
             anyhow!("Explore sent a listing that isn't valid, so nothing was installed.")
         })?;
+    if shown.is_some_and(|s| !s.covers(&entry)) {
+        return Ok(Gate::Changed(Box::new(entry)));
+    }
     install(&entry).map(Gate::Done)
 }
 
@@ -809,6 +858,30 @@ mod tests {
         assert_eq!(summary(&server, &vault).unwrap(), None);
     }
 
+    /// A session the server ended is forgotten only while it is still the
+    /// one kept: a sign-in made meanwhile stays.
+    #[test]
+    fn an_ended_session_never_takes_a_newer_one_with_it() {
+        const NEWER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let vault = signed_in_vault();
+        let r: Result<Option<()>> = signed(&vault, |_| {
+            vault.set(NEWER).unwrap();
+            Err(Refusal::new("signed_out", "Sign in to OpenVaffel to do this.").into())
+        });
+        assert_eq!(r.unwrap(), None);
+        assert_eq!(vault.get().as_deref(), Some(NEWER));
+        vault.forget(SESSION);
+        assert_eq!(vault.get().as_deref(), Some(NEWER));
+        vault.forget(NEWER);
+        assert_eq!(vault.get(), None);
+    }
+
+    /// `keys::get` (any provider's key) never hands out the session.
+    #[test]
+    fn the_session_is_no_providers_key() {
+        assert_eq!(crate::keys::get(SESSION_ITEM), None);
+    }
+
     #[test]
     fn the_profile_drops_a_leading_at() {
         let (base, seen) = serve(vec![json_answer(account(Some("ada")))]);
@@ -863,9 +936,13 @@ mod tests {
     fn get_needs_an_account_then_records_the_get_and_installs_its_listing() {
         // Signed out: nothing is asked, nothing installed.
         let server = Server::at("http://127.0.0.1:1").unwrap();
-        let r = get_app(&server, &Memory::default(), "tally", |_| -> Result<()> {
-            panic!("installed")
-        })
+        let r = get_app(
+            &server,
+            &Memory::default(),
+            "tally",
+            None,
+            |_| -> Result<()> { panic!("installed") },
+        )
         .unwrap();
         assert!(matches!(r, Gate::NeedsSignIn));
 
@@ -878,7 +955,7 @@ mod tests {
         ]);
         let server = Server::at(&base).unwrap();
         let vault = signed_in_vault();
-        let r = get_app(&server, &vault, "tally", |e| Ok(e.clone())).unwrap();
+        let r = get_app(&server, &vault, "tally", None, |e| Ok(e.clone())).unwrap();
         let Gate::Done(e) = r else {
             panic!("not installed")
         };
@@ -897,16 +974,62 @@ mod tests {
             json!({ "id": "tally" })
         );
         // An ended session: sign in again.
-        let r = get_app(&server, &vault, "tally", |_| -> Result<()> {
+        let r = get_app(&server, &vault, "tally", None, |_| -> Result<()> {
             panic!("installed")
         })
         .unwrap();
         assert!(matches!(r, Gate::NeedsSignIn));
         // A listing for another app is never installed.
-        let r = get_app(&server, &signed_in_vault(), "tally", |_| -> Result<()> {
-            panic!("installed")
-        });
+        let r = get_app(
+            &server,
+            &signed_in_vault(),
+            "tally",
+            None,
+            |_| -> Result<()> { panic!("installed") },
+        );
         assert!(r.is_err());
+    }
+
+    /// Get sends what the sheet showed, and installs only that: a newer
+    /// version, another file or more powers come back to be shown again.
+    #[test]
+    fn get_installs_only_what_the_sheet_showed() {
+        let answer = |change: &dyn Fn(&mut Value)| {
+            let mut app = listing("tally");
+            change(&mut app);
+            json_answer(json!({ "app": app }))
+        };
+        let (base, seen) = serve(vec![
+            answer(&|_| {}),
+            answer(&|a| {
+                a["version"] = json!(3);
+                a["file"] = json!("apps/tally/3.vaffel");
+            }),
+            answer(&|a| a["sha256"] = json!("b".repeat(64))),
+            answer(&|a| a["powers"] = json!(["internet", "folder"])),
+            answer(&|a| a["powers"] = json!(["internet"])),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        let shown = Shown {
+            version: 2,
+            sha256: "a".repeat(64),
+            powers: vec!["internet".into()],
+        };
+        let get = || get_app(&server, &vault, "tally", Some(&shown), |e| Ok(e.clone())).unwrap();
+        assert!(matches!(get(), Gate::Done(_)));
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen.recv().unwrap().body).unwrap(),
+            json!({ "id": "tally", "version": 2, "sha256": "a".repeat(64) })
+        );
+        for want in [3, 2, 2] {
+            let Gate::Changed(e) = get() else {
+                panic!("installed a listing that wasn't shown")
+            };
+            assert_eq!(e.version, want);
+        }
+        // Fewer powers than shown is still what was shown.
+        assert!(matches!(get(), Gate::Done(_)));
     }
 
     #[test]
@@ -963,7 +1086,7 @@ mod tests {
         assert!(m.contains(&STANDARD.to_string()));
         // The get is recorded, and the file the server's listing names comes
         // from the catalog (OPENVAFFEL_EXPLORE) and matches it.
-        let r = get_app(&server, &vault, &app, |e| {
+        let r = get_app(&server, &vault, &app, None, |e| {
             Ok((e.clone(), crate::explore::download(e)?))
         })
         .unwrap();

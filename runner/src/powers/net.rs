@@ -355,6 +355,7 @@ mod tests {
             id: None,
             check: check.then(|| folder.join("report.json")),
             helper: None,
+            helper_team: None,
             manager: false,
             making,
             env: vec![],

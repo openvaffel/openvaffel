@@ -169,6 +169,9 @@ fn write_identity(dict: &mut plist::Dictionary, who: &Identity) {
     if let Some(h) = &who.helper {
         dict.insert("OAHelper".into(), s(&h.to_string_lossy()));
     }
+    if let Some(t) = &who.helper_team {
+        dict.insert("OAHelperTeam".into(), s(t));
+    }
     if who.manager {
         dict.insert("OAManager".into(), plist::Value::Boolean(true));
         // OpenVaffel opens shared apps (.vaffel files, and .openas files
@@ -292,6 +295,7 @@ pub fn read_identity(app: &Path) -> Option<Identity> {
             name: s("CFBundleName").unwrap_or_else(|| "OpenVaffel".into()),
             id: s("CFBundleIdentifier").unwrap_or_default(),
             helper: Some(shipped.helper),
+            helper_team: None,
             manager: true,
             env: crate::carried_env(),
         });
@@ -301,6 +305,7 @@ pub fn read_identity(app: &Path) -> Option<Identity> {
         name: s("CFBundleName").unwrap_or_else(|| "App".into()),
         id: s("CFBundleIdentifier").unwrap_or_default(),
         helper: s("OAHelper").map(PathBuf::from),
+        helper_team: s("OAHelperTeam"),
         manager: d
             .get("OAManager")
             .and_then(|v| v.as_boolean())

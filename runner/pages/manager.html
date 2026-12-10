@@ -511,8 +511,10 @@ function drawAccount() {
 $("acIn").onclick = () => { signIn($("acBody"), loadAccount, A && A.signed_in ? "profile" : "email"); $("acIn").hidden = true; };
 $("acOut").onclick = async () => {
   parkFrom($("acBody"));
-  await run({ op: "sign_out" });
+  const r = await run({ op: "sign_out" });
   A = { signed_in: false }; AErr = ""; drawAccount();
+  const note = r.error || (r.ok && r.ok.note);
+  if (note) { $("acHint").className = "hint bad"; $("acHint").textContent = note; $("acHint").hidden = false; }
   await loadSettings();
   if (!$("setup").hidden) drawProvider();
 };
@@ -639,8 +641,18 @@ $("pdGet").onclick = async () => {
   const wasHeld = !!(held && held.id === e.id), prompt = wasHeld ? held.prompt : "";
   held = null;
   getting.add(e.id); drawGet(); say($("pdMsg"), "Downloading it and checking it…");
-  const r = await run({ op: "explore_install", id: e.id, prompt });
+  const r = await run({ op: "explore_install", id: e.id, shown: { version: e.version, sha256: e.sha256, powers: e.powers }, prompt });
   getting.delete(e.id);
+  // Explore's listing changed since the sheet showed it: show it as it is
+  // now, for the person to look at and Get again.
+  if (r.ok && r.ok.changed) {
+    const now = r.ok.changed;
+    if (wasHeld) held = { id: e.id, prompt };
+    explore = explore.map(x => x.id === now.id ? now : x); drawExplore();
+    if (!shown || shown.id !== e.id || $("exploreVeil").hidden) return;
+    detail(now); say($("pdMsg"), "This app changed since you opened it. Check what it asks for, then Get.", true);
+    return;
+  }
   // Getting needs an account: sign in here, then Get again by itself.
   if (r.ok && r.ok.needs_sign_in) {
     if (wasHeld) held = { id: e.id, prompt };
