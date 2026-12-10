@@ -9,6 +9,12 @@
 //! refused by the content policy already) and opens the tunnel only to a
 //! public address, checked at the moment of connecting, as `web::fetch` does.
 //! While no page here may use the internet, it opens nothing.
+//!
+//! It connects straight to the address, never through a proxy set for the
+//! system (a page of an app online doesn't use one). A VPN or filter that
+//! answers names with made-up addresses in 198.18.0.0/15 ("fake IP" DNS)
+//! gets its tunnels refused, as those addresses are reserved: a page there
+//! reaches the web with `app.fetch`, or not at all.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};

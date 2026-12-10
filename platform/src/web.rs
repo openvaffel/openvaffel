@@ -80,11 +80,37 @@ pub struct Response {
 /// internet, and anything on this computer's own networks, whatever range
 /// it is in (`nets`).
 pub fn blocked(ip: IpAddr) -> bool {
+    blocked_with(ip, crate::nets::is_local)
+}
+
+/// `blocked`, with `local` saying what is on this computer's networks. An
+/// IPv4 address carried inside IPv6 is asked about as itself too.
+fn blocked_with(ip: IpAddr, local: fn(IpAddr) -> bool) -> bool {
     let by_range = match ip {
         IpAddr::V4(v4) => blocked_v4(v4),
         IpAddr::V6(v6) => blocked_v6(v6),
     };
-    by_range || crate::nets::is_local(ip)
+    let inside = match ip {
+        IpAddr::V6(v6) => embedded_v4(v6),
+        IpAddr::V4(_) => None,
+    };
+    by_range || local(ip) || inside.is_some_and(|v4| local(IpAddr::V4(v4)))
+}
+
+/// The IPv4 address an IPv6 one carries: mapped (::ffff:a.b.c.d),
+/// compatible (::a.b.c.d), translated (::ffff:0:a.b.c.d), NAT64
+/// (64:ff9b::a.b.c.d) and 6to4 (2002:a.b.c.d::).
+fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = ip.segments();
+    let v4 = |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return Some(v4);
+    }
+    if s[..6] == [0; 6] || s[..6] == [0, 0, 0, 0, 0xffff, 0] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+    {
+        return Some(v4(s[6], s[7]));
+    }
+    (s[0] == 0x2002).then(|| v4(s[1], s[2]))
 }
 
 fn blocked_v4(ip: Ipv4Addr) -> bool {
@@ -328,6 +354,36 @@ fn explain(e: &ureq::Error, host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This computer's own addresses and networks are refused, in whatever
+    /// form they are written.
+    #[test]
+    fn this_computers_own_networks_are_refused() {
+        for n in crate::nets::local() {
+            assert!(blocked(n.addr), "{n:?}");
+        }
+        fn mine(ip: IpAddr) -> bool {
+            ip == "84.1.2.3".parse::<IpAddr>().unwrap()
+                || crate::nets::Net {
+                    addr: "2a02:fe1:e77e:4600::1".parse().unwrap(),
+                    prefix: 64,
+                }
+                .contains(ip)
+        }
+        for a in [
+            "84.1.2.3",
+            "::ffff:84.1.2.3",
+            "::ffff:0:5401:203",
+            "64:ff9b::5401:203",
+            "2002:5401:203::1",
+            "2a02:fe1:e77e:4600:d2d:a742:718a:90d4",
+        ] {
+            assert!(blocked_with(ip(a), mine), "{a}");
+        }
+        for a in ["8.8.8.8", "2606:4700::1111", "2a02:fe1:e77e:4601::1"] {
+            assert!(!blocked_with(ip(a), mine), "{a}");
+        }
+    }
 
     #[test]
     fn nat64_local_use_and_translated_forms_are_judged() {
