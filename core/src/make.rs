@@ -246,11 +246,30 @@ fn install_lock(apps: &Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
+/// Whether `e` is Windows refusing a file: access denied (5) or a file in
+/// use (32). The same numbers mean other things elsewhere, and Windows
+/// words its messages in the system's language, so it is told by number.
+fn windows_refused(e: &anyhow::Error, windows: bool) -> bool {
+    windows
+        && e.chain().any(|c| {
+            c.downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error)
+                .is_some_and(|n| n == 5 || n == 32)
+        })
+}
+
 /// An install that failed, in words the person can act on.
 fn install_failed(e: &anyhow::Error) -> anyhow::Error {
+    install_failed_on(e, cfg!(windows))
+}
+
+fn install_failed_on(e: &anyhow::Error, windows: bool) -> anyhow::Error {
     let raw = format!("{e:#}");
     let dir = paths::install_dir();
-    let why = if raw.contains("Permission denied") || raw.contains("Operation not permitted") {
+    let why = if raw.contains("Permission denied")
+        || raw.contains("Operation not permitted")
+        || windows_refused(e, windows)
+    {
         "OpenVaffel isn't allowed to write there".to_string()
     } else if raw.contains("No space left") {
         "the disk is full".to_string()
@@ -311,7 +330,7 @@ fn install_draft_with(
     info.set_installed(app.clone());
     // app.json goes in before the move, so the app's folder is never
     // without it; a move that fails takes the copy back out.
-    let moved = write_info(dir, &info).and_then(|()| Ok(std::fs::rename(dir, &folder)?));
+    let moved = write_info(dir, &info).and_then(|()| Ok(move_dir(dir, &folder)?));
     if let Err(e) = moved {
         let _ = std::fs::remove_file(dir.join("app.json"));
         openvaffel_platform::remove_install(&app);
@@ -326,15 +345,32 @@ fn install_draft_with(
     Ok(info)
 }
 
+/// Renames a folder. On Windows a file opened in it for a moment (OpenVaffel's
+/// window looking at the build's lock, a virus scanner) makes the rename fail
+/// for that moment, so it is tried a few more times first.
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if cfg!(windows) && tries < 10 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Leftovers nobody installed (a crash, a closed window) go after a day. A
 /// draft from the step-wise builder (it has making.json) is on OpenVaffel's shelf,
-/// finished or not, and stays until the person saves or discards it.
+/// finished or not, and stays until the person saves or discards it. A
+/// draft's own files beside it (its log, `.moved`) go a day after the draft.
 pub fn sweep_drafts() {
-    for e in std::fs::read_dir(paths::apps())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    sweep_drafts_in(&paths::apps())
+}
+
+fn sweep_drafts_in(apps: &Path) {
+    for e in std::fs::read_dir(apps).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         let old = e
             .metadata()
@@ -342,9 +378,18 @@ pub fn sweep_drafts() {
             .ok()
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|d| d.as_secs() > 86_400);
+        if !old {
+            continue;
+        }
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            let p = e.path();
+            if n.starts_with(".draft-") && !p.with_extension("").exists() {
+                let _ = std::fs::remove_file(p);
+            }
+            continue;
+        }
         let on_shelf = n.starts_with(".draft-") && e.path().join("making.json").exists();
         if (n.starts_with(".draft-") || n.starts_with(".stage-") || n.starts_with(".new-"))
-            && old
             && !on_shelf
         {
             let _ = std::fs::remove_dir_all(e.path());
@@ -1268,6 +1313,56 @@ mod tests {
         assert_eq!(made.borrow().as_deref(), Some(folder.as_path()));
         assert!(!draft.exists());
         assert_eq!(read_info(&folder).unwrap().provider, "p");
+        std::fs::remove_dir_all(apps).unwrap();
+    }
+
+    #[test]
+    fn windows_refusing_a_file_is_said_plainly_there_only() {
+        for n in [5, 32] {
+            let e = anyhow::Error::from(std::io::Error::from_raw_os_error(n)).context("rename");
+            let w = install_failed_on(&e, true).to_string();
+            assert!(w.contains("isn't allowed to write there"), "{w}");
+            // On a Mac these numbers are other errors, said as they are.
+            let m = install_failed_on(&e, false).to_string();
+            assert!(!m.contains("isn't allowed to write there"), "{m}");
+        }
+        let e = anyhow::Error::from(std::io::Error::from_raw_os_error(2));
+        assert!(!install_failed_on(&e, true)
+            .to_string()
+            .contains("isn't allowed"));
+    }
+
+    #[test]
+    fn the_sweep_takes_a_drafts_old_files_once_the_draft_is_gone() {
+        let apps = std::env::temp_dir().join(format!("oa-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&apps);
+        std::fs::create_dir_all(apps.join(".draft-2")).unwrap();
+        std::fs::write(apps.join(".draft-2/making.json"), "{}").unwrap();
+        for f in [
+            ".draft-1.log",
+            ".draft-1.moved",
+            ".draft-2.log",
+            ".draft-3.log",
+        ] {
+            std::fs::write(apps.join(f), "").unwrap();
+        }
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
+        for f in [".draft-1.log", ".draft-1.moved", ".draft-2.log", ".draft-2"] {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(apps.join(f))
+                .or_else(|_| std::fs::File::open(apps.join(f)))
+                .unwrap();
+            f.set_modified(day_ago).unwrap();
+        }
+        sweep_drafts_in(&apps);
+        // Old and its draft gone: swept.
+        assert!(!apps.join(".draft-1.log").exists());
+        assert!(!apps.join(".draft-1.moved").exists());
+        // Its draft still on the shelf, or new: kept.
+        assert!(apps.join(".draft-2.log").exists());
+        assert!(apps.join(".draft-2/making.json").exists());
+        assert!(apps.join(".draft-3.log").exists());
         std::fs::remove_dir_all(apps).unwrap();
     }
 
