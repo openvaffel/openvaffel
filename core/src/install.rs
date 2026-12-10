@@ -52,38 +52,80 @@ pub const MAX_ICON: u64 = 256 * 1024;
 const MAX_ATTRIBUTES: usize = 256;
 
 /// Whether `svg` may be handed to an XML reader at all: at most `MAX_ICON`
-/// bytes and `MAX_ATTRIBUTES` attributes on any element, found by one pass
-/// over the text (each `=` inside a tag, outside quotes, starts one). Every
+/// bytes, no document type with declarations of its own (entities), and
+/// at most `MAX_ATTRIBUTES` attributes on any element, found by one pass
+/// over the text: comments, CDATA and processing instructions are skipped
+/// whole, and in a tag each `=` outside quotes starts an attribute. Every
 /// parse of an icon is behind this.
 pub fn icon_parsable(svg: &str) -> bool {
-    if svg.len() as u64 > MAX_ICON {
+    // Entities are declared only so; an icon needs none.
+    if svg.len() as u64 > MAX_ICON || svg.contains("<!ENTITY") {
         return false;
     }
-    let (mut in_tag, mut quote, mut count) = (false, None, 0usize);
-    for b in svg.bytes() {
-        match (in_tag, quote) {
-            (true, Some(q)) => {
-                if b == q {
-                    quote = None;
+    let b = svg.as_bytes();
+    let find = |from: usize, end: &str| {
+        svg.get(from..)
+            .and_then(|rest| rest.find(end))
+            .map(|k| from + k + end.len())
+    };
+    let mut i = 0;
+    while let Some(k) = svg[i..].find('<') {
+        let at = i + k;
+        let rest = &svg[at..];
+        let skipped = if rest.starts_with("<!--") {
+            find(at + 4, "-->")
+        } else if rest.starts_with("<![CDATA[") {
+            find(at + 9, "]]>")
+        } else if rest.starts_with("<?") {
+            find(at + 2, "?>")
+        } else if rest.starts_with("<!") {
+            // <!DOCTYPE …>: only without its own declarations ([…]), to
+            // its `>`, quoted names taken whole (they may hold a `>`).
+            let mut quote = None;
+            let mut end = None;
+            for (k, c) in rest.bytes().enumerate().skip(2) {
+                match quote {
+                    Some(q) if c == q => quote = None,
+                    Some(_) => {}
+                    None => match c {
+                        b'"' | b'\'' => quote = Some(c),
+                        b'[' => return false,
+                        b'>' => {
+                            end = Some(at + k + 1);
+                            break;
+                        }
+                        _ => {}
+                    },
                 }
             }
-            (true, None) => match b {
-                b'"' | b'\'' => quote = Some(b),
-                b'=' => {
-                    count += 1;
-                    if count > MAX_ATTRIBUTES {
-                        return false;
-                    }
-                }
-                b'>' => in_tag = false,
-                _ => {}
-            },
-            (false, _) => {
-                if b == b'<' {
-                    (in_tag, count) = (true, 0);
+            end
+        } else {
+            // An element's tag: to its `>`, quotes taken whole.
+            let (mut j, mut quote, mut count) = (at + 1, None, 0usize);
+            loop {
+                let Some(&c) = b.get(j) else { break Some(j) };
+                j += 1;
+                match quote {
+                    Some(q) if c == q => quote = None,
+                    Some(_) => {}
+                    None => match c {
+                        b'"' | b'\'' => quote = Some(c),
+                        b'=' => {
+                            count += 1;
+                            if count > MAX_ATTRIBUTES {
+                                return false;
+                            }
+                        }
+                        b'>' => break Some(j),
+                        _ => {}
+                    },
                 }
             }
-        }
+        };
+        let Some(next) = skipped else {
+            return false;
+        };
+        i = next;
     }
     true
 }
@@ -400,6 +442,26 @@ mod tests {
         assert!(shaped(&spread, 64).is_ok());
         let edge = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"{}/>", attrs(255));
         assert!(icon_parsable(&edge));
+        // Comments, CDATA and declarations can't hide an element's
+        // attributes from the count, and entities aren't read at all.
+        for hidden in [
+            format!("<!-- ' --><svg{}/><!-- ' -->", attrs(300)),
+            format!("<svg><![CDATA[ \" ]]><g{}/><!-- \" --></svg>", attrs(300)),
+            format!("<?x ' ?><svg{}/>", attrs(300)),
+            "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>".to_string(),
+            format!(
+                "<!DOCTYPE svg SYSTEM \"a>\" [<!ENTITY e \"<g{}/>\">]><svg>&e;</svg>",
+                attrs(300).replace('"', "'")
+            ),
+            "<!DOCTYPE svg SYSTEM \"a>[\"><svg/><!ENTITY e \"x\">".to_string(),
+            "<svg><!-- never closed".to_string(),
+        ] {
+            assert!(!icon_parsable(&hidden), "{hidden}");
+        }
+        assert!(icon_parsable(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+             \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg><!-- a=b --><g a=\"1\"/></svg>"
+        ));
     }
 
     #[test]

@@ -158,7 +158,9 @@ pub trait Vault {
     fn set(&self, session: &str) -> Result<()>;
     fn remove(&self);
     /// Forgets the session `used` once the server said it ended, only if it
-    /// is still the one kept: a sign-in since then must stay.
+    /// is still the one kept, so a sign-in since then stays (one landing
+    /// between this check and the removal could still go: the keychain has
+    /// no compare-and-delete).
     fn forget(&self, used: &str) {
         if self.get().as_deref() == Some(used) {
             self.remove();

@@ -28,7 +28,7 @@ dmg="$dist/OpenVaffel-$version.dmg"
 triples=(aarch64-apple-darwin x86_64-apple-darwin)
 
 fail() { echo "$*" >&2; exit 1; }
-if [ -n "$(git -C "$root" status --porcelain)" ]; then
+if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
   [ "${ALLOW_DIRTY:-}" = 1 ] || fail "The checkout has changes that aren't committed (ALLOW_DIRTY=1 builds them anyway, unsigned)."
   [ "$identity" = - ] || fail "A signed release is built only from a clean checkout: ALLOW_DIRTY can't be used with SIGN_IDENTITY."
   echo "Building with changes that aren't committed (ALLOW_DIRTY=1)." >&2
@@ -58,9 +58,12 @@ src="$work/src"
 mkdir "$src"
 git -C "$root" ls-files -z --cached |
   rsync -a --from0 --files-from=- "$root/" "$src/"
+# Only these settings steer the build (not a wrapper, linker or rustc from
+# the environment).
+for var in $(compgen -e | grep -E '^CARGO_(BUILD|TARGET)_' || true); do unset "$var"; done
 export CARGO_TARGET_DIR="$work/target"
 export MACOSX_DEPLOYMENT_TARGET=11.0
-unset RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+unset RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 # The most specific last: the source is openvaffel, the rest of the build
 # folder (the target, with generated code) openvaffel-release.
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=$work=openvaffel-release"$'\x1f'"--remap-path-prefix=$src=openvaffel"

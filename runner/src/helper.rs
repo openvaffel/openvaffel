@@ -91,7 +91,10 @@ pub(crate) fn helper_path(me: &App) -> Option<PathBuf> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((recorded, helper)) = found.as_ref() {
         if *recorded == me.helper {
-            return helper.clone();
+            // The one found at start, while it is still there: any other
+            // would be outside the folders closed to apps. If OpenVaffel
+            // is open, its Helper answers without being started.
+            return helper.clone().filter(|h| h.exists());
         }
     }
     let helper = find_helper(me);
@@ -438,7 +441,11 @@ mod moved_tests {
     fn a_moved_helper_needs_the_team_recorded_at_install() {
         let (d, app) = shipped("team", "Apps");
         let helper = app.join("Contents/Helpers/openvaffel");
-        let team = |t: Option<&'static str>| move |_: &Path| t.map(str::to_string);
+        // Only the Helper's signature counts, not the app's.
+        let team = |t: Option<&'static str>| {
+            let helper = app.join("Contents/Helpers/openvaffel");
+            move |p: &Path| (p == helper).then(|| t.map(str::to_string)).flatten()
+        };
         assert_eq!(
             moved_helper(&app, Some("TEAM1"), team(Some("TEAM1"))),
             Some(helper)
