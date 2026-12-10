@@ -1445,6 +1445,8 @@ $("acOut").onclick = async () => {
 };
 // Signed out here (Sign out, or the account deleted): the settings say so, with `note` if any.
 async function signedOut(note) {
+  // An account answer still on its way is from before: it doesn't count.
+  accAsk++;
   A = { signed_in: false }; AErr = ""; drawAccount();
   await loadSettings();
   if (!$("setup").hidden) drawCards();
@@ -1486,8 +1488,10 @@ $("delGo").onclick = async () => {
   }
   if (r.error || !(r.ok && r.ok.deleted)) {
     $("delMsg").className = "hint bad"; $("delMsg").textContent = r.error || "The account couldn't be deleted. Try again in a moment.";
-    // A session that had already ended shows as signed out.
-    loadAccount();
+    $("delGo").focus();
+    // A session that had already ended shows as signed out, and there is nothing left here to delete.
+    await loadAccount();
+    if (!(A && A.signed_in)) shut("delVeil");
     return;
   }
   shut("delVeil");

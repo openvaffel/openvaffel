@@ -139,6 +139,7 @@ PC.test("account", "a failed delete says why and keeps the account", W => PCSTUB
   t.ok("no Manage for that", !t.vis("delManage"));
   t.ok("the sheet stays", t.vis("delVeil"));
   t.ok("the buttons work again", !t.$("delGo").disabled && !t.$("delCancel").disabled);
+  t.eq("focus back on Delete account", document.activeElement, t.$("delGo"));
   await t.settle();
   t.eq("still signed in", t.text("acNow"), "ada@example.com");
   t.click("delCancel");
@@ -164,4 +165,33 @@ PC.test("account", "while it deletes, the sheet can't be closed or asked twice",
   PCSTUB.release("delete_account");
   await t.until("then it closes", () => !t.vis("delVeil"));
   await t.until("signed out", () => t.text("acNow") === "Not signed in");
+});
+
+PC.test("account", "a session that already ended: the sheet closes on a signed-out account", W => PCSTUB.signIn(), async t => {
+  PCSTUB.on("delete_account", () => { PCSTUB.W.session = null; return { error: "Sign in to OpenVaffel to do this." }; });
+  await openSettings(t);
+  t.click("acDel");
+  await t.wait(() => t.vis("delVeil"));
+  t.click("delGo");
+  await t.until("the sheet closes", () => !t.vis("delVeil"));
+  await t.until("signed out", () => t.text("acNow") === "Not signed in");
+  t.ok("no Delete account", !t.vis("acDel"));
+});
+
+PC.test("account", "an account answer from before the delete doesn't bring the account back", W => PCSTUB.signIn(), async t => {
+  await openSettings(t);
+  PCSTUB.hold("account_summary");
+  window.dispatchEvent(new Event("focus"));
+  await t.wait(() => PCSTUB.held("account_summary").length === 1);
+  const before = JSON.parse(JSON.stringify(PCSTUB.W.session));
+  t.click("acDel");
+  await t.wait(() => t.vis("delVeil"));
+  t.click("delGo");
+  await t.until("signed out", () => t.text("acNow") === "Not signed in");
+  PCSTUB.unhold("account_summary");
+  // The held answer goes out as the world was when it was asked.
+  PCSTUB.on("account_summary", () => ({ ok: { signed_in: true, account: before, left: "" } }), { once: true });
+  PCSTUB.release("account_summary");
+  await t.settle(150);
+  t.eq("still signed out", t.text("acNow"), "Not signed in");
 });

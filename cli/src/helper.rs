@@ -872,21 +872,30 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         Request::BillingPortal => {
             let url = account::billing_portal(&account::Server::current()?, &account::Keychain)?;
             openvaffel_platform::open_url(&url);
-            Ok(json!({ "url": url }))
+            // The link is signed in to the customer's billing: it goes to the browser only.
+            Ok(json!({ "opened": true }))
         }
-        Request::DeleteAccount => {
-            match account::delete_account(&account::Server::current()?, &account::Keychain) {
-                Ok(()) => Ok(json!({ "deleted": true, "signed_in": false })),
-                Err(e) if account::is_cancel_pro_first(&e) => {
-                    Ok(json!({ "deleted": false, "cancel_pro_first": true }))
-                }
-                Err(e) => Err(e),
-            }
-        }
+        Request::DeleteAccount => deleted_view(account::delete_account(
+            &account::Server::current()?,
+            &account::Keychain,
+        )),
         Request::UpdateStatus => Ok(crate::update::status()),
         Request::UpdatesSet { auto } => crate::update::set_auto(auto),
         Request::UpdateCheck => crate::update::check_now(),
         Request::UpdateInstall => bail!("update_install is answered by the Helper itself"),
+    }
+}
+
+/// What deleting the account answers OpenVaffel's window: deleted (signed
+/// out here too), or the server's "cancel Pro first" as an answer the page
+/// acts on (it offers Manage). Any other failure stays an error to show.
+fn deleted_view(r: Result<()>) -> Result<Value> {
+    match r {
+        Ok(()) => Ok(json!({ "deleted": true, "signed_in": false })),
+        Err(e) if account::is_cancel_pro_first(&e) => {
+            Ok(json!({ "deleted": false, "cancel_pro_first": true }))
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -1542,6 +1551,30 @@ mod tests {
             let e = handle(&app, &req, &make::Events::lines(&say)).unwrap_err();
             assert_eq!(e.to_string(), format!("not allowed: {}", r.op()));
         }
+    }
+
+    #[test]
+    fn deleting_answers_the_window_deleted_cancel_pro_first_or_the_error() {
+        assert_eq!(
+            deleted_view(Ok(())).unwrap(),
+            json!({ "deleted": true, "signed_in": false })
+        );
+        let refused = account::Refusal {
+            code: account::CANCEL_PRO_FIRST.into(),
+            message: "Cancel OpenVaffel Pro first, then delete the account.".into(),
+        };
+        assert_eq!(
+            deleted_view(Err(refused.into())).unwrap(),
+            json!({ "deleted": false, "cancel_pro_first": true })
+        );
+        let down = account::Refusal {
+            code: "unreachable".into(),
+            message: "Couldn't reach OpenVaffel.".into(),
+        };
+        assert_eq!(
+            deleted_view(Err(down.into())).unwrap_err().to_string(),
+            "Couldn't reach OpenVaffel."
+        );
     }
 
     #[test]

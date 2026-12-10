@@ -166,7 +166,7 @@
     billing_portal: () => {
       if (!W.session) throw new Error("Sign in to OpenVaffel to do this.");
       if (W.session.plan !== "pro" && !W.paddleCustomer) throw new Error("This account has no Pro subscription to manage.");
-      return { url: "https://customer-portal.example/overview" };
+      return { opened: true };
     },
     // The server refuses while Pro still renews (on Pro, not set to cancel); deleted, the session goes here too.
     delete_account: () => {
