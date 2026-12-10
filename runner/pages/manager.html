@@ -39,6 +39,15 @@ textarea::placeholder{color:var(--faint)}
 .apps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .app{display:flex;flex-direction:column;align-items:center;gap:7px;padding:16px 8px;border-radius:20px;text-align:center}
 .app:hover{background:var(--line2)}
+/* A tile is a button: Enter opens it; an installed app's has a menu (right-click, its "···", or Shift+F10). */
+.app{position:relative;outline:none}
+.app:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.app .tmore{position:absolute;top:6px;right:6px;width:26px;height:26px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);display:grid;place-items:center;cursor:default;opacity:0}
+.app.open{background:var(--line2)}
+.app:hover .tmore,.app:focus-visible .tmore,.app.open .tmore{opacity:1}
+.app .tmore:hover,.app.open .tmore{background:var(--line2)}
+.pop.tm{position:fixed;right:auto;top:0;left:0;z-index:6}
+#appsMsg{margin-top:10px}#appsMsg:empty{display:none}
 .app img,.app .ph{width:64px;height:64px;border-radius:15px}
 /* OpenVaffel's own tile above the question, at the app tiles' corner ratio. */
 .mark{width:56px;height:56px;display:block;margin:0 0 22px}
@@ -410,7 +419,8 @@ svg.av{border-radius:0}
 <div class="msg" id="s"></div>
 <div class="ideas" id="ideas" hidden></div>
 </div>
-<div class="shelf" id="shelf" hidden><div class="sh2"><h2>Your apps</h2><span class="grow"></span><span class="all" id="all" role="button" tabindex="0" hidden></span></div><div class="apps one" id="list"></div></div>
+<div class="shelf" id="shelf" hidden><div class="sh2"><h2>Your apps</h2><span class="grow"></span><span class="all" id="all" role="button" tabindex="0" hidden></span></div><div class="apps one" id="list"></div><div class="msg" id="appsMsg" role="status"></div></div>
+<div class="pop tm" id="tileMenu" role="menu" hidden></div>
 <p class="note" id="where">Apps live in your Applications folder. Their data stays on this Mac.</p>
 </main>
 <div class="upd" id="upd" role="status" hidden><span id="updText"></span><button class="go" id="updGo" hidden>Restart</button><span class="back" id="updLater" role="button" tabindex="0">Later</span></div>
@@ -486,6 +496,8 @@ function draftNote(m) {
   return m.parts ? "Step " + Math.max(1, Math.min(m.part || 1, m.parts)) + " of " + m.parts : "Planning";
 }
 function drawShelf(drafts) {
+  // Not under an open menu: the redraw waits until it closes.
+  if (tileFor) { heldDrafts = drafts; return; }
   shelfSig = JSON.stringify(drafts.map(m => [m.id, m.phase, m.part, m.name]));
   const L = $("list"); L.innerHTML = "";
   for (const m of drafts) {
@@ -497,13 +509,19 @@ function drawShelf(drafts) {
     d.querySelector("span").textContent = m.name || m.request;
     d.querySelector("small").textContent = draftNote(m);
     d.onclick = () => oa.showDraft(m.id);
+    asButton(d, () => oa.showDraft(m.id));
     L.append(d);
   }
   for (const a of shelfApps) {
-    const d = document.createElement("div"); d.className = "app";
-    d.innerHTML = '<img alt=""><span></span><small></small>';
+    const d = document.createElement("div"); d.className = "app"; d.dataset.app = a.id;
+    d.innerHTML = '<img alt=""><span></span><small></small><button class="tmore" type="button" tabindex="-1" aria-hidden="true">' + DOTS + '</button>';
     d.querySelector("img").src = a.icon || ""; d.querySelector("span").textContent = a.name; d.querySelector("small").textContent = day(a.created);
-    d.onclick = () => run({ op: "open", app: a.id });
+    d.setAttribute("aria-label", a.name); d.setAttribute("aria-haspopup", "menu");
+    d.onclick = () => openApp(a);
+    asButton(d, () => openApp(a), () => tileMenuOpen(a, d));
+    // A right-click opens it at the pointer; one the menu key sends after its keydown is ignored.
+    d.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (e.button === 2 || !tileFor) tileMenuOpen(a, d, e.button === 2 ? { x: e.clientX, y: e.clientY } : null); };
+    d.querySelector(".tmore").onclick = e => { e.stopPropagation(); if (tileFor && tileFor.a.id === a.id) tileMenuClose(true); else tileMenuOpen(a, d); };
     L.append(d);
   }
   // No apps yet: ideas to start from. Otherwise one row of the newest, and
@@ -513,6 +531,88 @@ function drawShelf(drafts) {
   $("all").hidden = n <= 5;
   $("all").textContent = L.classList.contains("one") ? "Show all " + n : "Show less";
 }
+// A tile is a button: Enter or Space does `go`; with `menu`, Shift+F10 or
+// the menu key opens its menu.
+function asButton(d, go, menu) {
+  d.tabIndex = 0; d.setAttribute("role", "button");
+  d.onkeydown = e => {
+    if (e.target !== d) return;
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); }
+    else if (menu && (e.key === "ContextMenu" || e.key === "F10" && e.shiftKey)) { e.preventDefault(); menu(); }
+  };
+}
+const DOTS = '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><circle cx="2.5" cy="7" r="1.3"/><circle cx="7" cy="7" r="1.3"/><circle cx="11.5" cy="7" r="1.3"/></svg>';
+const tileOf = id => [...$("list").children].find(t => t.dataset.app === id);
+const shelfSay = (text, bad) => say($("appsMsg"), text, bad);
+async function openApp(a) {
+  shelfSay("");
+  const r = await run({ op: "open", app: a.id });
+  if (r.error) shelfSay("Couldn't open " + a.name + ". " + plain(r.error), true);
+}
+// Share…: the system's share sheet, at the tile, for a file of the app's
+// code and icon (never its data). On Windows the file goes to Downloads and
+// File Explorer shows it.
+async function shareApp(a) {
+  shelfSay("");
+  const t = tileOf(a.id), b = (t || $("list")).getBoundingClientRect();
+  const rect = { x: b.left, y: b.top, w: b.width, h: b.height };
+  const r = await run({ op: "share_export", app: a.id });
+  if (r.error) return shelfSay("Couldn't share " + a.name + ". " + plain(r.error), true);
+  if (r.ok.revealed) return;
+  try { await oa.shareSheet(r.ok.file, rect); }
+  catch (e) { shelfSay("Couldn't share " + a.name + ". " + plain(e && e.message || e), true); }
+}
+const finder = () => document.documentElement.classList.contains("win") ? "File Explorer" : "Finder";
+async function revealApp(a) {
+  shelfSay("");
+  const r = await run({ op: "reveal", app: a.id });
+  if (r.error) shelfSay("Couldn't show " + a.name + " in " + finder() + ". " + plain(r.error), true);
+}
+// An installed app's menu, the page's own: under its "···", or at the
+// pointer for a right-click. Arrows move, Escape closes, and focus goes
+// back to the tile.
+let tileFor = null, heldDrafts = null;
+function tileMenuOpen(a, d, at) {
+  tileMenuClose(false);
+  const m = $("tileMenu");
+  const items = [["Open", () => openApp(a)], ["Share…", () => shareApp(a)], ["Show in " + finder(), () => revealApp(a)]];
+  m.replaceChildren(...items.map(([text, act]) => {
+    const i = el("button", "", text); i.type = "button"; i.tabIndex = -1; i.setAttribute("role", "menuitem");
+    i.onclick = e => { e.stopPropagation(); tileMenuClose(true); act(); };
+    return i;
+  }));
+  m.setAttribute("aria-label", a.name);
+  tileFor = { a, d }; d.classList.add("open"); d.setAttribute("aria-expanded", "true");
+  m.hidden = false;
+  // At the pointer for a right-click; otherwise under the whole tile, so the
+  // app it's about stays in view (above it when there's no room below).
+  const r = d.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  let x = at ? at.x : r.left + (r.width - w) / 2, y = at ? at.y : r.bottom + 4;
+  if (y + h > innerHeight - 8) y = Math.max(8, (at ? at.y : r.top - 4) - h);
+  m.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px"; m.style.top = y + "px";
+  m.firstChild.focus();
+}
+function tileMenuClose(refocus) {
+  if (!tileFor) return;
+  const { a, d } = tileFor; tileFor = null;
+  $("tileMenu").hidden = true; d.classList.remove("open"); d.removeAttribute("aria-expanded");
+  if (heldDrafts) { const h = heldDrafts; heldDrafts = null; drawShelf(h); }
+  const t = refocus && tileOf(a.id); if (t) t.focus();
+}
+$("tileMenu").onkeydown = e => {
+  e.stopPropagation();
+  const all = [...$("tileMenu").children], i = all.indexOf(document.activeElement);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+  if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
+  else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); tileMenuClose(true); }
+  else if ((e.key === " " || e.key === "Enter") && i >= 0) { e.preventDefault(); all[i].click(); }
+};
+$("tileMenu").oncontextmenu = e => e.preventDefault();
+document.addEventListener("click", ev => { if (!ev.target.closest("#tileMenu")) tileMenuClose(false); });
+document.addEventListener("contextmenu", ev => { if (!ev.target.closest("#tileMenu, .app[data-app]")) tileMenuClose(false); });
+addEventListener("scroll", () => tileMenuClose(false), true);
+addEventListener("resize", () => tileMenuClose(false));
+addEventListener("blur", () => tileMenuClose(false));
 // While something is being made, its tile keeps up: the step it's on, then
 // Ready to save. A build that went away (saved or discarded) reloads the apps.
 setInterval(async () => {

@@ -750,6 +750,8 @@ pub(crate) fn arriving(app: &AppHandle, folder: &Path) -> bool {
 /// a reload) find the window shown.
 pub(crate) fn page_loaded(app: &AppHandle) {
     let Some(a) = app.try_state::<Arrival>() else {
+        // No arrival to draw: the window shows already.
+        crate::share::window_shown(app, Duration::ZERO);
         return;
     };
     // Shown already (the fallback got there first): nothing to announce,
@@ -790,6 +792,8 @@ fn reveal(app: &AppHandle) {
     for f in [READY_FILE, REVEAL_FILE] {
         let _ = std::fs::remove_file(a.folder.join(f));
     }
+    // Saved with Save and Share: the sheet once OpenVaffel's light has gone.
+    crate::share::window_shown(app, Duration::from_millis(REVEAL_MS + END_MS));
     let focus = openvaffel_platform::names::var("QUIET_WINDOW").is_err();
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {

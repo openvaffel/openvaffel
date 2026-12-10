@@ -65,6 +65,7 @@ mod dock;
 mod helper;
 mod install_fx;
 mod serve;
+mod share;
 mod sheet;
 mod snap;
 mod talk;
@@ -261,24 +262,11 @@ fn main() {
         .manage(Jobs::default())
         .manage(Inbox::default())
         .manage(powers::Tray(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, quit_for_update, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
+        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, quit_for_update, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, share::share_sheet, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "change" | "versions" => show_talk(app, true),
-            "share" => {
-                // One file with the app's code and icon (never its data), shown in Finder.
-                let me = app.state::<App>();
-                let (Some(helper), id, env) = (helper::helper_path(&me), me.app_id(), me.env.clone()) else { return };
-                std::thread::spawn(move || {
-                    let out = std::process::Command::new(&helper).arg("share").arg(&id).envs(env).output();
-                    match out {
-                        Ok(o) if o.status.success() => {
-                            let file = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                            openvaffel_platform::reveal(std::path::Path::new(&file));
-                        }
-                        other => eprintln!("share failed: {other:?}"),
-                    }
-                });
-            }
+            // One file with the app's code and icon (never its data), in the share sheet.
+            "share" => share::from_menu(app),
             "internet" => {
                 // Only the person, from the app's own menu, changes this
                 // (for the code that runs now, like an answer to the ask).
@@ -306,7 +294,7 @@ fn main() {
             // A draft: the menu opens a sheet on the window that asks first.
             "save-app" | "discard-app" => {
                 show_talk(app, true);
-                sheet::ask(app, event.id().as_ref() == "save-app");
+                sheet::ask(app, event.id().as_ref() == "save-app", false);
             }
             "undo-change" => {
                 let me = app.state::<App>();
@@ -451,6 +439,9 @@ fn main() {
                 // Just saved in OpenVaffel: the window waits, hidden at the
                 // frame OpenVaffel chose, until its arrival is drawn there.
                 let arriving = !making && install_fx::arriving(app.handle(), &folder);
+                if !making {
+                    share::on_open(app.handle(), &folder);
+                }
                 let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).visible(!arriving).build()?;
                 let ab = wire!(tauri::webview::WebviewBuilder::new("app", url("/index.html"))).initialization_script(bridge());
                 // Not while it is being made: half-written files throw as they land.

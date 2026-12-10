@@ -283,7 +283,8 @@ pub(crate) fn helper_request(
 }
 
 /// What a window may ask the Helper. The conversation column: change only
-/// this app. The manager's own window: anything. An app's page: nothing.
+/// this app, or, over a draft in the manager's window, share the app it was
+/// saved as. The manager's own window: anything. An app's page: nothing.
 /// Who may ask the Helper for what, by the calling webview's own label (the
 /// app page and the column share a window, so the window says nothing).
 pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<Value, String> {
@@ -305,9 +306,28 @@ pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<
             req["app"] = json!(me.app_id());
             Ok(req)
         }
+        "talk"
+            if me.making
+                && req.get("op").and_then(Value::as_str) == Some("share_export")
+                && webview.app_handle().state::<Who>().home.manager =>
+        {
+            saved_draft_share(me, req)
+        }
         "main" if me.manager => Ok(req),
         _ => Err("not allowed".into()),
     }
+}
+
+/// Share from the bar over a draft once it's saved: always the app it was
+/// saved as (in its `.moved` note), never one the page names.
+fn saved_draft_share(me: &App, mut req: Value) -> Result<Value, String> {
+    let moved = crate::talk::read_json(&me.folder.with_extension("moved"));
+    let id = moved["id"]
+        .as_str()
+        .filter(|i| !i.is_empty())
+        .ok_or("save it as an app first")?;
+    req["app"] = json!(id);
+    Ok(req)
 }
 
 /// Whether a window may follow (poll, stop) jobs: the conversation column and
@@ -426,6 +446,50 @@ pub fn helper_stop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_draft_shares_the_app_it_became_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("ov-vet-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("draft-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let me = App {
+            folder: folder.clone(),
+            name: "Tea".into(),
+            id: None,
+            check: None,
+            helper: None,
+            helper_team: None,
+            manager: false,
+            making: true,
+            env: vec![],
+        };
+        let req = json!({ "op": "share_export", "app": "someone-else" });
+        // Not saved yet: refused.
+        assert!(saved_draft_share(&me, req.clone()).is_err());
+        // Discarded: nothing to share.
+        let moved = folder.with_extension("moved");
+        std::fs::write(&moved, json!({ "discarded": true }).to_string()).unwrap();
+        assert!(saved_draft_share(&me, req.clone()).is_err());
+        std::fs::write(&moved, json!({ "id": "" }).to_string()).unwrap();
+        assert!(saved_draft_share(&me, req.clone()).is_err());
+        // Saved: the app it became, whatever the page said.
+        std::fs::write(
+            &moved,
+            json!({ "id": "tea", "app": "/A/Tea.app" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_draft_share(&me, req).unwrap(),
+            json!({ "op": "share_export", "app": "tea" })
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(test)]

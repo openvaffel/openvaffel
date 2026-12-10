@@ -28,7 +28,8 @@ pub(crate) fn oa_bridge(name: &str) -> String {
     start: req => call("helper_start", {{ req }}), poll: (job, seen) => call("helper_poll", {{ job, seen }}),
     stop: job => call("helper_stop", {{ job }}),
     state: have => call("talk_state", {{ have }}), note: text => call("talk_note", {{ text }}), stopMaking: () => call("talk_stop"),
-    code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name) => call("talk_choose", {{ save, name }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: save => call("talk_ask", {{ save }}), shared: () => call("shared_pending"),
+    code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name, share) => call("talk_choose", {{ save, name, share: !!share }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: (save, share) => call("talk_ask", {{ save, share: !!share }}), shared: () => call("shared_pending"),
+    shareSheet: (file, rect) => call("share_sheet", {{ file, rect }}),
     drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home"),
     quitForUpdate: () => call("quit_for_update") }});
   // On Windows the window keeps its own title bar: no room for traffic lights.

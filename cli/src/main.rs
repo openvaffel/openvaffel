@@ -339,6 +339,9 @@ summary: {}", f.summary);
         }
         // Share an app as one file (code and icon, never data), or install one.
         ["share", app] => println!("{}", openvaffel_core::share::export(&make::find(app)?, None)?.display()),
+        // An app's own Share… menu item: the file for the share sheet (or,
+        // on Windows, in Downloads and shown), as JSON (`file`, `revealed`).
+        ["share-export", app] => println!("{}", helper::share_export(&make::find(app)?, &paths::root())?),
         ["share", app, dir] => println!("{}", openvaffel_core::share::export(&make::find(app)?, Some(std::path::Path::new(dir)))?.display()),
         ["import", file] => {
             let r = openvaffel_core::share::open(std::path::Path::new(file))?;

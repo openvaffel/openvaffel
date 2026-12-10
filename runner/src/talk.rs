@@ -125,13 +125,14 @@ pub fn talk_note(text: String, webview: tauri::Webview, who: State<Who>) -> Resu
     writeln!(f, "{}", json!({ "text": text })).map_err(|e| e.to_string())
 }
 
-/// Save as App (with the name the person gave it) or Discard, for a
-/// finished draft in the making window. Async, so the install moment's
+/// Save as App (with the name the person gave it, and `share` for Save and
+/// Share) or Discard, for a finished draft in the making window. Async, so the install moment's
 /// picture of the preview is taken off the main thread, which delivers it.
 #[tauri::command]
 pub async fn talk_choose(
     save: bool,
     name: String,
+    share: bool,
     webview: tauri::Webview,
     app: AppHandle,
     who: State<'_, Who>,
@@ -166,6 +167,10 @@ pub async fn talk_choose(
     if me.folder.join("continue.json").exists() {
         return Err("a change is starting: save it once it's done".into());
     }
+    // The draft folder becomes the app's: the new app shares itself once it
+    // opens. A plain save takes an earlier mark away.
+    crate::share::mark_on_open(&me.folder, share)
+        .map_err(|e| format!("it couldn't be readied for sharing ({e})"))?;
     // OpenVaffel's own window shows the app leaving it (install_fx), set up
     // before `.keep` lets the build move the draft's files away.
     if who.home.manager {
@@ -175,6 +180,7 @@ pub async fn talk_choose(
     let kept = keep(&me, name);
     if kept.is_err() {
         install_fx::abort(&app, &me.folder);
+        let _ = crate::share::mark_on_open(&me.folder, false);
     }
     kept
 }
@@ -528,12 +534,18 @@ pub(crate) fn ghost_js(g: &Value) -> String {
     include_str!("../pages/ghost.js").replace("__OPENVAFFEL_GHOST__", &g.to_string())
 }
 
-/// Discard from the conversation (a build that stopped or failed, or the
-/// name menu): the same sheet the menu bar opens.
+/// Save as App, Save and Share (`share`) or Discard from the conversation
+/// (the bar, a build that stopped or failed, the name menu): the same sheet
+/// the menu bar opens.
 #[tauri::command]
-pub fn talk_ask(save: bool, webview: tauri::Webview, app: tauri::AppHandle) -> Result<(), String> {
+pub fn talk_ask(
+    save: bool,
+    share: bool,
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     only_talk(&webview)?;
-    crate::sheet::ask(&app, save);
+    crate::sheet::ask(&app, save, share);
     Ok(())
 }
 
