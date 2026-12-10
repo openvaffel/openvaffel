@@ -77,6 +77,13 @@ pub fn data_root() -> PathBuf {
     .clone()
 }
 
+/// Where files for the share sheet are written in a setup's `root`
+/// (`<root>/sharing/<one per share>/<Name>.vaffel`): OpenVaffel's own, so
+/// the share sheet shows only files from here.
+pub fn sharing_dir(root: &Path) -> PathBuf {
+    root.join("sharing")
+}
+
 /// The manager's own folder in the setup (`<root>/manager`): the OpenVaffel
 /// window is an app like the others, kept apart from them.
 pub fn manager_folder() -> PathBuf {

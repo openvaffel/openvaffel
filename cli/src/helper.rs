@@ -277,6 +277,14 @@ pub enum Request {
         app: String,
     },
     Settings,
+    /// Share…: an app as one file for the share sheet (`share::export_for_sheet`).
+    ShareExport {
+        app: String,
+    },
+    /// Show in Finder: the installed app, selected in its folder.
+    Reveal {
+        app: String,
+    },
     /// A shared file someone sent: what it is, and its code, before installing.
     SharePeek {
         file: String,
@@ -400,6 +408,8 @@ impl Request {
             Request::List => "list",
             Request::Open { .. } => "open",
             Request::Settings => "settings",
+            Request::ShareExport { .. } => "share_export",
+            Request::Reveal { .. } => "reveal",
             Request::SharePeek { .. } => "share_peek",
             Request::ShareInstall { .. } => "share_install",
             Request::ExploreList => "explore_list",
@@ -439,9 +449,35 @@ impl Request {
             | Request::Versions { app }
             | Request::Restore { app, .. }
             | Request::Undo { app }
-            | Request::Open { app } => Some(app),
+            | Request::Open { app }
+            | Request::ShareExport { app }
+            | Request::Reveal { app } => Some(app),
             _ => None,
         }
+    }
+}
+
+/// Share…: the app as one file. On a Mac it's written into the setup's
+/// sharing folder (under `root`) for the share sheet, which the window
+/// opens with `file`. Windows has no share sheet here yet: the file goes
+/// to Downloads and File Explorer shows it (`revealed`).
+pub(crate) fn share_export(folder: &Path, root: &Path) -> Result<Value> {
+    if cfg!(windows) {
+        let file = openvaffel_core::share::export(folder, None)?;
+        openvaffel_platform::reveal(&file);
+        return Ok(json!({ "file": file, "revealed": true }));
+    }
+    let sharing = openvaffel_platform::names::sharing_dir(root);
+    let file = openvaffel_core::share::export_for_sheet(folder, &sharing)?;
+    Ok(json!({ "file": file, "revealed": false }))
+}
+
+/// Where the app in `folder` is installed, if it still is.
+fn installed_copy(folder: &Path) -> Result<PathBuf> {
+    let info = make::read_info(folder)?;
+    match info.installed {
+        Some(p) if p.exists() => Ok(p),
+        _ => bail!("{} isn't installed.", info.name),
     }
 }
 
@@ -512,6 +548,11 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(json!({ "opened": true }))
         }
         Request::Settings => settings_view(),
+        Request::ShareExport { app } => share_export(&make::find(&app)?, &paths::root()),
+        Request::Reveal { app } => {
+            openvaffel_platform::reveal(&installed_copy(&make::find(&app)?)?);
+            Ok(json!({ "revealed": true }))
+        }
         Request::SharePeek { file } => {
             let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
             // A file Explore lists (got from its page) says so, with the
@@ -1300,6 +1341,61 @@ mod tests {
         assert_eq!(s.provider, account::PROVIDER);
         assert_eq!(s.build_model, account::STANDARD);
         assert_eq!(s.monthly_limit, 20.0);
+    }
+
+    #[test]
+    fn share_and_reveal_are_requests_only_openvaffels_window_makes() {
+        for op in ["share_export", "reveal"] {
+            let r: Request = serde_json::from_value(json!({ "op": op, "app": "tea" })).unwrap();
+            assert_eq!((r.op(), r.app()), (op, Some("tea")));
+            assert!(serde_json::from_value::<Request>(json!({ "op": op })).is_err());
+            assert!(allowed(&Caller::Manager, op, Some("tea")));
+            // Not even an app sharing itself: that's its own menu's work.
+            assert!(!allowed(&Caller::App("tea".into()), op, Some("tea")));
+        }
+    }
+
+    /// An app folder as `make` keeps one, installed at `installed`.
+    fn made_app(tag: &str, installed: Option<&Path>) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ov-helper-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("app")).unwrap();
+        std::fs::write(d.join("app/index.html"), "<h1>tea</h1>").unwrap();
+        let info = json!({ "id": "tea", "name": "Tea", "provider": "", "model": "m", "created": 0, "installed": installed });
+        std::fs::write(d.join("app.json"), info.to_string()).unwrap();
+        d
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn share_export_writes_into_the_setups_sharing_folder() {
+        let (app, root) = (
+            made_app("share", None),
+            std::env::temp_dir().join(format!("ov-helper-root-{}", std::process::id())),
+        );
+        let v = share_export(&app, &root).unwrap();
+        let file = PathBuf::from(v["file"].as_str().unwrap());
+        assert_eq!(v["revealed"], false);
+        assert!(file.starts_with(root.join("sharing")), "{}", file.display());
+        assert_eq!(file.file_name().unwrap(), "Tea.vaffel");
+        assert!(file.is_file());
+        let _ = std::fs::remove_dir_all(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_an_installed_copy_is_shown() {
+        let none = made_app("noinst", None);
+        let gone = made_app("gone", Some(&none.join("Tea.app")));
+        let here = made_app("here", Some(&none.join("app")));
+        assert!(installed_copy(&none)
+            .unwrap_err()
+            .to_string()
+            .contains("isn't installed"));
+        assert!(installed_copy(&gone).is_err());
+        assert_eq!(installed_copy(&here).unwrap(), none.join("app"));
+        for d in [none, gone, here] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

@@ -65,6 +65,7 @@ mod dock;
 mod helper;
 mod install_fx;
 mod serve;
+mod share;
 mod sheet;
 mod snap;
 mod talk;
@@ -259,24 +260,11 @@ fn main() {
         .manage(Jobs::default())
         .manage(Inbox::default())
         .manage(powers::Tray(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, quit_for_update, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
+        .invoke_handler(tauri::generate_handler![store_get, store_set, notify, check_report, helper_start, helper_poll, helper_stop, quit_for_update, who::drafts_list, who::draft_show, who::draft_home, who::draft_code_view, who::draft_full, talk_state, talk_note, talk_stop, talk_continue, talk_ask, talk_choose, shared_pending, talk_code, talk_close, app_error_fix, app_building, sheet::card_done, share::share_sheet, powers::ask::perm_has, powers::perm_request, powers::net::net_fetch, powers::files_op, powers::extras::menubar_set, powers::extras::menubar_clear, powers::extras::shortcuts_set, powers::extras::shortcuts_clear, powers::system_run, powers::extras::window_op])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "change" | "versions" => show_talk(app, true),
-            "share" => {
-                // One file with the app's code and icon (never its data), shown in Finder.
-                let me = app.state::<App>();
-                let (Some(helper), id, env) = (helper::helper_path(&me), me.app_id(), me.env.clone()) else { return };
-                std::thread::spawn(move || {
-                    let out = std::process::Command::new(&helper).arg("share").arg(&id).envs(env).output();
-                    match out {
-                        Ok(o) if o.status.success() => {
-                            let file = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                            openvaffel_platform::reveal(std::path::Path::new(&file));
-                        }
-                        other => eprintln!("share failed: {other:?}"),
-                    }
-                });
-            }
+            // One file with the app's code and icon (never its data), in the share sheet.
+            "share" => share::from_menu(app),
             "internet" => {
                 // Only the person, from the app's own menu, changes this
                 // (for the code that runs now, like an answer to the ask).
