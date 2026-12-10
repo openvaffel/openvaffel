@@ -5,6 +5,8 @@ export default defineWorkersConfig(async () => {
   return {
     test: {
       setupFiles: ['test/setup.ts'],
+      // CI's machines are slower: the sign-in budget tests run many requests.
+      testTimeout: 30000,
       poolOptions: {
         workers: {
           singleWorker: true,

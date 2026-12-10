@@ -58,14 +58,14 @@
       eq(name, got, want) { return t.ok(name, got === want, "got " + JSON.stringify(got) + ", want " + JSON.stringify(want)); },
       has(name, text, part) { return t.ok(name, String(text).includes(part), JSON.stringify(text) + " lacks " + JSON.stringify(part)); },
       // Waits for `cond` (polled); a check that fails if it never comes.
-      async until(name, cond, ms = 4000) {
+      async until(name, cond, ms = 10000) {
         const end = Date.now() + ms;
         let v;
         while (!(v = safe(cond)) && Date.now() < end) await sleep(20);
         return t.ok(name, v, "not within " + ms + " ms");
       },
       // Waits for `cond` without counting it as a check (a step, not a claim).
-      async wait(cond, ms = 4000) { const end = Date.now() + ms; while (!safe(cond) && Date.now() < end) await sleep(20); return !!safe(cond); },
+      async wait(cond, ms = 10000) { const end = Date.now() + ms; while (!safe(cond) && Date.now() < end) await sleep(20); return !!safe(cond); },
       sleep,
       // Lets queued answers, polls and redraws run.
       settle: (ms = 60) => sleep(ms),

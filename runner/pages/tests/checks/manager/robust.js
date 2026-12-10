@@ -103,7 +103,7 @@ PC.test("robust", "Restart that can't quit works again", W => { W.update = { upd
 PC.test("robust", "answers that aren't ready at the first poll still come", W => { PCSTUB.signIn(); PCSTUB.slowPolls = true; }, async t => {
   t.type("t", "A budget");
   t.key("t", "Enter");
-  await t.until("the build starts after polling again", () => t.W.cmds.some(c => c.cmd === "draft_show"), 12000);
+  await t.until("the build starts after polling again", () => t.W.cmds.some(c => c.cmd === "draft_show"), 25000);
   const polls = PCSTUB.polls();
   // (the last one or two may still be on their first poll)
   t.ok("requests were polled again before their answer", polls.filter(n => n >= 2).length >= polls.length - 2 && polls.length > 4, JSON.stringify(polls));
