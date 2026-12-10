@@ -812,6 +812,8 @@ mod tests {
         assert!(too_wide(Path::new(r"C:\Program Files\Something"), &app));
         assert!(!too_wide(&home.join("Downloads"), &app));
         assert!(!too_wide(&home.join(r"Documents\Invoices"), &app));
+        assert!(too_wide(&home.join(".ssh"), &app));
+        assert!(too_wide(&home.join(r".config\gh"), &app));
     }
 
     #[test]
@@ -841,6 +843,28 @@ mod tests {
             &app
         ));
         assert!(too_wide(&home.join("Library/Mobile Documents"), &app));
+        // Keys, settings and places programs run from.
+        for p in [
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".config",
+            ".oh-my-zsh",
+            ".local/bin",
+            "bin",
+        ] {
+            assert!(too_wide(&home.join(p), &app), "{p}");
+        }
+        for p in ["/opt/homebrew", "/opt/homebrew/bin", "/usr/local/bin"] {
+            assert!(too_wide(Path::new(p), &app), "{p}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(too_wide(Path::new("/Volumes"), &app));
+            assert!(too_wide(Path::new("/Volumes/Backup"), &app));
+            assert!(!too_wide(Path::new("/Volumes/Backup/Photos"), &app));
+        }
+        assert!(!too_wide(&home.join("Documents/.notes"), &app));
     }
 
     #[test]

@@ -389,9 +389,19 @@ pub fn too_wide(p: &Path, app_folder: &Path) -> bool {
             rest.components().count() >= if c.ends_with("CloudStorage") { 2 } else { 1 }
         })
     });
+    // Hidden folders in home hold keys and settings (.ssh, .aws, .gnupg,
+    // .config) and scripts the shell runs (.oh-my-zsh, .local/bin).
+    let hidden_in_home = p
+        .strip_prefix(&home)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+    let volumes = Path::new("/Volumes");
     home.starts_with(p)
-        // A disk itself (D:\ on Windows, / on a Mac).
+        // A disk itself (D:\ on Windows, / on a Mac, or a Mac's other disks).
         || p.parent().is_none()
+        || cfg!(target_os = "macos") && (p == volumes || p.parent() == Some(volumes))
+        || hidden_in_home
         || (p.starts_with(home.join("Library")) && !in_cloud)
         || openvaffel_platform::closed_folders(&home)
             .iter()
