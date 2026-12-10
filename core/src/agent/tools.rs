@@ -45,6 +45,34 @@ pub(super) fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The most one create, replace or insert may write.
+pub(super) const MAX_WRITE: usize = 1024 * 1024;
+
+/// Every file under the app's folder, with its path from there
+/// (`js/app.js`), in name order.
+pub(super) fn app_files(app: &Path) -> Vec<(String, PathBuf)> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = format!("{rel}{}", e.file_name().to_string_lossy());
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                walk(&e.path(), &format!("{name}/"), out);
+            } else if kind.is_file() {
+                out.push((name, e.path()));
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(app, "", &mut out);
+    out
+}
+
 pub(super) fn resolve(ws: &Path, p: &str) -> Result<PathBuf> {
     let p = p.trim().trim_start_matches("./").trim_start_matches("app/");
     if p.is_empty() || p.contains("..") || p.starts_with('/') || p.contains('\\') {
@@ -166,6 +194,26 @@ pub(super) fn run_tool(
     if let Some(d) = s("doing") {
         live.set("doing", json!(d));
     }
+    if matches!(name, "create" | "replace" | "insert") {
+        // Huge writes stay out of the files and the conversation alike.
+        let size = ["content", "new", "text"]
+            .iter()
+            .filter_map(|k| s(k))
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        if size > MAX_WRITE {
+            bail!(
+                "that is {} KB in one call, more than the {} KB allowed. Split it into smaller files, or write it in parts.",
+                size / 1024,
+                MAX_WRITE / 1024
+            );
+        }
+        // Writing the app, with or without a plan: no longer "Planning".
+        if live.get("phase") == "planning" {
+            live.set_now("phase", json!("building"));
+        }
+    }
     match name {
         "plan" => {
             let parts: Vec<String> = input
@@ -191,23 +239,17 @@ pub(super) fn run_tool(
             Ok(json!("The person can see your plan now. Build it in this order, one part at a time: finish a part's edits before you start the next, and give its `part` on every create, replace and insert (and on check when you check that part)."))
         }
         "list" => {
-            let mut out = vec![];
-            for (dir, prefix) in [(ws.join("app"), ""), (ws.to_path_buf(), "")] {
-                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let p = e.path();
-                    if p.is_file()
-                        && (dir.ends_with("app") || p.file_name().is_some_and(|n| n == "icon.svg"))
-                    {
-                        let t = std::fs::read_to_string(&p).unwrap_or_default();
-                        out.push(format!(
-                            "{prefix}{}  {} bytes, {} lines",
-                            file_name(&p),
-                            t.len(),
-                            t.lines().count()
-                        ));
-                    }
-                }
+            let mut files = app_files(&ws.join("app"));
+            if ws.join("icon.svg").is_file() {
+                files.push(("icon.svg".into(), ws.join("icon.svg")));
             }
+            let out: Vec<String> = files
+                .iter()
+                .map(|(name, p)| {
+                    let t = std::fs::read_to_string(p).unwrap_or_default();
+                    format!("{name}  {} bytes, {} lines", t.len(), t.lines().count())
+                })
+                .collect();
             Ok(json!(if out.is_empty() {
                 "No files yet.".to_string()
             } else {
@@ -229,7 +271,7 @@ pub(super) fn run_tool(
                 .map(|e| e as usize)
                 .unwrap_or(lines.len())
                 .min(lines.len())
-                .min(start + 599);
+                .min(start.saturating_add(599));
             let mut out = String::new();
             for (i, l) in lines.iter().enumerate().take(end).skip(start - 1) {
                 let l = if l.len() > 2000 {
@@ -572,6 +614,51 @@ mod path_tests {
         assert_eq!(resolve(ws, "icon.svg").unwrap(), Path::new("/w/icon.svg"));
         assert!(resolve(ws, "../grants.json").is_err());
         assert!(resolve(ws, "/w/grants.json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn files_in_folders_are_listed_huge_writes_refused_and_writing_is_building() {
+        let ws = std::env::temp_dir().join(format!("oa-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(ws.join("app")).unwrap();
+        let live = Live::new(&ws, "a clock", "new");
+        live.set("phase", json!("planning"));
+        let say = |_: &str| {};
+        let ev = make::Events::lines(&say);
+        let mut fin = None;
+        let mut tool =
+            |name: &str, input: Value| run_tool(&ws, name, &input, &mut fin, &ev, &live, false);
+        tool(
+            "create",
+            json!({ "path": "js/app.js", "content": "let x;", "part": 1, "doing": "d" }),
+        )
+        .unwrap();
+        assert_eq!(live.get("phase"), "building");
+        tool(
+            "create",
+            json!({ "path": "index.html", "content": "<p>", "part": 1, "doing": "d" }),
+        )
+        .unwrap();
+        let listed = tool("list", json!({})).unwrap().to_string();
+        assert!(listed.contains("js/app.js"), "{listed}");
+        assert!(listed.contains("index.html"), "{listed}");
+        let huge = "x".repeat(MAX_WRITE + 1);
+        let e = tool(
+            "create",
+            json!({ "path": "big.js", "content": huge, "part": 1, "doing": "d" }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("more than the 1024 KB allowed"), "{e}");
+        assert!(!ws.join("app/big.js").exists());
+        // A start far past the end reads nothing, and doesn't overflow.
+        tool("view", json!({ "path": "index.html", "start": u64::MAX })).unwrap();
+        std::fs::remove_dir_all(&ws).unwrap();
     }
 }
 

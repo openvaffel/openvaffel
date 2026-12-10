@@ -223,6 +223,15 @@ pub(super) fn run_live(
         if !free && run_spent >= app_cap {
             return Err(LimitReached::app(run_spent, app_cap).into());
         }
+        // The whole conversation goes with every call: old file bodies and
+        // pictures are cut down once it grows large, and a build whose
+        // conversation is still too large to send stops.
+        if serde_json::to_string(&messages).map_or(0, |t| t.len()) > HISTORY_SOFT {
+            compact(&mut messages);
+            if serde_json::to_string(&messages).map_or(0, |t| t.len()) > HISTORY_HARD {
+                bail!("This build's conversation grew too large to send to the model. Continue starts afresh from what it has made so far.");
+            }
+        }
         let mut tools = tool_schemas();
         // Big file contents stream as they're written, not in one burst at the end.
         for t in tools.as_array_mut().into_iter().flatten() {
@@ -360,7 +369,7 @@ pub(super) fn run_live(
         }
         log(
             &json!({ "turn": turn, "stop": t.stop_reason, "usd": dollars, "usage": t.usage,
-                     "content": t.content.iter().map(|b| { let mut b = b.clone(); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
+                     "content": t.content.iter().map(|b| { let mut b = cut_strings(b, LOGGED); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
         );
         match t.stop_reason.as_str() {
             "refusal" => bail!("The model declined this request. Try asking in other words, or choose another model."),
@@ -492,6 +501,90 @@ pub(super) fn run_live(
     }
 }
 
+/// How large (as JSON) the conversation may grow before old file bodies
+/// and pictures in it are cut down, and how large it may be after that.
+/// OpenVaffel's server takes requests up to 4 MiB.
+const HISTORY_SOFT: usize = 1_500_000;
+const HISTORY_HARD: usize = 3_500_000;
+/// The longest text kept whole in agent.jsonl.
+const LOGGED: usize = 4000;
+/// The messages at the end that are always sent whole (the last two turns).
+const KEPT_WHOLE: usize = 4;
+
+/// `v` with every string longer than `max` cut, saying how long it was.
+pub(super) fn cut_strings(v: &Value, max: usize) -> Value {
+    match v {
+        Value::String(t) if t.len() > max => {
+            let end = t.char_indices().nth(max).map_or(t.len(), |(i, _)| i);
+            json!(format!("{}… ({} KB in all)", &t[..end], t.len() / 1024))
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|x| cut_strings(x, max)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), cut_strings(x, max)))
+                .collect(),
+        ),
+        _ => v.clone(),
+    }
+}
+
+/// Cuts down what earlier turns sent and got back: the bodies of files
+/// written, long tool results, and screenshots. The model can `view` any
+/// file again. The last turns stay whole (but for a write too large to be
+/// made), and thinking is never touched (Claude's carries a signature).
+pub(super) fn compact(messages: &mut [Value]) {
+    let old = messages.len().saturating_sub(KEPT_WHOLE);
+    for (i, m) in messages.iter_mut().enumerate() {
+        // A write too large to be made is never sent back whole, however new.
+        let (written, results) = if i < old {
+            (2000, true)
+        } else {
+            (MAX_WRITE, false)
+        };
+        let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for b in blocks {
+            match b.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    if let Some(input) = b.get_mut("input").and_then(Value::as_object_mut) {
+                        for k in ["content", "new", "old", "text"] {
+                            if let Some(t) = input.get(k).and_then(Value::as_str) {
+                                if t.len() > written {
+                                    let said = format!(
+                                        "(written, {} KB; view the file to see it)",
+                                        t.len() / 1024
+                                    );
+                                    input.insert(k.into(), json!(said));
+                                }
+                            }
+                        }
+                    }
+                }
+                Some("tool_result") if results => {
+                    let c = b.get("content").cloned().unwrap_or(Value::Null);
+                    b["content"] = match c {
+                        Value::Array(parts) => Value::Array(
+                            parts
+                                .into_iter()
+                                .map(|p| {
+                                    if p.get("type").and_then(Value::as_str) == Some("image") {
+                                        json!({ "type": "text", "text": "(a screenshot, no longer shown)" })
+                                    } else {
+                                        cut_strings(&p, 8000)
+                                    }
+                                })
+                                .collect(),
+                        ),
+                        other => cut_strings(&other, 8000),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The builder stopped without calling finish. A new app that has its page
 /// is still offered, marked as unfinished, so the work isn't lost; a change
 /// to an existing app is never applied half done.
@@ -536,6 +629,58 @@ mod cost_tests {
             "m",
         ));
         assert!(!mine.is_account());
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::{compact, cut_strings};
+    use serde_json::json;
+
+    #[test]
+    fn old_turns_are_cut_down_and_the_last_ones_kept_whole() {
+        let big = "x".repeat(50_000);
+        let turn = || {
+            vec![
+                json!({ "role": "assistant", "content": [
+                    { "type": "thinking", "thinking": big.clone(), "signature": "s" },
+                    { "type": "tool_use", "id": "1", "name": "create", "input": { "path": "a.js", "content": big.clone(), "part": 1 } }] }),
+                json!({ "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "1", "content": [
+                        { "type": "text", "text": big.clone() },
+                        { "type": "image", "source": { "type": "base64", "data": big.clone() } }] }] }),
+            ]
+        };
+        let mut m: Vec<_> = (0..4).flat_map(|_| turn()).collect();
+        let before = serde_json::to_string(&m).unwrap().len();
+        compact(&mut m);
+        let after = serde_json::to_string(&m).unwrap().len();
+        // Four bodies of 50 KB gone from the two old turns (thinking stays).
+        assert!(after < before - 190_000, "{before} -> {after}");
+        // An old turn: the file body and picture gone, thinking as it was.
+        assert_eq!(
+            m[0]["content"][0]["thinking"].as_str().unwrap().len(),
+            50_000
+        );
+        assert!(m[0]["content"][1]["input"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("(written, 48 KB"));
+        assert_eq!(m[0]["content"][1]["input"]["path"], "a.js");
+        assert_eq!(m[1]["content"][0]["content"][1]["type"], "text");
+        // The last two turns whole.
+        assert_eq!(
+            m[6]["content"][1]["input"]["content"]
+                .as_str()
+                .unwrap()
+                .len(),
+            50_000
+        );
+        assert_eq!(m[7]["content"][0]["content"][1]["type"], "image");
+        assert!(cut_strings(&json!(big), 10)
+            .as_str()
+            .unwrap()
+            .ends_with("(48 KB in all)"));
     }
 }
 

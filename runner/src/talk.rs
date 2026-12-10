@@ -393,19 +393,48 @@ pub fn talk_stop(webview: tauri::Webview, who: State<Who>) -> Result<(), String>
 pub fn talk_code(webview: tauri::Webview, who: State<Who>) -> Result<Value, String> {
     only_talk(&webview)?;
     let me = who.me(&webview)?;
-    let mut files = vec![];
-    for e in std::fs::read_dir(me.folder.join("app"))
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        let p = e.path();
-        if p.is_file() {
+    // Every file, in folders too; a very long one is cut, and says so.
+    const SHOWN: usize = 400_000;
+    let files: Vec<Value> = app_files(&me.folder.join("app"))
+        .into_iter()
+        .map(|(name, p)| {
             let text = std::fs::read_to_string(&p).unwrap_or_default();
-            files.push(json!({ "name": e.file_name().to_string_lossy(), "text": text.chars().take(400_000).collect::<String>() }));
+            let mut shown: String = text.chars().take(SHOWN).collect();
+            if shown.len() < text.len() {
+                shown.push_str(&format!(
+                    "\n\n(cut here: the file is {} KB, only the first part is shown)",
+                    text.len() / 1024
+                ));
+            }
+            json!({ "name": name, "text": shown })
+        })
+        .collect();
+    Ok(json!(files))
+}
+
+/// Every file under an app's folder, with its path from there
+/// (`js/app.js`), in name order (as the builder's `list` sees them).
+fn app_files(app: &Path) -> Vec<(String, std::path::PathBuf)> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = format!("{rel}{}", e.file_name().to_string_lossy());
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                walk(&e.path(), &format!("{name}/"), out);
+            } else if kind.is_file() {
+                out.push((name, e.path()));
+            }
         }
     }
-    files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Ok(json!(files))
+    let mut out = vec![];
+    walk(app, "", &mut out);
+    out
 }
 
 #[tauri::command]
@@ -529,6 +558,24 @@ mod round_tests {
         let got: Vec<_> = rounds(&dir).iter().map(|r| r["request"].clone()).collect();
         assert_eq!(got, [json!("make a clock"), json!("bigger hands")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::app_files;
+
+    #[test]
+    fn show_code_finds_files_in_folders() {
+        let dir = std::env::temp_dir().join(format!("ov-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("js/lib")).unwrap();
+        for f in ["index.html", "js/app.js", "js/lib/x.js"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let names: Vec<String> = app_files(&dir).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["index.html", "js/app.js", "js/lib/x.js"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
