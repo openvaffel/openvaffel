@@ -32,7 +32,7 @@ fn read(folder: &Path) -> Value {
 }
 
 /// The change being tried, when there is one (its code is what runs).
-fn trying(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn trying(folder: &Path) -> Option<PathBuf> {
     let p = folder.join(".pending");
     p.join("app/index.html").exists().then_some(p)
 }

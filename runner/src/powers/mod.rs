@@ -6,7 +6,9 @@
 //! Every power is asked for in a native dialog and kept in `<app>/grants.json`,
 //! next to the app's code (never inside it, so the model can't write it). A
 //! grant belongs to one version: after a change the app asks again, because
-//! the person hasn't seen what the new code does with it.
+//! the person hasn't seen what the new code does with it. A change being
+//! tried keeps its grants in `.pending/grants.json`, so Discard leaves the
+//! saved version's as they were.
 //!
 //! File calls are confined to the granted folder here, in Rust: paths are
 //! relative, `..` is refused, and every path is resolved through symlinks
@@ -129,17 +131,35 @@ pub(crate) fn listed(folder: &Path, name: &str) -> bool {
     declared(folder).is_none_or(|p| p.iter().any(|n| n == name))
 }
 
-pub fn load(folder: &Path) -> Value {
-    std::fs::read_to_string(folder.join("grants.json"))
+/// Where the grants for the code that runs now are kept: a change being
+/// tried keeps its own in `.pending/grants.json` (like its internet answer),
+/// so the saved version's stand if it is dropped.
+fn grants_home(folder: &Path) -> PathBuf {
+    net::trying(folder).unwrap_or_else(|| folder.to_path_buf())
+}
+
+fn read_grants(dir: &Path) -> Value {
+    std::fs::read_to_string(dir.join("grants.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(|| json!({}))
 }
 
+/// The grants for the code that runs now.
+pub fn load(folder: &Path) -> Value {
+    read_grants(&grants_home(folder))
+}
+
+/// The saved version's grants, whatever runs now.
+pub(crate) fn load_saved(folder: &Path) -> Value {
+    read_grants(folder)
+}
+
 pub(crate) fn save(folder: &Path, g: &Value) -> Result<(), String> {
-    let tmp = folder.join("grants.json.tmp");
+    let dir = grants_home(folder);
+    let tmp = dir.join("grants.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(g).unwrap()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, folder.join("grants.json")).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, dir.join("grants.json")).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, PartialEq)]
@@ -150,23 +170,30 @@ pub enum Grant {
     No,
 }
 
-pub fn state(folder: &Path, name: &str) -> Grant {
-    let g = load(folder);
-    let on = match name {
+fn granted(g: &Value, name: &str) -> bool {
+    match name {
         "folder" => g.get("folder").and_then(Value::as_str).is_some(),
         _ => g.get(name).and_then(Value::as_bool).unwrap_or(false),
-    };
-    if !on {
-        Grant::No
-    } else if g.get("version").and_then(Value::as_str) == Some(version_key(folder).as_str()) {
+    }
+}
+
+pub fn state(folder: &Path, name: &str) -> Grant {
+    let g = load(folder);
+    let current = g.get("version").and_then(Value::as_str) == Some(version_key(folder).as_str());
+    if granted(&g, name) && current {
         Grant::Yes
-    } else {
+    } else if granted(&g, name) || granted(&load_saved(folder), name) {
+        // Allowed for the saved version (or an earlier one): the code that
+        // runs now asks again.
         Grant::Stale
+    } else {
+        Grant::No
     }
 }
 
 /// Records what the person allowed just now, for this version. Grants for
-/// other powers from an earlier version are dropped, not carried over.
+/// other powers from an earlier version are dropped, not carried over; a
+/// change being tried keeps its own, and the saved version's are untouched.
 pub(crate) fn grant(folder: &Path, set: &[(&str, Value)]) -> Result<(), String> {
     let mut g = load(folder);
     let v = version_key(folder);
@@ -218,6 +245,34 @@ mod tests {
         // Discarded: the saved version's grant holds again.
         std::fs::remove_dir_all(f.join(".pending")).unwrap();
         assert_eq!(state(&f, "system"), Grant::Yes);
+    }
+
+    /// A grant given while a change is tried belongs to that change: the
+    /// saved version keeps its own, and Discard leaves them as they were.
+    #[test]
+    fn a_tried_change_keeps_its_own_grants() {
+        let f = tmp("pending-grants").join("root");
+        std::fs::write(f.join("version.json"), r#"{"t":1}"#).unwrap();
+        grant(
+            &f,
+            &[
+                ("notifications", json!(true)),
+                ("folder", json!("/tmp/Invoices")),
+            ],
+        )
+        .unwrap();
+        std::fs::create_dir_all(f.join(".pending/app")).unwrap();
+        std::fs::write(f.join(".pending/app/index.html"), "x").unwrap();
+        grant(&f, &[("menu-bar", json!(true))]).unwrap();
+        assert_eq!(state(&f, "menu-bar"), Grant::Yes);
+        assert_eq!(state(&f, "notifications"), Grant::Stale);
+        assert_eq!(state(&f, "folder"), Grant::Stale);
+        // Discard.
+        std::fs::remove_dir_all(f.join(".pending")).unwrap();
+        assert_eq!(state(&f, "folder"), Grant::Yes);
+        assert_eq!(state(&f, "notifications"), Grant::Yes);
+        assert_eq!(state(&f, "menu-bar"), Grant::No);
+        assert_eq!(load(&f)["folder"], "/tmp/Invoices");
     }
 
     #[test]

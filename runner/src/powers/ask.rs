@@ -231,7 +231,11 @@ pub(crate) fn ask_folder(
     folder: &Path,
     why: &str,
 ) -> Result<Option<String>, String> {
-    let g = load(folder);
+    // A change being tried offers the saved version's folder again.
+    let g = match load(folder) {
+        g if g.get("folder").is_some() => g,
+        _ => load_saved(folder),
+    };
     let win = app.get_window("main");
     // A folder that may no longer be chosen (it holds OpenVaffel's own code)
     // isn't offered again: the person picks another.
