@@ -644,6 +644,42 @@ mod tests {
         assert!(run_program("no-such-program-xyz", &[], &tmp, None, 1000).is_err());
     }
 
+    /// Something the program started that keeps its output open (in its
+    /// group, or one that left it) doesn't hold the call past its limit.
+    #[test]
+    #[cfg(unix)]
+    fn the_time_limit_holds_when_output_stays_open() {
+        let tmp = std::env::temp_dir();
+        let t = std::time::Instant::now();
+        let r = run_program(
+            "/bin/sh",
+            &["-c".into(), "sleep 30 & echo hi".into()],
+            &tmp,
+            None,
+            800,
+        )
+        .unwrap();
+        assert!(t.elapsed().as_millis() < 2000, "took {:?}", t.elapsed());
+        assert_eq!(r["stdout"], "hi\n");
+        assert_eq!(r["code"], 0);
+        assert_eq!(r["timedOut"], true);
+        let t = std::time::Instant::now();
+        let r = run_program(
+            "/usr/bin/perl",
+            &[
+                "-e".into(),
+                "use POSIX; $| = 1; if (!fork) { POSIX::setsid(); sleep 5; exit } print \"x\"; sleep 30".into(),
+            ],
+            &tmp,
+            None,
+            800,
+        )
+        .unwrap();
+        assert!(t.elapsed().as_millis() < 2000, "took {:?}", t.elapsed());
+        assert_eq!(r["timedOut"], true);
+        assert_eq!(r["stdout"], "x");
+    }
+
     #[test]
     fn shortcuts_need_a_strong_modifier() {
         assert!(shortcut_ok("CommandOrControl+Shift+R"));

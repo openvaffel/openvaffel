@@ -245,23 +245,33 @@ pub fn run_program(
             let _ = w.write_all(text.as_bytes());
         });
     }
+    // Each stream is read on its own thread into a buffer shared with this
+    // one, so the call can stop waiting at its time limit even when
+    // something it started keeps the output open.
+    type Buf = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let grab = |r: Option<Box<dyn Read + Send>>| {
+        let buf: Buf = Default::default();
+        let (b, done) = (buf.clone(), done_tx.clone());
         std::thread::spawn(move || {
             // Keep reading past the cap (and drop it), so a chatty program
             // never blocks on a full pipe.
-            let (mut buf, mut chunk) = (vec![], [0u8; 65536]);
+            let mut chunk = [0u8; 65536];
             if let Some(mut r) = r {
                 while let Ok(n) = r.read(&mut chunk) {
                     if n == 0 {
                         break;
                     }
-                    if buf.len() < CAP {
-                        buf.extend_from_slice(&chunk[..n.min(CAP - buf.len())]);
+                    let mut b = b.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if b.len() < CAP {
+                        let take = n.min(CAP - b.len());
+                        b.extend_from_slice(&chunk[..take]);
                     }
                 }
             }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            let _ = done.send(());
+        });
+        buf
     };
     let out = grab(
         child
@@ -275,24 +285,54 @@ pub fn run_program(
             .take()
             .map(|r| Box::new(r) as Box<dyn Read + Send>),
     );
-    let start = std::time::Instant::now();
+    drop(done_tx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     let mut timed_out = false;
-    let status = loop {
+    let mut status = loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(st);
         }
-        if start.elapsed().as_millis() as u64 > timeout_ms {
-            group.kill();
-            let _ = child.kill();
-            timed_out = true;
-            break child.wait().ok();
+        if std::time::Instant::now() >= deadline {
+            break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     };
+    // The program is done; its output ends when everything it started
+    // has let go of it, within the same limit.
+    let mut open = 2;
+    while open > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || done_rx.recv_timeout(left).is_err() {
+            break;
+        }
+        open -= 1;
+    }
+    if status.is_none() || open > 0 {
+        group.kill();
+        let _ = child.kill();
+        timed_out = true;
+        if status.is_none() {
+            status = child.wait().ok();
+        }
+        // What was written before the stop, without waiting on anything
+        // that left the group and still holds the output.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while open > 0
+            && done_rx
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .is_ok()
+        {
+            open -= 1;
+        }
+    }
+    let text = |b: &Buf| {
+        String::from_utf8_lossy(&b.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            .into_owned()
+    };
     Ok(json!({
         "code": status.and_then(|s| s.code()),
-        "stdout": out.join().unwrap_or_default(),
-        "stderr": err.join().unwrap_or_default(),
+        "stdout": text(&out),
+        "stderr": text(&err),
         "timedOut": timed_out,
     }))
 }
