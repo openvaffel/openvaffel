@@ -746,7 +746,7 @@ mod tests {
         ]);
         let o = Oai::new(format!("{base}/v1"), "k".into(), "m");
         let body = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
-        let mut words = || o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
+        let words = || o.turn(body.clone(), &mut |_| Ok(())).err().unwrap();
         assert!(words()
             .to_string()
             .starts_with("The connection to the model dropped"));
