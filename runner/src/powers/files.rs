@@ -39,6 +39,10 @@ pub fn close_own_code(helper: Option<&Path>) {
 /// otherwise make.
 pub(crate) fn own_code(exe: &Path, helper: Option<&Path>, home: &Path) -> Vec<PathBuf> {
     use openvaffel_platform::{bundle_of, canonical, runner_bundle_in, runner_home_of};
+    // Home in the same form as every folder below (on Windows without the
+    // `\\?\` prefix `canonicalize` adds), or a home given with it would
+    // never match them, and the checks that keep it open would pass it by.
+    let home = canonical(home);
     let exe = canonical(exe);
     let helper = helper.map(canonical);
     let shipped: Vec<PathBuf> = std::iter::once(exe.as_path())
