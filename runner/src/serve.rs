@@ -29,7 +29,8 @@ pub(crate) fn oa_bridge(name: &str) -> String {
     stop: job => call("helper_stop", {{ job }}),
     state: have => call("talk_state", {{ have }}), note: text => call("talk_note", {{ text }}), stopMaking: () => call("talk_stop"),
     code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name) => call("talk_choose", {{ save, name }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: save => call("talk_ask", {{ save }}), shared: () => call("shared_pending"),
-    drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home") }});
+    drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home"),
+    quitForUpdate: () => call("quit_for_update") }});
   // On Windows the window keeps its own title bar: no room for traffic lights.
   if ({win}) document.documentElement.classList.add("win");
 }})();"#,

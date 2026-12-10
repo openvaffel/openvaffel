@@ -25,6 +25,10 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 openvaffel-platform = { path = "../platform" }
 # Signing in with Google or Apple: the PKCE verifier and its S256 challenge.
 getrandom = "0.3"
+# Updates: the post-quantum (SLH-DSA) signature on a release's manifest
+# (docs/updates.md), and versions. By minisign's author; tests sign with it too.
+minisign = "=0.11.0"
+semver = "1"
 sha2 = "0.10"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]

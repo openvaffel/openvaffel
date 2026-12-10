@@ -54,6 +54,11 @@ textarea::placeholder{color:var(--faint)}
 .app small{font-size:12.5px;color:var(--faint);margin-top:-5px}
 .empty{color:var(--faint);grid-column:1/-1;padding:8px 0}
 .note{margin-top:auto;padding-top:40px;color:var(--mute);font-size:13px;line-height:18px;text-align:center}
+/* A new version of OpenVaffel: one quiet line at the bottom */
+.upd{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:calc(100% - 40px);padding:7px 7px 7px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);font-size:13px;line-height:18px;z-index:5}
+.upd .go{min-height:30px;padding:0 14px;border-radius:9px;font-size:13px;flex:none}
+.upd a{color:var(--fg);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line)}
+.upd .back{flex:none;padding-right:8px}
 .pill{cursor:default}.pill:hover{color:var(--fg)}
 .cost{color:var(--faint);font-size:12.5px;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
@@ -256,6 +261,7 @@ svg.av{border-radius:0}
         <button class="go" id="limSave">Save</button>
       </div>
       <div class="hint" id="spHint"></div>
+      <div class="line" id="updSec" hidden><b>Updates</b><span class="val" id="updNow"></span><span class="link" id="updToggle" role="button" tabindex="0"></span></div>
     </details>
   </div>
 </div>
@@ -337,6 +343,7 @@ svg.av{border-radius:0}
 <div class="shelf" id="shelf" hidden><div class="sh2"><h2>Your apps</h2><span class="grow"></span><span class="all" id="all" role="button" tabindex="0" hidden></span></div><div class="apps one" id="list"></div></div>
 <p class="note">Apps live in your Applications folder. Their data stays on this Mac.</p>
 </main>
+<div class="upd" id="upd" role="status" hidden><span id="updText"></span><button class="go" id="updGo" hidden>Restart</button><span class="back" id="updLater" role="button" tabindex="0">Later</span></div>
 <main id="explore" hidden><div class="pan">
 <h1>Gallery</h1>
 <section id="hero" aria-label="Featured apps" hidden>
@@ -1252,7 +1259,44 @@ $("pBack").onclick = () => {
 };
 $("pdClose").onclick = () => { held = null; menu(false); parkFrom($("pdSign")); $("exploreVeil").hidden = true; };
 $("exploreVeil").onclick = e => { if (e.target === $("exploreVeil")) $("pdClose").onclick(); };
+// ---- Updates to OpenVaffel itself (docs/updates.md) -------------------------------
+let U = null, updLater = false, updBusy = false;
+function drawUpdate() {
+  const u = U || {};
+  $("updSec").hidden = !u.updates;
+  $("updNow").textContent = u.auto ? "Checks once a day" : "Off";
+  $("updToggle").textContent = u.auto ? "Turn off" : "Turn on";
+  let text = "", restart = false, link = false;
+  if (u.ready) { text = u.why ? "The update didn't install last time. Restart to try again." : "A new version is ready. Restart to update."; restart = true; }
+  else if (u.failed) { text = "The update didn't install. Get the new version from "; link = true; }
+  else if (u.blocked) text = "A new version is out. " + u.blocked;
+  $("updText").textContent = text;
+  // The reason the last try failed, on hover.
+  $("updText").title = u.why || "";
+  if (link) { const a = Object.assign(document.createElement("a"), { href: u.page, target: "_blank", textContent: "openvaffel.com" }); $("updText").append(a, "."); }
+  $("updGo").hidden = !restart; $("updGo").disabled = updBusy;
+  $("upd").hidden = !text || updLater;
+}
+async function loadUpdate() {
+  const r = await run({ op: "update_status" });
+  if (!r.error) { U = r.ok; drawUpdate(); }
+}
+$("updLater").onclick = () => { updLater = true; drawUpdate(); };
+$("updToggle").onclick = async () => {
+  const r = await run({ op: "updates_set", auto: !(U && U.auto) });
+  if (!r.error) { U = r.ok; drawUpdate(); }
+};
+$("updGo").onclick = async () => {
+  // What installs the update ends OpenVaffel's work, so not while an app is made.
+  if (WORKING.some(p => shelfSig.includes('"' + p + '"'))) { $("updText").textContent = "An app is being made. Restart when it's done."; return; }
+  updBusy = true; drawUpdate(); $("updText").textContent = "Restarting...";
+  const r = await run({ op: "update_install" });
+  if (r.error) { updBusy = false; drawUpdate(); $("updText").textContent = r.error; return; }
+  await oa.quitForUpdate().catch(() => {});
+};
 // The settings, the account if it builds, then the shelf (at the start, and Try again).
 function start() { if (siProviders === null) loadProviders(); return loadSettings().then(() => { if (S && S.signed_in && source() === OV) loadAccount(); }).then(load); }
-start().then(window.__shared); setInterval(load, 5000);
+start().then(window.__shared).then(loadUpdate); setInterval(load, 5000);
+// A download started when the Helper did shows up within minutes.
+setInterval(() => { if (!updBusy) loadUpdate(); }, 120000);
 </script></body></html>

@@ -6,6 +6,8 @@
 //! openvaffel setup [--force]           install the OpenVaffel window (list + New App)
 //! openvaffel serve                     the Helper (apps start it when needed)
 //! openvaffel mcp                       an MCP server on stdio, for any MCP client
+//! openvaffel update-apply [pid]        install a staged update (the Helper starts it)
+//! openvaffel update-verify <manifest> <signature> <file>   check a release's update files
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +19,7 @@ use openvaffel_platform::Quit;
 
 mod helper;
 mod mcp;
+mod update;
 
 fn say(s: &str) {
     eprintln!("{s}");
@@ -265,6 +268,22 @@ fn main() -> Result<()> {
             return install::ship(runner.as_ref(), app.as_ref(), MANAGER_ICON);
         }
     }
+    // Updating OpenVaffel itself (docs/updates.md): these touch no setup
+    // either. `update-apply` is started by the Helper for Restart;
+    // `update-verify` is for the release scripts.
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["update-apply"] => return update::apply(None),
+        ["update-apply", pid] => return update::apply(Some(pid.parse()?)),
+        ["update-verify", manifest, signature, file] => {
+            return update::verify_release(manifest.as_ref(), signature.as_ref(), file.as_ref())
+        }
+        _ => {}
+    }
     // Before anything can make an app under the new rule.
     if let Err(e) = make::migrate_internet() {
         eprintln!("couldn't carry the apps' internet setting over: {e}");
@@ -421,6 +440,7 @@ summary: {}", f.summary);
         ["setup"] => setup(false)?,
         ["setup", "--force"] => setup(true)?,
         ["serve"] => helper::serve()?,
+
         ["mcp"] => mcp::serve()?,
         _ => bail!(
             "usage:\n  openvaffel new \"<what you want>\"\n  openvaffel change <app> \"<change>\"\n  openvaffel undo <app>\n  openvaffel list\n  openvaffel share <app>\n  openvaffel import <file.vaffel>\n  openvaffel reinstall [<app>]\n  openvaffel setup [--force]\n  openvaffel serve\n  openvaffel mcp"

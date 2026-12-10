@@ -30,6 +30,7 @@ pub mod handover;
 pub mod ipc;
 pub mod names;
 pub mod proc;
+pub mod update;
 pub mod web;
 
 /// What makes a Runner copy a particular app. Written into the copy at

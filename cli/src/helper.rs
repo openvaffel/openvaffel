@@ -320,6 +320,15 @@ pub enum Request {
     AccountSummary,
     /// A checkout for Pro, opened in the default browser.
     ProCheckout,
+    /// Updates (docs/updates.md), for OpenVaffel's window: what to show.
+    UpdateStatus,
+    /// Turn the daily check for updates on or off.
+    UpdatesSet {
+        auto: bool,
+    },
+    /// Restart pressed: install the staged update once the window closes.
+    /// Answered in `connection`, which knows the window's process.
+    UpdateInstall,
 }
 
 impl Request {
@@ -358,6 +367,9 @@ impl Request {
             Request::SignOut => "sign_out",
             Request::AccountSummary => "account_summary",
             Request::ProCheckout => "pro_checkout",
+            Request::UpdateStatus => "update_status",
+            Request::UpdatesSet { .. } => "updates_set",
+            Request::UpdateInstall => "update_install",
         }
     }
 
@@ -748,6 +760,9 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             openvaffel_platform::open_url(&url);
             Ok(json!({ "url": url }))
         }
+        Request::UpdateStatus => Ok(crate::update::status()),
+        Request::UpdatesSet { auto } => crate::update::set_auto(auto),
+        Request::UpdateInstall => bail!("update_install is answered by the Helper itself"),
     }
 }
 
@@ -772,6 +787,9 @@ struct Shared {
     /// the Helper can't exit between accepting a caller and counting it.
     busy: AtomicUsize,
     retiring: AtomicBool,
+    /// Restart was pressed: what installs the update ends this Helper, so
+    /// it starts no more changes.
+    updating: AtomicBool,
     /// One change at a time per app.
     locks: Mutex<HashSet<String>>,
 }
@@ -836,6 +854,32 @@ impl Drop for OwnWork {
     }
 }
 
+/// Restart, from OpenVaffel's own window: never while this Helper is doing
+/// anything else (a change, a refresh, a download), since what installs
+/// the update ends it. Once the installer is started, this Helper steps
+/// aside, so the new window starts the new one.
+fn restart_for_update(helper: &Arc<Shared>, caller: &Caller, stream: &Conn) -> Result<Value> {
+    if !matches!(caller, Caller::Manager | Caller::Owner) {
+        bail!("not allowed: update_install");
+    }
+    // No new work from here on. This connection is one; the window's own
+    // quick requests (the list, every few seconds) get a moment to finish.
+    helper.updating.store(true, Ordering::SeqCst);
+    let answer = (|| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while helper.busy.load(Ordering::SeqCst) > 1 {
+            if std::time::Instant::now() >= deadline {
+                bail!("OpenVaffel is busy. Try again in a moment.");
+            }
+            std::thread::sleep(DRAIN_POLL);
+        }
+        crate::update::restart(stream.peer_pid())
+    })()
+    .inspect_err(|_| helper.updating.store(false, Ordering::SeqCst))?;
+    helper.step_aside();
+    Ok(answer)
+}
+
 /// Whether `exe` is the Helper the installed OpenVaffel window names.
 fn is_installed_helper(exe: &Path) -> bool {
     manager_record()
@@ -894,6 +938,7 @@ pub fn serve() -> Result<()> {
         last: AtomicU64::new(now()),
         busy: AtomicUsize::new(0),
         retiring: AtomicBool::new(false),
+        updating: AtomicBool::new(false),
         locks: Mutex::default(),
     });
     // Aside, so `hello` is answered at once. Then, while it runs, saved apps
@@ -912,6 +957,10 @@ pub fn serve() -> Result<()> {
                     let _working = OwnWork::new(&helper);
                     make::refresh_all();
                 }
+                // Updates to OpenVaffel itself, at most about once a day.
+                // Not work the Helper waits for: a download cut off by its
+                // exit is tidied away next time.
+                crate::update::tick();
                 std::thread::sleep(REFRESH_EVERY);
             }
         });
@@ -976,6 +1025,9 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
     let result = (|| -> Result<Value> {
         let caller = identify(&stream)?;
         let req = req?;
+        if req.get("op").and_then(Value::as_str) == Some("update_install") {
+            return restart_for_update(helper, &caller, &stream);
+        }
         let key = req
             .get("app")
             .and_then(Value::as_str)
@@ -991,6 +1043,14 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
+        let starts_work = writes
+            || matches!(
+                req.get("op").and_then(Value::as_str),
+                Some("make" | "change" | "save_change" | "explore_install" | "share_install")
+            );
+        if starts_work && helper.updating.load(Ordering::SeqCst) {
+            bail!("OpenVaffel is restarting to update. Try again in a moment.");
+        }
         if writes && !locks().insert(key.clone()) {
             bail!("this app is already being changed");
         }
