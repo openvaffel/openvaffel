@@ -153,6 +153,7 @@ pub async fn talk_choose(
             )
             .map_err(|e| e.to_string())?;
             let _ = std::fs::remove_dir_all(&me.folder);
+            let _ = std::fs::remove_file(me.folder.with_extension("log"));
             return Ok(());
         }
         return std::fs::write(me.folder.with_extension("discard"), "").map_err(|e| e.to_string());

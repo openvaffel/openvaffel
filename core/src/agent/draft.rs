@@ -429,6 +429,7 @@ fn keep_or_discard(
                         json!({ "discarded": true }).to_string(),
                     )?;
                     let _ = std::fs::remove_dir_all(ws);
+                    let _ = std::fs::remove_file(make_log(ws));
                     return Ok(());
                 }
             }
@@ -471,6 +472,10 @@ fn keep_or_discard(
         ws.with_extension("moved"),
         json!({ "id": info.id, "app": app }).to_string(),
     )?;
+    // The build went well: its log goes with the draft. (Still open as this
+    // process's output; Windows lets it go once the process ends, and the
+    // sweep takes any that stays.)
+    let _ = std::fs::remove_file(make_log(ws));
     if !app.as_os_str().is_empty() {
         // A test run never brings a window in front of the person.
         let quiet = openvaffel_platform::names::var("QUIET_WINDOW").is_ok();
@@ -543,6 +548,14 @@ pub(super) fn making_window(ws: &Path) -> Result<PathBuf> {
         .unwrap_or_else(|_| openvaffel_platform::exe_in(&runner)))
 }
 
+/// Where a build's output goes: beside its draft, never in it, since
+/// Windows won't move a folder with a file open in it (the build writes
+/// here until it ends). Taken away when the draft is saved or discarded;
+/// `make::sweep_drafts` takes any left over.
+pub(crate) fn make_log(ws: &Path) -> PathBuf {
+    ws.with_extension("log")
+}
+
 /// The lock a running build holds in its draft folder (runner/src/who.rs
 /// reads it under the same name).
 const BUILD_LOCK: &str = "build.lock";
@@ -553,7 +566,7 @@ const BUILD_LOCK: &str = "build.lock";
 /// itself and passes false; the command line and other callers pass true.
 pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<PathBuf> {
     let ws = prepare_draft(request)?;
-    let log = std::fs::File::create(ws.join("make.log"))?;
+    let log = std::fs::File::create(make_log(&ws))?;
     openvaffel_platform::proc::background(&mut Command::new(openvaffel))
         .arg("make-run")
         .arg(&ws)
@@ -592,6 +605,14 @@ mod choice_tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_builds_log_sits_beside_the_draft_not_in_it() {
+        let ws = std::path::Path::new("/apps/.draft-12");
+        let log = super::make_log(ws);
+        assert!(!log.starts_with(ws));
+        assert_eq!(log, std::path::Path::new("/apps/.draft-12.log"));
     }
 
     #[test]

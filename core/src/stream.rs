@@ -13,10 +13,25 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 
 /// How long a model's server may send nothing before the call is given up.
-/// A model on this computer may take far longer to read a long conversation
-/// before it writes its first word.
-pub(crate) const IDLE: Duration = Duration::from_secs(120);
+/// A reasoning model may think for minutes without a word, and OpenVaffel's
+/// server passes on only the lines that carry the answer; a model on this
+/// computer may take far longer still to read a long conversation before it
+/// writes its first word.
+pub(crate) const IDLE: Duration = Duration::from_secs(300);
 pub(crate) const IDLE_LOCAL: Duration = Duration::from_secs(600);
+
+/// How long a call may wait in silence: OPENVAFFEL_IDLE_SECS when set (any
+/// model), else `IDLE`, or `IDLE_LOCAL` for a model on this computer.
+pub(crate) fn idle(local: bool) -> Duration {
+    idle_from(openvaffel_platform::names::var("IDLE_SECS").ok(), local)
+}
+
+fn idle_from(set: Option<String>, local: bool) -> Duration {
+    set.and_then(|v| v.trim().parse().ok())
+        .filter(|&s: &u64| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(if local { IDLE_LOCAL } else { IDLE })
+}
 /// How often a waiting call looks at Stop.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -35,12 +50,15 @@ pub(crate) fn agent(idle: Duration, https_only: bool, redirects: u32) -> ureq::A
 
 /// A call that didn't get through but may on another try: the same request
 /// sent again. `words` say what happened; `after` is how long the server
-/// asked to wait (Retry-After); `tries` how many more tries it is worth.
+/// asked to wait (Retry-After); `tries` how many more tries it is worth;
+/// `usage` what the try that didn't get through cost, in the shape a whole
+/// turn's usage has, when it may have cost anything (null when not).
 #[derive(Debug)]
 pub struct Retry {
     pub words: String,
     pub after: Option<Duration>,
     pub tries: u32,
+    pub usage: serde_json::Value,
 }
 
 impl std::fmt::Display for Retry {
@@ -59,6 +77,15 @@ impl Retry {
             words,
             after: None,
             tries: 2,
+            usage: serde_json::Value::Null,
+        }
+    }
+
+    /// A call that went silent part way: not sent again by itself.
+    pub fn silent(words: String) -> Self {
+        Retry {
+            tries: 0,
+            ..Retry::cut(words)
         }
     }
 
@@ -68,8 +95,38 @@ impl Retry {
             words,
             after,
             tries: 3,
+            usage: serde_json::Value::Null,
         }
     }
+
+    /// The same, with what the try cost (it was answered part way, and the
+    /// model's server bills what it read and wrote even so).
+    pub fn spent(self, usage: serde_json::Value) -> Self {
+        Retry { usage, ..self }
+    }
+}
+
+/// The text in a request or conversation, in bytes, leaving out pictures.
+pub(crate) fn text_size(v: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    match v {
+        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => 0,
+        Value::Object(o) => o.iter().map(|(k, x)| k.len() + text_size(x)).sum(),
+        Value::Array(a) => a.iter().map(text_size).sum(),
+        Value::String(t) => t.len(),
+        _ => 8,
+    }
+}
+
+/// A guess at what a request cut off before its server said what it used
+/// cost: its input only, at about four bytes of text a token (pictures left
+/// out), marked `estimated` in the ledger. A guess, so that a cut try counts
+/// for something rather than nothing.
+pub(crate) fn estimated_usage(request: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "input_tokens": text_size(request).div_ceil(4),
+        "estimated": true,
+    })
 }
 
 /// What the worker thread sends: the answer's status (with its body when it
@@ -81,10 +138,12 @@ enum Msg {
         body: String,
     },
     Line(String),
-    /// The connection failed or went silent (`silent`).
+    /// The connection failed or went silent (`silent`); `unsent`: before
+    /// any of the request went out.
     Failed {
         error: String,
         silent: bool,
+        unsent: bool,
     },
 }
 
@@ -149,6 +208,24 @@ fn io_timeout(e: &std::io::Error) -> bool {
             .is_some_and(is_timeout)
 }
 
+/// Whether a call failed before any of its request went out: no address,
+/// no connection, or none made in time. Only such a call can be sent again
+/// without perhaps running (and being billed) twice.
+fn unsent(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind as K;
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Timeout(t) => {
+            matches!(t, ureq::Timeout::Connect | ureq::Timeout::Resolve)
+        }
+        ureq::Error::Io(io) => matches!(
+            io.kind(),
+            K::ConnectionRefused | K::HostUnreachable | K::NetworkUnreachable | K::AddrNotAvailable
+        ),
+        _ => false,
+    }
+}
+
 /// Sends `body` (JSON) and waits for the answer's status. A call that never
 /// got an answer (no connection, or none in `idle`) is a `Retry`; Stop ends
 /// the wait at once. The call goes on in the background until its
@@ -168,10 +245,11 @@ pub(crate) fn send(
         let mut resp = match resp {
             Ok(r) => r,
             Err(e) => {
-                let silent = is_timeout(&e);
+                let unsent = unsent(&e);
                 let _ = tx.send(Msg::Failed {
                     error: e.to_string(),
-                    silent,
+                    silent: is_timeout(&e) && !unsent,
+                    unsent,
                 });
                 return;
             }
@@ -206,6 +284,7 @@ pub(crate) fn send(
                 Err(e) => Msg::Failed {
                     silent: io_timeout(&e),
                     error: e.to_string(),
+                    unsent: false,
                 },
             };
             let last = matches!(m, Msg::Failed { .. });
@@ -227,18 +306,25 @@ pub(crate) fn send(
             body,
             any: false,
         }),
-        Some(Msg::Failed { silent: true, .. }) => Err(Retry {
-            words: format!("{who} didn't answer. Try again."),
-            after: None,
-            // The request went out and may still be running (and billed):
-            // not sent again.
-            tries: 0,
+        // The request went out and may still be running (and billed): not
+        // sent again.
+        Some(Msg::Failed { silent: true, .. }) => {
+            Err(Retry::silent(format!("{who} didn't answer. Try again.")).into())
         }
-        .into()),
-        Some(Msg::Failed { error, .. }) => Err(Retry::soon(
+        Some(Msg::Failed {
+            error,
+            unsent: true,
+            ..
+        }) => Err(Retry::soon(
             format!("Couldn't reach {who} ({error}). Check the connection and try again."),
             None,
         )
+        .into()),
+        // The connection went after the request went out: it may be running
+        // (and billed) still, so it isn't sent again by itself.
+        Some(Msg::Failed { error, .. }) => Err(Retry::silent(format!(
+            "The connection to {who} dropped before it answered ({error}). Try again."
+        ))
         .into()),
         Some(Msg::Line(_)) | None => {
             Err(Retry::soon(format!("Couldn't reach {who}."), None).into())
@@ -325,6 +411,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_guess_at_a_cut_tries_input_leaves_pictures_out() {
+        let text =
+            serde_json::json!({ "messages": [{ "role": "user", "content": "x".repeat(4000) }] });
+        let n = estimated_usage(&text)["input_tokens"].as_u64().unwrap();
+        assert!((1000..1100).contains(&n), "{n}");
+        let picture = serde_json::json!({ "messages": [{ "role": "user", "content": [
+            { "type": "image", "source": { "type": "base64", "data": "A".repeat(4_000_000) } },
+        ] }] });
+        assert!(estimated_usage(&picture)["input_tokens"].as_u64().unwrap() < 100);
+    }
+
+    #[test]
+    fn the_silence_allowed_is_minutes_and_can_be_set() {
+        assert_eq!(idle_from(None, false), Duration::from_secs(300));
+        assert_eq!(idle_from(None, true), Duration::from_secs(600));
+        assert_eq!(idle_from(Some("45".into()), false), Duration::from_secs(45));
+        assert_eq!(idle_from(Some("45".into()), true), Duration::from_secs(45));
+        assert_eq!(idle_from(Some("x".into()), false), IDLE);
+        assert_eq!(idle_from(Some("0".into()), true), IDLE_LOCAL);
+    }
+
+    #[test]
     fn stop_ends_a_silent_call_at_once() {
         // Headers and one line, then nothing.
         let base = serve_slowly(
@@ -406,6 +514,34 @@ pub(crate) mod tests {
             r.words
         );
         assert_eq!(r.tries, 3);
+    }
+
+    #[test]
+    fn a_connection_lost_after_the_request_went_out_is_not_sent_again() {
+        // Reads the whole request, then closes without a word.
+        let base = serve_slowly("", vec![], Duration::ZERO);
+        let e = send(call(&base, IDLE), b"{}".to_vec(), "The model", &|| false)
+            .err()
+            .unwrap();
+        let r = e.downcast_ref::<Retry>().unwrap();
+        assert_eq!(r.tries, 0, "{}", r.words);
+        assert!(
+            r.words.starts_with("The connection to The model dropped"),
+            "{}",
+            r.words
+        );
+    }
+
+    #[test]
+    fn only_failures_before_sending_count_as_unsent() {
+        use std::io::{Error, ErrorKind as K};
+        assert!(unsent(&ureq::Error::HostNotFound));
+        assert!(unsent(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(unsent(&ureq::Error::Io(Error::from(K::ConnectionRefused))));
+        assert!(!unsent(&ureq::Error::Io(Error::from(K::ConnectionReset))));
+        assert!(!unsent(&ureq::Error::Io(Error::from(K::BrokenPipe))));
+        assert!(!unsent(&ureq::Error::Timeout(ureq::Timeout::RecvResponse)));
+        assert!(!unsent(&ureq::Error::Timeout(ureq::Timeout::SendBody)));
     }
 
     #[test]
