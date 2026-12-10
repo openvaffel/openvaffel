@@ -28,9 +28,12 @@ pub struct Listing {
 }
 
 /// The listing id for the app `local` (its id here) by `handle`: at most 40
-/// lowercase letters, digits and `-`, as `explore::valid_id` wants. An id
-/// too long to fit is cut and ends with a few characters of its hash, so two
-/// of one maker's apps that start alike never share a listing.
+/// lowercase letters, digits and `-`, as `explore::valid_id` wants. The app's
+/// part never holds "--", so the first "--" is where the handle starts, and
+/// two makers' ids can't meet (`notes-b` by `cd` and `notes` by `b_cd` are
+/// `notes-b--cd` and `notes--b-cd`). An id too long to fit is cut and ends
+/// with a few characters of its hash, so two of one maker's apps that start
+/// alike never share a listing.
 pub fn listing_id(local: &str, handle: &str) -> String {
     let clean = |s: &str| -> String {
         s.to_lowercase()
@@ -42,8 +45,13 @@ pub fn listing_id(local: &str, handle: &str) -> String {
             .collect::<Vec<_>>()
             .join("-")
     };
-    let handle = clean(handle);
-    let room = 40usize.saturating_sub(handle.len() + 1);
+    // Every character kept, so each handle has its own: `_` becomes `-`.
+    let handle: String = handle
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let room = 40usize.saturating_sub(handle.len() + 2);
     let base = clean(local);
     let base = if base.len() <= room {
         base
@@ -53,7 +61,7 @@ pub fn listing_id(local: &str, handle: &str) -> String {
         format!("{cut}-{mark}")
     };
     let base = if base.is_empty() { "app" } else { &base };
-    format!("{base}-{handle}")
+    format!("{base}--{handle}")
 }
 
 /// One line of text: line breaks and tabs become spaces, other control
@@ -85,6 +93,8 @@ pub fn prepare(
         bail!("This app's name can't be used as a Gallery id.");
     }
     let info = make::read_info(folder)?;
+    // Not while a change swaps its code, or Delete takes it away.
+    let _held = make::lock_app(folder)?.ok_or_else(|| anyhow!(make::BEING_CHANGED))?;
     let work = tempfile::Builder::new()
         .prefix("openvaffel-publish-")
         .tempdir()?;
@@ -308,16 +318,19 @@ mod tests {
 
     #[test]
     fn listing_ids_are_the_apps_id_with_the_handle() {
-        assert_eq!(listing_id("tally", "ada"), "tally-ada");
+        assert_eq!(listing_id("tally", "ada"), "tally--ada");
         assert_eq!(
             listing_id("tally-2", "ada_lovelace"),
-            "tally-2-ada-lovelace"
+            "tally-2--ada-lovelace"
         );
+        // Two makers can't land on one id.
+        assert_ne!(listing_id("notes-b", "cd"), listing_id("notes", "b_cd"));
+        assert_ne!(listing_id("a", "b__c"), listing_id("a", "b_c"));
         // At most 40, never ending a part in "-", always valid.
         let long = listing_id(&"word-".repeat(20), "a_handle_of_twenty_c");
         assert!(long.len() <= 40 && explore::valid_id(&long), "{long}");
-        assert!(long.ends_with("-a-handle-of-twenty-c"), "{long}");
-        assert!(!long.contains("--"), "{long}");
+        assert!(long.ends_with("--a-handle-of-twenty-c"), "{long}");
+        assert_eq!(long.matches("--").count(), 1, "{long}");
         // Two long ids that start alike stay two listings.
         let (a, b) = (
             listing_id("some-long-name-here-abc", "a_handle_of_twenty_c"),
@@ -330,8 +343,8 @@ mod tests {
             a,
             listing_id("some-long-name-here-abc", "a_handle_of_twenty_c")
         );
-        assert_eq!(listing_id("", "ada"), "app-ada");
-        assert_eq!(listing_id("--", "ada"), "app-ada");
+        assert_eq!(listing_id("", "ada"), "app--ada");
+        assert_eq!(listing_id("--", "ada"), "app--ada");
         for (local, handle) in [
             ("Tea Timer!", "bob"),
             ("x".repeat(60).as_str(), "zed"),
@@ -431,7 +444,7 @@ mod tests {
             (
                 201,
                 "application/json",
-                json!({ "submission": "c".repeat(24), "app": "tally-ada" }).to_string(),
+                json!({ "submission": "c".repeat(24), "app": "tally--ada" }).to_string(),
             ),
         ]);
         let server = Server::at(&base).unwrap();
@@ -446,7 +459,7 @@ mod tests {
         assert_eq!(
             r,
             Published::Waiting {
-                app: "tally-ada".into(),
+                app: "tally--ada".into(),
                 submission: "c".repeat(24)
             }
         );
@@ -457,7 +470,7 @@ mod tests {
             ("POST", "/v1/apps")
         );
         let body = String::from_utf8_lossy(&sent.raw);
-        assert!(body.contains("name=\"id\"\r\n\r\ntally-ada\r\n"), "{body}");
+        assert!(body.contains("name=\"id\"\r\n\r\ntally--ada\r\n"), "{body}");
         assert!(
             body.contains("name=\"remixed_from\"\r\n\r\ntally\r\n"),
             "{body}"
@@ -467,31 +480,31 @@ mod tests {
     #[test]
     fn the_newest_sending_decides_then_the_listing() {
         let mine = json!({
-            "apps": [{ "id": "a-ada", "listed": true }, { "id": "b-ada", "listed": false }, { "id": "c-ada", "listed": true }, { "id": "d-ada", "listed": false }],
+            "apps": [{ "id": "a--ada", "listed": true }, { "id": "b--ada", "listed": false }, { "id": "c--ada", "listed": true }, { "id": "d--ada", "listed": false }],
             "submissions": [
-                { "app_id": "a-ada", "status": "approved", "created_at": 1 },
-                { "app_id": "b-ada", "status": "rejected", "reason": "It\nopens blank.", "created_at": 2 },
-                { "app_id": "b-ada", "status": "pending", "created_at": 1 },
-                { "app_id": "c-ada", "status": "approving", "created_at": 5 },
-                { "app_id": "c-ada", "status": "approved", "created_at": 4 },
-                { "app_id": "d-ada", "status": "rejected", "reason": null, "created_at": 3 },
-                { "app_id": "e-ada", "status": "pending", "created_at": 3 },
+                { "app_id": "a--ada", "status": "approved", "created_at": 1 },
+                { "app_id": "b--ada", "status": "rejected", "reason": "It\nopens blank.", "created_at": 2 },
+                { "app_id": "b--ada", "status": "pending", "created_at": 1 },
+                { "app_id": "c--ada", "status": "approving", "created_at": 5 },
+                { "app_id": "c--ada", "status": "approved", "created_at": 4 },
+                { "app_id": "d--ada", "status": "rejected", "reason": null, "created_at": 3 },
+                { "app_id": "e--ada", "status": "pending", "created_at": 3 },
             ],
         });
         let s = |id| status_of(&mine, id).map(|s| (s.state, s.reason));
-        assert_eq!(s("a-ada"), Some(("published", None)));
+        assert_eq!(s("a--ada"), Some(("published", None)));
         assert_eq!(
-            s("b-ada"),
+            s("b--ada"),
             Some(("rejected", Some("It opens blank.".into())))
         );
-        assert_eq!(s("c-ada"), Some(("waiting", None)));
-        assert_eq!(s("d-ada"), Some(("rejected", None)));
-        assert_eq!(s("e-ada"), Some(("waiting", None)));
-        assert_eq!(s("f-ada"), None);
+        assert_eq!(s("c--ada"), Some(("waiting", None)));
+        assert_eq!(s("d--ada"), Some(("rejected", None)));
+        assert_eq!(s("e--ada"), Some(("waiting", None)));
+        assert_eq!(s("f--ada"), None);
         // A listed app with a rejected newer version still shows as published.
-        let mine = json!({ "apps": [{ "id": "a-ada", "listed": true }],
-            "submissions": [{ "app_id": "a-ada", "status": "rejected", "created_at": 9 }] });
-        assert_eq!(status_of(&mine, "a-ada").unwrap().state, "published");
+        let mine = json!({ "apps": [{ "id": "a--ada", "listed": true }],
+            "submissions": [{ "app_id": "a--ada", "status": "rejected", "created_at": 9 }] });
+        assert_eq!(status_of(&mine, "a--ada").unwrap().state, "published");
     }
 
     #[test]
@@ -511,7 +524,7 @@ mod tests {
             statuses(&nowhere, &signed_in(), &[]).unwrap(),
             Some(Default::default())
         );
-        let mine = json!({ "apps": [{ "id": "tally-ada", "listed": true }], "submissions": [] });
+        let mine = json!({ "apps": [{ "id": "tally--ada", "listed": true }], "submissions": [] });
         let (base, seen) = serve(vec![
             account(None),
             account(Some("ada")),

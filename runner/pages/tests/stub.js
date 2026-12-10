@@ -219,7 +219,7 @@
       if (!W.session) return { needs_sign_in: true };
       if (!W.session.handle || !W.session.name) return { needs_profile: true };
       W.mine[r.app] = { state: "waiting" };
-      return { sent: true, listing: r.app + "-" + W.session.handle.replace(/_/g, "-"), status: { state: "waiting" } };
+      return { sent: true, listing: r.app + "--" + W.session.handle.replace(/_/g, "-"), status: { state: "waiting" } };
     },
     my_apps: () => W.session ? { signed_in: true, apps: JSON.parse(JSON.stringify(W.mine)) } : { signed_in: false, apps: {} },
     share_install: r => { const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },

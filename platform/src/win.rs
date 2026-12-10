@@ -599,7 +599,16 @@ pub fn install_extras(install: &Path) -> Vec<PathBuf> {
         return Vec::new();
     }
     read_identity(install)
+        // The name comes from the copy's own file: a plain name only, so the
+        // shortcut it names is in the Start menu folder itself.
+        .filter(|who| {
+            !who.name.is_empty()
+                && !who.name.contains(['/', '\\', ':'])
+                && who.name != ".."
+                && !who.name.starts_with('.')
+        })
         .map(|who| shortcut_path(&who.name))
+        .filter(|lnk| lnk.parent() == Some(start_menu().as_path()))
         .filter(|lnk| std::fs::symlink_metadata(lnk).is_ok_and(|m| m.is_file()))
         .into_iter()
         .collect()

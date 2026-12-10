@@ -624,7 +624,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             category,
             licence,
         } => {
-            let folder = make::find(&app)?;
+            let folder = manage::saved_folder(&paths::apps(), &app)?;
             let listing = gallery::Listing {
                 name,
                 tagline,
@@ -1290,7 +1290,7 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
             .to_string();
         let writes = matches!(
             req.get("op").and_then(Value::as_str),
-            Some("change" | "undo" | "restore" | "set_icon" | "delete")
+            Some("change" | "undo" | "restore" | "set_icon" | "delete" | "rename" | "publish")
         );
         let locks = || {
             helper
