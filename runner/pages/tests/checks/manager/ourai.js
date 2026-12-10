@@ -5,7 +5,7 @@ const noBest = t => t.ok("no \"best model\" anywhere", !/best model/i.test(docum
 
 PC.test("ourai", "signed out: the row says so, and the button is Continue", null, async t => {
   t.eq("home's chip", t.text("pillText"), "Free · 3 builds to start, then 1 a day");
-  t.ok("the way to your own AI under the box", t.vis("toOwn"));
+  t.ok("only the chip and Gallery under the box", !document.getElementById("toOwn") && t.vis("toExplore"));
   await openSettings(t);
   t.ok("Our AI's dropdown", t.vis("detOv"));
   t.eq("the row", t.text("acNow"), "Not signed in");
@@ -38,7 +38,6 @@ PC.test("ourai", "signed out: the row says so, and the button is Continue", null
 
 PC.test("ourai", "signed in on Free: the email, Sign out, builds left today", W => PCSTUB.signIn({ email: "ada@example.com", left: { builds: { low: 2, high: 2 } } }), async t => {
   await t.until("home's chip counts builds", () => t.text("pillText") === "Our AI · Free · 2 builds left today");
-  t.ok("no own-AI link once signed in", !t.vis("toOwn"));
   await openSettings(t);
   t.eq("the row has the email", t.text("acNow"), "ada@example.com");
   t.ok("and an avatar with its first letter", t.vis("acAv") && t.text("acAv") === "A");
