@@ -45,7 +45,7 @@
     settings_set: [], key_remove: ["provider"], limits_set: ["monthly"], account_status: [],
     sign_in_start: ["email"], sign_in_verify: ["email", "code"], oauth_providers: [], oauth_start: ["provider"],
     oauth_cancel: [], oauth_finish: ["link"], set_profile: ["name", "handle"], sign_out: [], account_summary: [],
-    pro_checkout: [], update_status: [], updates_set: ["auto"], update_check: [], update_install: [],
+    pro_checkout: [], billing_portal: [], delete_account: [], update_status: [], updates_set: ["auto"], update_check: [], update_install: [],
   };
 
   const W = {
@@ -63,6 +63,7 @@
     win: false, // the Helper on Windows: Share shows the file in File Explorer instead of a sheet
     // talk.html: what `talk_state` answers (runner/src/talk.rs), and its app's id when it isn't a draft.
     talk: null, talkApp: "tea-timer",
+    paddleCustomer: false, // Paddle knows the account (it paid once) without it being on Pro now
     gallery: [], galleryNow: {}, // listings; the server's newer listing by id
     update: { updates: false, auto: true },
     nextDraft: 1,
@@ -161,6 +162,19 @@
     set_profile: r => { W.session.name = r.name; W.session.handle = r.handle; return accountView(); },
     sign_out: () => { W.session = null; return { signed_in: false, revoked: true, note: null }; },
     pro_checkout: () => ({ url: "https://checkout.example/pro" }),
+    // Paddle's portal: only for an account Paddle knows (on Pro here, or `W.paddleCustomer`).
+    billing_portal: () => {
+      if (!W.session) throw new Error("Sign in to OpenVaffel to do this.");
+      if (W.session.plan !== "pro" && !W.paddleCustomer) throw new Error("This account has no Pro subscription to manage.");
+      return { url: "https://customer-portal.example/overview" };
+    },
+    // The server refuses while Pro still renews (on Pro, not set to cancel); deleted, the session goes here too.
+    delete_account: () => {
+      if (!W.session) throw new Error("Sign in to OpenVaffel to do this.");
+      if (W.session.plan === "pro" && !W.session.cancels_at) return { deleted: false, cancel_pro_first: true };
+      W.session = null;
+      return { deleted: true, signed_in: false };
+    },
     make: r => {
       const id = "d" + W.nextDraft++;
       W.drafts.unshift({ id, request: r.request, name: null, phase: "planning", started: 0, part: null, parts: 0 });
@@ -302,7 +316,7 @@
     // Calls of a Runner command, their arguments in order.
     calls: cmd => W.cmds.filter(c => c.cmd === cmd).map(c => c.args),
     // A signed-in account (core `Summary`), with what's given changed.
-    account: (o = {}) => Object.assign({ email: "ada@example.com", name: null, handle: null, plan: "free", past_due: false, left: { builds: { low: 3, high: 3 } }, pro_builds: null }, o),
+    account: (o = {}) => Object.assign({ email: "ada@example.com", name: null, handle: null, plan: "free", past_due: false, cancels_at: null, left: { builds: { low: 3, high: 3 } }, pro_builds: null }, o),
     signIn: (o = {}) => { W.session = PCSTUB.account(o); },
     firstRun: () => { W.configured = false; },
     // Put an answer in front of the world for `op` (`once`: the next one only).
