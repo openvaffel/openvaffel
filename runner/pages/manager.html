@@ -131,7 +131,6 @@ textarea::placeholder{color:var(--faint)}
 .sheet .top b{display:block;font-size:16px;font-weight:600;line-height:22px}
 .sheet .shot{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-radius:12px;border:1px solid var(--line2);margin-top:16px}
 .sheet .about{margin:14px 0 0;font-size:13.5px;line-height:20px;white-space:pre-line;-webkit-user-select:text;user-select:text}
-.sheet .facts{margin-top:10px;color:var(--mute);font-size:12.5px}
 .sheet .top .go{min-height:34px;padding:0 18px;border-radius:10px;font-size:14px;flex:none}
 /* The account: one sign-in form, moved to wherever it's asked for */
 .keyline .signin{flex:1;min-width:0}
@@ -143,7 +142,10 @@ textarea::placeholder{color:var(--faint)}
 .signin .usd input,.signin .usd input:focus{border:0;padding-left:0;background:transparent}
 .signin .go,.acct .go{min-height:34px;padding:0 16px;border-radius:10px;font-size:14px;flex:none}
 .hint.bad{color:var(--bad)}
-#pdSign .signin{margin-top:14px}
+#pdSign .signin{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.sihead{margin-bottom:12px}
+.sihead b{display:block;font-size:14px;color:var(--fg)}
+.sihead span{display:block;margin-top:3px;font-size:12.5px;color:var(--mute)}
 #acBody:empty{display:none}
 </style></head><body>
 <div class="topbar" data-tauri-drag-region><span class="back" id="pBack" role="button" tabindex="0" hidden><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 2l-3 3 3 3"/></svg>Back</span></div>
@@ -185,6 +187,7 @@ textarea::placeholder{color:var(--faint)}
 </div>
 </main>
 <div id="park" hidden><div class="signin" id="signin">
+  <div class="sihead" id="siHead" hidden><b id="siTitle"></b><span id="siSub"></span></div>
   <div class="keyline" id="siMail"><input id="siEmail" type="email" autocomplete="email" spellcheck="false" placeholder="Your email" aria-label="Email"><button class="go" id="siSend">Send code</button></div>
   <div class="keyline" id="siCodeRow" hidden><input id="siCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false" placeholder="6-digit code" aria-label="Code from the email"><button class="go" id="siVerify">Sign in</button></div>
   <div class="keyline" id="siProf" hidden><input id="siName" maxlength="35" spellcheck="false" placeholder="Your name" aria-label="Name"><span class="usd">@<input id="siHandle" maxlength="20" spellcheck="false" autocapitalize="off" placeholder="handle" aria-label="Handle"></span><button class="go" id="siSave">Save</button></div>
@@ -227,8 +230,6 @@ textarea::placeholder{color:var(--faint)}
   <div class="top"><img id="pdIcon" alt=""><div><b id="pdName"></b><div class="from" id="pdTag"></div></div><button class="go" id="pdGet">Get</button></div>
   <img class="shot" id="pdShot" alt="">
   <p class="about" id="pdText"></p>
-  <div class="facts" id="pdFacts"></div>
-  <div class="safe" id="pdAsks"></div>
   <div id="pdSign"></div>
   <div class="row2"><span class="msg" id="pdMsg" style="margin:0;text-align:left;min-height:0"></span><span class="grow"></span><span class="back" id="pdClose" role="button" tabindex="0">Close</span></div>
 </div></div><script>
@@ -434,8 +435,10 @@ async function loadSettings() {
 // A: the account as last heard (null until asked); AErr: why it couldn't be.
 let A = null, AErr = "", siEmailNow = "", siAfter = null;
 // Starts at the email, or (`step`) at choosing a handle while signed in.
-function signIn(where, after, step) {
+// `head`: a title and a line above the field, for when signing in is a step of something else.
+function signIn(where, after, step, head) {
   siAfter = after || null; where.append($("signin"));
+  $("siTitle").textContent = head ? head[0] : ""; $("siSub").textContent = head ? head[1] : ""; $("siHead").hidden = !head;
   siStep(step || "email");
 }
 function parkSignIn() { siAfter = null; $("park").append($("signin")); drawAccount(); }
@@ -557,8 +560,6 @@ $("shInstall").onclick = async () => {
 };
 $("shName").addEventListener("keydown", e => { if (e.key === "Enter") $("shInstall").click(); });
 // ---- Explore: apps anyone can get -----------------------------------------
-const ASKS = { internet: "the internet", folder: "a folder you choose", notifications: "notifications", "menu-bar": "the menu bar", shortcuts: "keyboard shortcuts", overlay: "drawing over other windows" };
-const and = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const plain = e => /couldn't reach Explore/.test(e) ? "Explore can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
 const say = (el, text, bad) => { el.className = "msg" + (bad ? " bad" : ""); el.textContent = text; };
 let explore = [], shown = null;
@@ -622,8 +623,6 @@ function detail(e) {
   lazy($("pdIcon"), e, false); lazy($("pdShot"), e, true);
   $("pdName").textContent = e.name; $("pdTag").textContent = e.tagline;
   $("pdText").textContent = e.description; $("pdText").hidden = !e.description;
-  $("pdFacts").textContent = ["By " + e.maker, e.category, e.licence + " licence", "Version " + e.version].filter(Boolean).join(" · ");
-  $("pdAsks").textContent = "Asks for: " + (e.powers.length ? and(e.powers.map(p => ASKS[p] || p)) : "nothing");
   if (held && held.id !== e.id) held = null;
   say($("pdMsg"), held ? (held.prompt ? "From a link. After Get, it opens with these words in its change box, unsent: \u201c" + held.prompt + "\u201d" : "From a link.") : ""); drawGet();
   $("exploreVeil").hidden = false;
@@ -651,7 +650,7 @@ $("pdGet").onclick = async () => {
     if (wasHeld) held = { id: e.id, prompt };
     explore = explore.map(x => x.id === now.id ? now : x); drawExplore();
     if (!shown || shown.id !== e.id || $("exploreVeil").hidden) return;
-    detail(now); say($("pdMsg"), "This app changed since you opened it. Check what it asks for, then Get.", true);
+    detail(now); say($("pdMsg"), "This app changed since you opened it. Look it over, then Get.", true);
     return;
   }
   // Getting needs an account: sign in here, then Get again by itself.
@@ -659,8 +658,9 @@ $("pdGet").onclick = async () => {
     if (wasHeld) held = { id: e.id, prompt };
     A = { signed_in: false };
     if (!shown || shown.id !== e.id) return;
-    drawGet(); say($("pdMsg"), "Getting apps needs a free OpenVaffel account.");
-    if (!$("pdSign").contains($("signin"))) signIn($("pdSign"), () => { if (shown && shown.id === e.id && !$("exploreVeil").hidden) $("pdGet").click(); });
+    drawGet(); say($("pdMsg"), "");
+    if (!$("pdSign").contains($("signin"))) signIn($("pdSign"), () => { if (shown && shown.id === e.id && !$("exploreVeil").hidden) $("pdGet").click(); },
+      "email", ["Sign in to get " + e.name, "It's free. We'll email you a 6-digit code."]);
     return;
   }
   handled.set(e.id, Date.now());
