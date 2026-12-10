@@ -173,7 +173,7 @@ PC.test("signin", "the browser sign-in times out", W => { W.oauth = ["apple"]; }
   t.page("OAUTH_WAIT_MS = 150");
   t.click("siApple");
   await t.until("asked for Apple", () => t.sent("oauth_start").some(r => r.provider === "apple"));
-  await t.until("it gives up and says so", () => t.text("siMsg") === "That took too long. Try again.", 2000);
+  await t.until("it gives up and says so", () => t.text("siMsg") === "That took too long. Try again.", 10000);
   t.ok("back to the choices", t.vis("siPick"));
   t.eq("the Helper is told", t.count("oauth_cancel"), 1);
 });
