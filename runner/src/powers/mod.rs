@@ -788,6 +788,21 @@ mod tests {
         assert!(read_capped(Path::new("/dev/zero"), 10, "big").is_err());
     }
 
+    /// A "Don't Allow" stands for the code that asked, until the next launch.
+    #[test]
+    fn a_refusal_is_remembered_for_its_version() {
+        let f = tmp("refused").join("root");
+        std::fs::write(f.join("version.json"), r#"{"t":1}"#).unwrap();
+        assert!(!refused(&f, "full"));
+        refuse(&f, "full");
+        refuse(&f, "full");
+        assert!(refused(&f, "full"));
+        assert!(!refused(&f, "folder"));
+        // A new version asks for itself.
+        std::fs::write(f.join("version.json"), r#"{"t":2}"#).unwrap();
+        assert!(!refused(&f, "full"));
+    }
+
     #[test]
     fn rates_hold() {
         use std::time::{Duration, Instant};

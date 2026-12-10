@@ -69,7 +69,28 @@ pub async fn perm_request(
         }
         return Ok(Value::Object(out));
     }
+    // One question at a time: the others wait their turn without holding a
+    // thread (an open dialog does).
+    static ASKING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _asking = ASKING.lock().await;
     let folder = me.folder.clone();
+    // Asked once per launch: a "Don't Allow" stands until the app is opened
+    // again (or changed), so a loop can't keep putting the question back.
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| {
+            let now = if n == "internet" {
+                net_state(&folder)
+            } else {
+                state(&folder, n)
+            };
+            let no = now != Grant::Yes && refused(&folder, n);
+            if no {
+                out.insert(n.clone(), json!(false));
+            }
+            !no
+        })
+        .collect();
     // An Explore app asks only for what its listing declares; anything else is
     // refused without asking.
     let names: Vec<String> = match super::declared(&folder) {
@@ -114,10 +135,16 @@ pub async fn perm_request(
             .unwrap_or(false);
         let yes =
             !shared && (state(&folder, "full") == Grant::Yes || ask_full(&app, &me, &folder, &why));
+        if !yes {
+            refuse(&folder, "full");
+        }
         out.insert("full".into(), json!(yes));
     }
     if names.iter().any(|n| n == "folder") {
         let got = ask_folder(&app, &me, &folder, &why)?;
+        if got.is_none() {
+            refuse(&folder, "folder");
+        }
         out.insert("folder".into(), json!(got.is_some()));
         if let Some(name) = got {
             out.insert("folderName".into(), json!(name));
@@ -145,6 +172,7 @@ pub async fn perm_request(
                 "{text}\n\nYou allowed this before. The app has changed since, so it asks again."
             );
         }
+        let asked = version_key(&folder);
         let mut d = app
             .dialog()
             .message(text)
@@ -161,6 +189,14 @@ pub async fn perm_request(
             MessageDialogResult::Custom(s) => s == "Allow",
             _ => false,
         };
+        // The answer is about the code that asked: a change saved or tried
+        // while the dialog was open asks for itself.
+        let yes = yes && version_key(&folder) == asked;
+        if !yes {
+            for n in &plain {
+                refuse(&folder, n);
+            }
+        }
         let set: Vec<(&str, Value)> = plain
             .iter()
             .filter(|n| *n != "internet")
@@ -185,6 +221,7 @@ pub async fn perm_request(
 
 /// The strongest ask: its own dialog that says plainly what it means.
 pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> bool {
+    let asked = version_key(folder);
     let text = full_text(&me.name, why, state(folder, "full") == Grant::Stale);
     let mut d = app
         .dialog()
@@ -201,11 +238,38 @@ pub(crate) fn ask_full(app: &AppHandle, me: &App, folder: &Path, why: &str) -> b
     }
     let r = d.blocking_show_with_result();
     eprintln!("full access dialog: {r:?}");
-    let yes = matches!(r, MessageDialogResult::Custom(ref s) if s == "Allow Full Access");
+    let yes = matches!(r, MessageDialogResult::Custom(ref s) if s == "Allow Full Access")
+        && version_key(folder) == asked;
     if yes {
         let _ = grant(folder, &[("full", json!(true))]);
     }
     yes
+}
+
+/// Powers the person refused this launch, for the code that asked
+/// (folder, version, power).
+static REFUSED: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
+
+fn refused_key(folder: &Path, name: &str) -> (PathBuf, String, String) {
+    (folder.to_path_buf(), version_key(folder), name.to_string())
+}
+
+pub(crate) fn refused(folder: &Path, name: &str) -> bool {
+    let k = refused_key(folder, name);
+    REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&k)
+}
+
+pub(crate) fn refuse(folder: &Path, name: &str) {
+    let k = refused_key(folder, name);
+    let mut r = REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !r.contains(&k) {
+        r.push(k);
+    }
 }
 
 /// What the full-access warning says. `why` is the app's own words
