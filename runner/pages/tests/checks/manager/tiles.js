@@ -92,7 +92,10 @@ PC.test("tiles", "above the tile when there's no room below", withApps, async t 
   t.ok("above the tile", rect(menu()).bottom <= rect(d).top + 1, JSON.stringify([rect(menu()).bottom, rect(d).top]));
   t.ok("never over it", !overlaps(rect(menu()), rect(d)));
   t.ok("inside the window", rect(menu()).top >= 8);
+  // A window off screen (as on CI) may send the scroll event late, so it's
+  // sent here too, as scrolling does.
   scrollBy(0, -50);
+  document.dispatchEvent(new Event("scroll"));
   await t.until("scrolling closes it", () => !open());
 });
 
