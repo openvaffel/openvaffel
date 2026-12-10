@@ -419,9 +419,13 @@ mod check_tests {
     }
 }
 
-#[cfg(test)]
+/// macOS only: a moved OpenVaffel is found by Launch Services
+/// (`app_with_id`) and is an OpenVaffel.app bundle with a signed Helper
+/// (`shipped_in`, `signing_team`). Windows has none of these (they answer
+/// None there), so `moved_helper` never finds a Helper on it.
+#[cfg(all(test, target_os = "macos"))]
 mod moved_tests {
-    use super::{in_trash, moved_helper};
+    use super::moved_helper;
     use std::path::{Path, PathBuf};
 
     fn shipped(tag: &str, under: &str) -> (PathBuf, PathBuf) {
@@ -461,10 +465,21 @@ mod moved_tests {
         let (d, app) = shipped("trash", ".Trash");
         let signed = |_: &Path| Some("TEAM1".to_string());
         assert_eq!(moved_helper(&app, Some("TEAM1"), signed), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod trash_tests {
+    use super::in_trash;
+    use std::path::Path;
+
+    #[test]
+    fn a_trash_is_found_by_its_folder_name() {
         assert!(in_trash(Path::new(
             "/Volumes/X/.Trashes/501/OpenVaffel.app"
         )));
+        assert!(in_trash(Path::new("/Users/a/.Trash/OpenVaffel.app")));
         assert!(!in_trash(Path::new("/Applications/OpenVaffel.app")));
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }

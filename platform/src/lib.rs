@@ -373,28 +373,80 @@ pub fn code_fingerprint(folder: &Path) -> String {
     hex(&h.finalize())
 }
 
-/// A cheap stand-in for `code_fingerprint` to cache it by: which code runs
-/// (saved or waiting) and every file's path, size and modified time, read
-/// without opening any file. Same stamp, same fingerprint.
-pub fn code_stamp(folder: &Path) -> String {
+/// A cheap stand-in for `code_fingerprint` to cache it by (`code_stamp`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeStamp {
+    /// Which code runs (saved or waiting) and every file's path, size and
+    /// modified time (on Unix also its inode and change time), read without
+    /// opening any file.
+    pub key: String,
+    /// The latest of those times; `None` when a file's times couldn't be read.
+    pub newest: Option<std::time::SystemTime>,
+}
+
+/// How long after the newest file time a stamp is trusted. A file's times
+/// come from a clock that may tick coarsely (about 16 ms on Windows, a few
+/// ms for Linux file systems, 2 s on FAT), so a rewrite of the same size in
+/// the same tick keeps every time the same. Only code whose files are all
+/// older than this, when its fingerprint was taken, can't have been
+/// rewritten unseen since.
+pub const STAMP_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl CodeStamp {
+    /// Whether a fingerprint taken at `taken` (read after this stamp) still
+    /// holds for code with the same stamp: every file's time was at least
+    /// `STAMP_SETTLE` before `taken`, so any rewrite since would show in its
+    /// time. Code edited just before (or times in the future) is read again.
+    pub fn settled_before(&self, taken: std::time::SystemTime) -> bool {
+        self.newest.is_some_and(|newest| {
+            taken
+                .duration_since(newest)
+                .is_ok_and(|d| d >= STAMP_SETTLE)
+        })
+    }
+}
+
+/// The stamp of the code that runs: same stamp, same fingerprint, as long
+/// as it has settled (`CodeStamp::settled_before`).
+pub fn code_stamp(folder: &Path) -> CodeStamp {
     use sha2::{Digest, Sha256};
+    use std::time::UNIX_EPOCH;
     let (root, files) = code_files(folder);
     let mut h = Sha256::new();
     h.update(root.to_string_lossy().as_bytes());
+    let mut newest = Some(UNIX_EPOCH);
     for f in files {
         let m = std::fs::metadata(&f).ok();
-        let modified = m
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
+        let modified = m.as_ref().and_then(|m| m.modified().ok());
+        newest = newest.zip(modified).map(|(a, b)| a.max(b));
+        let nanos = |t: Option<std::time::SystemTime>| {
+            t.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos())
+        };
         h.update([0]);
         h.update(code_rel(&root, &f).as_bytes());
         h.update([0]);
-        h.update(m.map_or(u64::MAX, |m| m.len()).to_le_bytes());
-        h.update(modified.to_le_bytes());
+        h.update(m.as_ref().map_or(u64::MAX, |m| m.len()).to_le_bytes());
+        h.update(nanos(modified).to_le_bytes());
+        // A file replaced (a new inode) or written at all (its change
+        // time, which nothing can set back) shows here too.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let changed = m.as_ref().and_then(|m| {
+                let secs = u64::try_from(m.ctime()).ok()?;
+                let nanos = u32::try_from(m.ctime_nsec()).ok()?;
+                Some(UNIX_EPOCH + std::time::Duration::new(secs, nanos))
+            });
+            newest = newest.zip(changed).map(|(a, b)| a.max(b));
+            h.update(m.as_ref().map_or(0, MetadataExt::ino).to_le_bytes());
+            h.update(nanos(changed).to_le_bytes());
+        }
     }
-    hex(&h.finalize())
+    CodeStamp {
+        key: hex(&h.finalize()),
+        newest,
+    }
 }
 
 /// The code that runs (the waiting change's, if any): its folder, and every
@@ -567,6 +619,51 @@ mod tests {
         chunk(&mut out, b"IDAT", &z);
         chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    /// A stamp is trusted only once every file is `STAMP_SETTLE` older
+    /// than the fingerprint taken with it; unreadable or future times never.
+    #[test]
+    fn a_stamp_is_trusted_only_once_its_files_have_settled() {
+        let taken = std::time::SystemTime::now();
+        let at = |newest: Option<std::time::SystemTime>| CodeStamp {
+            key: String::new(),
+            newest,
+        };
+        let ago = |d: std::time::Duration| Some(taken - d);
+        assert!(at(ago(STAMP_SETTLE)).settled_before(taken));
+        assert!(at(ago(STAMP_SETTLE * 100)).settled_before(taken));
+        assert!(!at(ago(STAMP_SETTLE / 2)).settled_before(taken));
+        assert!(!at(Some(taken)).settled_before(taken));
+        assert!(!at(Some(taken + STAMP_SETTLE)).settled_before(taken));
+        assert!(!at(None).settled_before(taken));
+    }
+
+    #[test]
+    fn code_stamps_see_files_and_their_times() {
+        let d = std::env::temp_dir().join(format!("oa-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("app")).unwrap();
+        // No code: nothing to be newer than.
+        assert_eq!(code_stamp(&d).newest, Some(std::time::UNIX_EPOCH));
+        let index = d.join("app/index.html");
+        std::fs::write(&index, "one").unwrap();
+        let first = code_stamp(&d);
+        let modified = std::fs::metadata(&index).unwrap().modified().unwrap();
+        assert!(first.newest.is_some_and(|n| n >= modified));
+        assert!(!first.settled_before(std::time::SystemTime::now()));
+        // A file whose time is set well back: settled, and a new stamp.
+        let old = std::time::SystemTime::now() - STAMP_SETTLE * 10;
+        let file = std::fs::File::options().write(true).open(&index).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        let back = code_stamp(&d);
+        assert_ne!(back.key, first.key);
+        #[cfg(not(unix))]
+        assert!(back.settled_before(std::time::SystemTime::now()));
+        std::fs::write(d.join("app/more.js"), "x").unwrap();
+        assert_ne!(code_stamp(&d).key, back.key);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -947,6 +947,10 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
 mod tests {
     use super::*;
 
+    /// Being told to move is macOS only: App Translocation and the disk
+    /// image are where macOS runs a downloaded OpenVaffel.app from. On
+    /// Windows nothing is a downloaded OpenVaffel in that sense
+    /// (`shipped_in` is None), so every untrusted caller is a stranger.
     #[test]
     fn a_downloaded_openvaffel_in_a_temporary_place_is_told_to_move() {
         let tmp = std::env::temp_dir().join(format!("ov-untrusted-{}", std::process::id()));
@@ -956,10 +960,13 @@ mod tests {
         // Not a downloaded OpenVaffel (no Helper): a stranger, wherever it is.
         assert!(untrusted(&app).to_string().contains("is not an app"));
         std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        #[cfg(target_os = "macos")]
         assert_eq!(
             untrusted(&app).to_string(),
             openvaffel_platform::MOVE_TO_APPLICATIONS
         );
+        #[cfg(not(target_os = "macos"))]
+        assert!(untrusted(&app).to_string().contains("is not an app"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
