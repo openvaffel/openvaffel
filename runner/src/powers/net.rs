@@ -165,17 +165,60 @@ fn may_go_online(app: &AppHandle) -> bool {
 }
 
 /// WebView2's start, the same for every webview of the process (they share
-/// one browser): Tauri's own defaults, the gate as the only proxy (also for
-/// this computer's own addresses, which Chromium otherwise reaches directly),
-/// and peer connections only through it, so an app offline has none.
-#[cfg(windows)]
+/// one browser): Tauri's own defaults (media plays without a click, as in
+/// WKWebView), the gate as the only proxy (also for this computer's own
+/// addresses, which Chromium otherwise reaches directly), and peer
+/// connections only through it, so an app offline has none.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn browser_args() -> String {
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --autoplay-policy=no-user-gesture-required \
          --proxy-server=http://{} --proxy-bypass-list=<-loopback> \
          --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         gate_addr()
     )
+}
+
+/// Where WebView2 keeps a run's browser data when the run has a profile of
+/// its own (`own_profile`): processes that share a data folder must start it
+/// with the same arguments, and each process's gate is on a port of its own.
+static OWN_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Gives this process's webviews a data folder of their own, for runs that
+/// can go side by side with the app or with each other (a check, a picture,
+/// a draft being made); they keep nothing anyway. Folders left by earlier
+/// runs are cleared as it starts.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn own_profile() {
+    let base = std::env::temp_dir().join("openvaffel-webview");
+    clear_profiles(&base);
+    let _ = OWN_PROFILE.set(profile_dir(&base, std::process::id()));
+}
+
+fn profile_dir(base: &Path, pid: u32) -> PathBuf {
+    base.join(pid.to_string())
+}
+
+/// Removes the folders of runs that have ended; one whose browser is still
+/// closing stays (Windows won't remove open files) and goes on a later start.
+fn clear_profiles(base: &Path) {
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let ended = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_none_or(|pid| !openvaffel_platform::process_alive(pid));
+        if ended {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The data folder this process's webviews use, if it has its own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn profile() -> Option<PathBuf> {
+    OWN_PROFILE.get().cloned()
 }
 
 /// Sends a data store's network through the gate, unless it already goes
@@ -519,6 +562,38 @@ pub(crate) const LINE: &str = "Connect to the internet";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every run gets the same start but its own gate: runs that go side
+    /// by side keep their own browser data, and media still plays at once.
+    #[test]
+    fn side_by_side_runs_keep_their_own_browser_data() {
+        assert!(browser_args().contains("--autoplay-policy=no-user-gesture-required"));
+        let base = std::env::temp_dir().join(format!("ov-profiles-{}", std::process::id()));
+        // A run that has ended leaves its folder; a run still going keeps it.
+        let mut gone = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit"])
+                .spawn()
+        } else {
+            std::process::Command::new("true").spawn()
+        }
+        .unwrap();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        let old = profile_dir(&base, gone_pid);
+        let live = profile_dir(&base, std::process::id());
+        for d in [&old, &live] {
+            std::fs::create_dir_all(d.join("EBWebView")).unwrap();
+        }
+        clear_profiles(&base);
+        assert!(!old.exists());
+        assert!(live.exists());
+        assert_ne!(profile_dir(&base, 1), profile_dir(&base, 2));
+        own_profile();
+        let p = profile().unwrap();
+        assert!(p.ends_with(std::process::id().to_string()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

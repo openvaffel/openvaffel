@@ -180,8 +180,17 @@ pub(crate) fn run(args: &[String], mut context: tauri::Context) -> ! {
         Some(c) => b.with_webview_configuration(c),
         None => b,
     };
+    // Pictures can be taken side by side (and beside a check), each with its
+    // own gate: each keeps its own browser data.
     #[cfg(windows)]
-    let b = b.additional_browser_args(&crate::powers::browser_args());
+    let b = {
+        crate::powers::own_profile();
+        let b = b.additional_browser_args(&crate::powers::browser_args());
+        match crate::powers::profile() {
+            Some(d) => b.data_directory(d),
+            None => b,
+        }
+    };
     let win = b
         .title("snap")
         .inner_size(w, h)
