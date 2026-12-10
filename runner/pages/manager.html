@@ -143,12 +143,13 @@ body.updbar main{padding-bottom:var(--updh,84px)}
 .pop a:hover,.pop button:focus-visible,.pop a:focus-visible{background:var(--line2);outline:none}
 /* Quiet text actions: no underline, the colour says it can be pressed */
 .act{color:var(--mute);font-size:13px;cursor:default;flex:none;border-radius:6px}
-.act:hover,.act:focus-visible{color:var(--fg);outline:none}
+.act:hover,.act:focus-visible{color:var(--fg)}
+.act:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .addsrc{display:inline-block;margin:12px 2px 0}
 .rows{margin-top:28px}
 .acct{display:flex;align-items:center;gap:14px;padding:8px 2px;font-size:13px;color:var(--mute)}
 .acct #acNow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rows #acBody,.rows #acHint{margin-left:0}
+.rows #acBody,.rows #acHint,.rows #acBody .keyline,.rows #acBody .hint{margin-left:0}
 .line{display:flex;align-items:center;gap:14px;padding:12px 2px;font-size:13px}
 .line>b{font-weight:400;color:var(--faint);width:76px;flex:none}
 .line .val{flex:1;min-width:0;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -741,6 +742,8 @@ async function findLocal() {
     const models = ((r.ok && r.ok.models) || []).filter(m => !/[:-]cloud$/i.test(m));
     return { p, models, up: !!(r.ok && !r.ok.message) };
   }))).filter(f => f.up);
+  // The settings list shows what was found, even if the sheet closes without a choice.
+  if (!$("setup").hidden) drawCards();
   if ($("owLocal").hidden) return;
   const withModels = found.filter(f => f.models.length);
   if (!withModels.length) {
@@ -775,7 +778,7 @@ function showSetup() {
   say($("cs"), ""); $("acHint").textContent = ""; spClose();
   drawCards(); drawSpend();
   loadAccount();
-  findLocal().then(() => { if (!$("setup").hidden) drawCards(); });
+  findLocal();
 }
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 // One row of the list: a round mark and two lines, then (when chosen) its
