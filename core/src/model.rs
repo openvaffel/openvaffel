@@ -90,6 +90,7 @@ pub fn providers() -> Result<BTreeMap<String, Provider>> {
             serde_json::from_str(&text).context("providers.json")?;
         all.extend(mine);
     }
+    all.remove(crate::account::SESSION_ITEM);
     all.insert(crate::account::PROVIDER.into(), crate::account::provider());
     Ok(all)
 }

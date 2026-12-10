@@ -388,7 +388,7 @@ function drawProvider() {
   if (p.id === "openvaffel") {
     k.hidden = false;
     if (p.has_key) { parkFrom(k); k.replaceChildren(Object.assign(document.createElement("span"), { textContent: "Signed in to OpenVaffel" })); }
-    else if (!k.contains($("signin"))) { k.replaceChildren(); signIn(k, () => $("connect").click()); }
+    else if (!k.contains($("signin"))) { A = { signed_in: false }; k.replaceChildren(); signIn(k, () => $("connect").click()); }
     $("hint").textContent = "Free to start, then a few builds a day. Pro is $15/month: about 40-50 builds a month, with the best model.";
     $("hint").hidden = false;
     return;
@@ -433,9 +433,10 @@ async function loadSettings() {
 // OpenVaffel tab, an Explore app's sheet); `after` runs once signed in.
 // A: the account as last heard (null until asked); AErr: why it couldn't be.
 let A = null, AErr = "", siEmailNow = "", siAfter = null;
-function signIn(where, after) {
+// Starts at the email, or (`step`) at choosing a handle while signed in.
+function signIn(where, after, step) {
   siAfter = after || null; where.append($("signin"));
-  siStep(A && A.signed_in && !A.account.handle ? "profile" : "email");
+  siStep(step || "email");
 }
 function parkSignIn() { siAfter = null; $("park").append($("signin")); drawAccount(); }
 const parkFrom = el => { if (el.contains($("signin"))) parkSignIn(); };
@@ -490,6 +491,8 @@ async function loadAccount() {
   const r = await run({ op: "account_summary" });
   if (r.error) AErr = r.error; else { A = r.ok; AErr = ""; }
   drawAccount();
+  // The session ended elsewhere: the model choice hears it too.
+  if (A && !A.signed_in && S && S.signed_in) { await loadSettings(); if (!$("setup").hidden) drawProvider(); }
 }
 const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.email;
 function drawAccount() {
@@ -505,7 +508,7 @@ function drawAccount() {
     : on && !pro ? "Pro is about 40-50 builds a month, with the best model." : "";
   $("acHint").hidden = !$("acHint").textContent;
 }
-$("acIn").onclick = () => { signIn($("acBody"), loadAccount); $("acIn").hidden = true; };
+$("acIn").onclick = () => { signIn($("acBody"), loadAccount, A && A.signed_in ? "profile" : "email"); $("acIn").hidden = true; };
 $("acOut").onclick = async () => {
   parkFrom($("acBody"));
   await run({ op: "sign_out" });
@@ -633,14 +636,15 @@ $("pdGet").onclick = async () => {
   const e = shown;
   if (e.app && !held) { const r = await run({ op: "open", app: e.app }); if (r.error && shown === e) say($("pdMsg"), plain(r.error), true); return; }
   if (getting.has(e.id)) return;
-  const prompt = held && held.id === e.id ? held.prompt : "";
+  const wasHeld = !!(held && held.id === e.id), prompt = wasHeld ? held.prompt : "";
   held = null;
   getting.add(e.id); drawGet(); say($("pdMsg"), "Downloading it and checking it…");
   const r = await run({ op: "explore_install", id: e.id, prompt });
   getting.delete(e.id);
   // Getting needs an account: sign in here, then Get again by itself.
   if (r.ok && r.ok.needs_sign_in) {
-    if (prompt) held = { id: e.id, prompt };
+    if (wasHeld) held = { id: e.id, prompt };
+    A = { signed_in: false };
     if (!shown || shown.id !== e.id) return;
     drawGet(); say($("pdMsg"), "Getting apps needs a free OpenVaffel account.");
     if (!$("pdSign").contains($("signin"))) signIn($("pdSign"), () => { if (shown && shown.id === e.id && !$("exploreVeil").hidden) $("pdGet").click(); });

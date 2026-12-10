@@ -27,8 +27,9 @@ pub const PROVIDER: &str = "openvaffel";
 pub const STANDARD: &str = "openvaffel";
 pub const BEST: &str = "openvaffel-best";
 
-/// The keychain item holding the session (a name no provider id has).
-const SESSION_ITEM: &str = "account session";
+/// The keychain item holding the session. `model::providers` takes no
+/// provider by this id, so no provider's key can be read from it.
+pub const SESSION_ITEM: &str = "account session";
 
 pub const SIGNED_OUT: &str = "Sign in to use OpenVaffel's model.";
 const OUT_FREE: &str = "You've used today's free builds. Get Pro, or use your own key.";
@@ -63,8 +64,9 @@ pub fn valid_base(url: &str) -> Result<String> {
         Some((h, p)) => (h, Some(p)),
         None => (rest, None),
     };
-    let port_ok =
-        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    let port_ok = port.is_none_or(|p| {
+        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+    });
     let label_ok = |l: &str| {
         !l.is_empty()
             && l.len() <= 63
@@ -660,6 +662,9 @@ mod tests {
             "https://api.openvaffel.com#x",
             "https://api.openvaffel.com:",
             "https://api.openvaffel.com:12ab",
+            "https://api.openvaffel.com:0",
+            "https://api.openvaffel.com:65536",
+            "https://api.openvaffel.com:+443",
             "https://api..openvaffel.com",
             "https://-api.openvaffel.com",
             "https://",

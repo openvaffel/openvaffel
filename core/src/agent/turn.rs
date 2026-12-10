@@ -143,8 +143,9 @@ impl Backend {
     fn cost(&self, m: &str, u: &Value) -> f64 {
         match self {
             Backend::Claude(_) => claude::cost(m, u),
-            // What its server reports, if it does (it meters the rest).
-            Backend::Open(o) if o.is_account() => u["cost"].as_f64().unwrap_or(0.0),
+            // Not the person's money: its server meters the account's
+            // budget. Any cost it reports stays in the usage, for the record.
+            Backend::Open(o) if o.is_account() => 0.0,
             Backend::Open(o) => {
                 let _ = m;
                 crate::oai::cost(o.price, u)
@@ -163,10 +164,9 @@ pub(super) fn run_live(
     let (cap, app_cap) = limits();
     let client = Backend::for_model(&model(), &crate::account::new_build_id())?;
     // A model on this Mac costs nothing, so no limit applies to it. Nor to
-    // OpenVaffel's model while its server reports no cost: the server
-    // meters it against the account's budget.
-    let free = client.is_free();
-    let mut uncounted = client.is_account();
+    // OpenVaffel's model: its server meters the account's budget, and none
+    // of it counts towards the person's own limits.
+    let free = client.is_free() || client.is_account();
     // Whether what the checks show goes to a model on this computer, and so
     // whether they may show the app's saved data (`check::shows_real_data`).
     let local = client.is_local();
@@ -207,10 +207,10 @@ pub(super) fn run_live(
         }
         live.set_now("step", json!(turn));
         let month = spent_this_month();
-        if !free && !uncounted && month >= cap {
+        if !free && month >= cap {
             bail!("{LIMIT_MARK} You've reached this month's spending limit (${month:.2} of ${cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
         }
-        if !free && !uncounted && job_spent >= app_cap {
+        if !free && job_spent >= app_cap {
             bail!("{LIMIT_MARK} This app reached its spending limit (${job_spent:.2} of ${app_cap:.2}). Raise it in OpenVaffel: click the model name under the text box, then Spending.");
         }
         let mut tools = tool_schemas();
@@ -292,7 +292,6 @@ pub(super) fn run_live(
         live.set("think_ms", json!(think.ms(at)));
         live.ack_notes(&said);
         let dollars = client.cost(&model(), &t.usage);
-        uncounted &= t.usage.get("cost").is_none();
         job_spent = add_spend(job, dollars, &t.usage)?;
         usd += dollars;
         live.set("usd", json!((usd * 100.0).round() / 100.0));

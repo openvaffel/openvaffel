@@ -256,6 +256,14 @@ impl Oai {
     pub fn for_account(base: String, session: String, model: &str, build: &str) -> Self {
         let mut o = Oai::new(base, session, model);
         o.build = Some(build.to_string());
+        // Like `account::Server`: the build is never re-sent elsewhere.
+        o.agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(1800)))
+            .http_status_as_error(false)
+            .https_only(o.base.starts_with("https://"))
+            .max_redirects(0)
+            .build()
+            .into();
         o
     }
 
@@ -298,6 +306,11 @@ impl Oai {
             let t = resp.body_mut().read_to_string().unwrap_or_default();
             let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
             if self.is_account() {
+                // An ended session is forgotten, so OpenVaffel asks to sign in.
+                if status == 401 {
+                    use crate::account::Vault;
+                    crate::account::Keychain.remove();
+                }
                 bail!(
                     "{}",
                     crate::account::model_refusal(status, &v, || crate::account::is_pro(&self.key))
