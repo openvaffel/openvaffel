@@ -30,13 +30,17 @@ Nothing of it is in the Runner, so no made app carries update code.
    `tag_name` only decides whether to look further: `v0.1.1` newer than the
    running version (`CARGO_PKG_VERSION`), compared as semver.
 2. The release's assets `OpenVaffel-<platform>.json` and
-   `OpenVaffel-<platform>.json.minisig` (`mac` or `windows`). A release
+   `OpenVaffel-<platform>.json.minisig2` (`mac` or `windows`). A release
    without them is no update, quietly. Every asset address must be under
    `https://github.com/openvaffel/openvaffel/releases/download/`.
-3. The signature is checked before the manifest is read: minisign
-   (Ed25519), with the public key compiled into OpenVaffel
+3. The signature is checked before the manifest is read: minisign 2's
+   post-quantum SLH-DSA (SLH-DSA-SHA2-128s, via the `minisign` crate by
+   minisign's author), with the public key compiled into OpenVaffel
    (`core/update-key.pub`, read by `update::public_key`). There is no
    setting or environment variable that changes the key or skips the check.
+   Only SLH-DSA is accepted: an Ed25519 key or signature, or minisign's
+   legacy format, is refused. A signature is about 10.5 KB; checking one
+   takes well under a millisecond.
    While that file holds no key, updates are off.
 4. The manifest, once trusted:
 
@@ -132,7 +136,8 @@ fails, the window doesn't open by itself: the person opens it from Start.
 
 ## Releasing
 
-Both platforms sign their own manifest with the same minisign key, given
+Both platforms sign their own manifest with the same minisign 2 (SLH-DSA)
+key, given
 as the contents of its secret key file in `OPENVAFFEL_UPDATE_KEY`.
 
 - **Mac**: `scripts/release_mac.sh` with `OPENVAFFEL_UPDATE_KEY` set (it
@@ -146,14 +151,20 @@ as the contents of its secret key file in `OPENVAFFEL_UPDATE_KEY`.
   in Cargo.toml (or the app would update to itself forever). Its `release`
   job (on Ubuntu, only for tags) writes `OpenVaffel-windows.json`, signs
   it in one step that alone sees the secret, checks it with
-  `core/update-key.pub` (`minisign -V`), and uploads both.
+  `core/update-key.pub` (`minisign -V`), and uploads both. Ubuntu's
+  minisign is too old for SLH-DSA, so the job installs minisign 2.0.1 from
+  its author's release, pinned by its SHA-256, in a step before the one
+  that sees the secret.
 - Tag the Mac release with the same version: the Mac script takes it from
   Cargo.toml too.
 
 ### The key (once, by the owner)
 
-    brew install minisign            # or apt install minisign
+    brew install minisign            # 2.0 or later
     minisign -G -W -p openvaffel-update.pub -s openvaffel-update.key
+
+minisign 2 makes an SLH-DSA key by default (its public key starts `U0`;
+`-E` would make an Ed25519 key, which OpenVaffel refuses).
 
 `-W`: no password, so CI can use it. Keep `openvaffel-update.key` in a
 password manager, never in the repository.

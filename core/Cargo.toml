@@ -23,17 +23,14 @@ resvg = "0.50"
 roxmltree = "0.21"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 openvaffel-platform = { path = "../platform" }
-# Updates: the signature on a release's manifest (docs/updates.md), and versions.
-minisign-verify = "0.3"
+# Updates: the post-quantum (SLH-DSA) signature on a release's manifest
+# (docs/updates.md), and versions. By minisign's author; tests sign with it too.
+minisign = "0.11"
 semver = "1"
 sha2 = "0.10"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-
-[dev-dependencies]
-# Tests sign update manifests with a key made for each test run.
-minisign = "0.10"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 plist = "1"

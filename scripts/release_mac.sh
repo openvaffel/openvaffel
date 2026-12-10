@@ -19,7 +19,7 @@
 # Updates (docs/updates.md): with OPENVAFFEL_UPDATE_KEY holding the update
 # key's secret key file (minisign, made without a password), it also makes
 # dist/update-<version>/: OpenVaffel-mac.zip (the stapled app),
-# OpenVaffel-mac.json and its signature OpenVaffel-mac.json.minisig, to
+# OpenVaffel-mac.json and its SLH-DSA signature OpenVaffel-mac.json.minisig2, to
 # upload with the dmg. Once the app carries an update key, a signed release
 # needs them.
 set -euo pipefail
@@ -47,13 +47,18 @@ fi
 # The app checks updates with the key compiled into it: once there is one,
 # a signed release without update files would leave everyone behind.
 key_in_app=0
-grep -q '^RW' "$root/core/update-key.pub" && key_in_app=1
+# SLH-DSA (post-quantum) keys only: minisign 2's base64 starts "U0".
+grep -q '^U0' "$root/core/update-key.pub" && key_in_app=1
 if [ -n "$update_key" ]; then
   # Signed update files for an app only this Mac signed would be offered to
   # everyone, and refused by every Mac.
   [ "$identity" != - ] || fail "OPENVAFFEL_UPDATE_KEY needs SIGN_IDENTITY: update files are only made for a signed release."
   [ "$key_in_app" = 1 ] || fail "OPENVAFFEL_UPDATE_KEY is set, but the app has no update key yet (core/update-key.pub)."
-  command -v minisign >/dev/null || fail "Signing the update needs minisign: brew install minisign"
+  command -v minisign >/dev/null || fail "Signing the update needs minisign 2: brew install minisign"
+  case "$(minisign -v 2>&1)" in
+    "minisign "[2-9]*) ;;
+    *) fail "Signing the update needs minisign 2 or later (SLH-DSA): brew upgrade minisign" ;;
+  esac
 elif [ "$key_in_app" = 1 ] && [ "$identity" != - ]; then
   fail "Set OPENVAFFEL_UPDATE_KEY to the update key's secret key file (see docs/updates.md)."
 fi
@@ -224,10 +229,10 @@ if [ -n "$update_key" ]; then
     "$(shasum -a 256 "$updates/OpenVaffel-mac.zip" | cut -d' ' -f1)" >"$updates/OpenVaffel-mac.json"
   (umask 077 && printf '%s\n' "$update_key" >"$work/update.key")
   minisign -S -s "$work/update.key" -m "$updates/OpenVaffel-mac.json" \
-    -x "$updates/OpenVaffel-mac.json.minisig" -t "OpenVaffel $version mac" </dev/null
+    -x "$updates/OpenVaffel-mac.json.minisig2" -t "OpenVaffel $version mac" </dev/null
   rm -f "$work/update.key"
   "$stage/bin/openvaffel" update-verify "$updates/OpenVaffel-mac.json" \
-    "$updates/OpenVaffel-mac.json.minisig" "$updates/OpenVaffel-mac.zip"
+    "$updates/OpenVaffel-mac.json.minisig2" "$updates/OpenVaffel-mac.zip"
 fi
 rm -rf "$stage"
 echo "$dmg"

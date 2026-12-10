@@ -4,7 +4,7 @@ name: Release (Windows)
 # Built on every v* tag (and attached to its GitHub Release) or by hand.
 #
 # Updates (docs/updates.md): for a tag, the release job also attaches
-# OpenVaffel-windows.json and its signature, OpenVaffel-windows.json.minisig,
+# OpenVaffel-windows.json and its SLH-DSA signature, OpenVaffel-windows.json.minisig2,
 # made with the secret OPENVAFFEL_UPDATE_KEY (the update key's secret key
 # file). Only that one step sees the secret.
 
@@ -133,10 +133,17 @@ jobs:
       # The update's manifest, signed with the update key and checked with
       # the public key the app carries. Without the secret no update files
       # are made, which is an error once the app carries a key.
+      # minisign 2 (SLH-DSA, post-quantum): Ubuntu's is older. The author's
+      # release, pinned by its hash; before the step that sees the secret.
       - name: Install minisign
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends minisign >/dev/null
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/minisign-linux/x86_64/minisign" /usr/local/bin/minisign
+          minisign -v
       - name: Sign the update
         env:
           OPENVAFFEL_UPDATE_KEY: ${{ secrets.OPENVAFFEL_UPDATE_KEY }}
@@ -144,7 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           public=""
-          if grep -q '^RW' source/core/update-key.pub; then public=source/core/update-key.pub; fi
+          if grep -q '^U0' source/core/update-key.pub; then public=source/core/update-key.pub; fi
           if [ -z "$OPENVAFFEL_UPDATE_KEY" ]; then
             if [ -n "$public" ]; then
               echo "::error::The app has an update key, but the secret OPENVAFFEL_UPDATE_KEY isn't set."
@@ -163,10 +170,10 @@ jobs:
             >OpenVaffel-windows.json
           key="$RUNNER_TEMP/update.key"
           (umask 077 && printf '%s\n' "$OPENVAFFEL_UPDATE_KEY" >"$key")
-          minisign -S -s "$key" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig \
+          minisign -S -s "$key" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig2 \
             -t "OpenVaffel $version windows" </dev/null
           rm -f "$key"
-          minisign -V -p "$public" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig
+          minisign -V -p "$public" -m OpenVaffel-windows.json -x OpenVaffel-windows.json.minisig2
       # A draft when the release doesn't exist yet (the Mac build may make it
       # first), so nothing is public until it's published by hand.
       - name: Attach to the release
@@ -179,6 +186,6 @@ jobs:
             || gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "" \
             || gh release view "$TAG" >/dev/null
           gh release upload "$TAG" OpenVaffel-Setup.exe --clobber
-          if [ -f OpenVaffel-windows.json.minisig ]; then
-            gh release upload "$TAG" OpenVaffel-windows.json OpenVaffel-windows.json.minisig --clobber
+          if [ -f OpenVaffel-windows.json.minisig2 ]; then
+            gh release upload "$TAG" OpenVaffel-windows.json OpenVaffel-windows.json.minisig2 --clobber
           fi

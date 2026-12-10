@@ -51,7 +51,8 @@ const PRODUCT: &str = "openvaffel";
 pub const MAX_PAYLOAD: u64 = 1 << 30;
 const MAX_API: u64 = 4 << 20;
 const MAX_MANIFEST: u64 = 64 << 10;
-const MAX_SIGNATURE: u64 = 4 << 10;
+/// An SLH-DSA signature is 7856 bytes, about 10.5 KiB as minisign writes it.
+const MAX_SIGNATURE: u64 = 32 << 10;
 
 /// How long after a good check the next one is (about once a day), and
 /// after one that failed (no network, say).
@@ -63,7 +64,9 @@ pub const MAX_ATTEMPTS: u32 = 3;
 
 /// The staged files in a version's folder, beside the download itself.
 const MANIFEST_FILE: &str = "manifest.json";
-const SIGNATURE_FILE: &str = "manifest.json.minisig";
+const SIGNATURE_FILE: &str = "manifest.json.minisig2";
+/// What a signature file's name ends in, after the signed file's name.
+pub const SIGNATURE_EXT: &str = "minisig2";
 /// The update's state (`State`), in the updates folder.
 const STATE_FILE: &str = "state.json";
 /// Held while anything downloads, tidies or installs.
@@ -106,7 +109,7 @@ impl Platform {
     }
 
     /// The release file holding the manifest; its signature is beside it
-    /// with `.minisig` added.
+    /// with `.minisig2` added (minisign 2's name for an SLH-DSA signature).
     pub fn manifest(self) -> String {
         format!("OpenVaffel-{}.json", self.name())
     }
@@ -153,15 +156,27 @@ pub fn verify_manifest(
     platform: Platform,
     current: &Version,
 ) -> Result<Manifest> {
-    let key = minisign_verify::PublicKey::from_base64(key)
-        .map_err(|e| anyhow!("OpenVaffel's update key can't be read ({e})"))?;
+    use minisign::KeyAlgorithm::SlhDsa;
+    // Post-quantum only: the key and the signature are SLH-DSA (minisign 2),
+    // never Ed25519, never the legacy format.
+    let key = minisign::PublicKey::from_base64(key)
+        .ok()
+        .filter(|k| k.algorithm() == SlhDsa)
+        .ok_or_else(|| anyhow!("OpenVaffel's update key can't be read"))?;
     let signature = std::str::from_utf8(signature)
         .ok()
-        .and_then(|s| minisign_verify::Signature::decode(s).ok())
+        .and_then(|s| minisign::SignatureBox::from_string(s).ok())
+        .filter(|s| s.algorithm() == SlhDsa)
         .ok_or_else(|| anyhow!("the update's signature can't be read"))?;
-    // Only prehashed signatures (minisign's default since 0.8).
-    key.verify(bytes, &signature, false)
-        .map_err(|_| anyhow!("the update isn't signed with OpenVaffel's update key"))?;
+    minisign::verify(
+        &key,
+        &signature,
+        std::io::Cursor::new(bytes),
+        true,
+        false,
+        false,
+    )
+    .map_err(|_| anyhow!("the update isn't signed with OpenVaffel's update key"))?;
     let m: Manifest = serde_json::from_slice(bytes).context("reading the update's manifest")?;
     if m.product != PRODUCT || m.platform != platform.name() {
         bail!("the update is for {} on {}", m.product, m.platform);
@@ -253,7 +268,7 @@ pub fn read_release(json: &[u8], platform: Platform, current: &Version) -> Resul
     let manifest = platform.manifest();
     let (Some(m), Some(s), Some(f)) = (
         address(&manifest),
-        address(&format!("{manifest}.minisig")),
+        address(&format!("{manifest}.{SIGNATURE_EXT}")),
         address(platform.file()),
     ) else {
         return Ok(None);
@@ -753,8 +768,13 @@ mod tests {
     }
 
     impl TestKey {
+        /// SLH-DSA, as the real key is.
         fn new() -> TestKey {
-            let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            TestKey::of(minisign::KeyAlgorithm::SlhDsa)
+        }
+
+        fn of(alg: minisign::KeyAlgorithm) -> TestKey {
+            let kp = minisign::KeyPair::generate_unencrypted_keypair(alg).unwrap();
             TestKey {
                 public: kp.pk.to_base64(),
                 kp,
@@ -834,6 +854,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("isn't signed"), "{e}");
+    }
+
+    #[test]
+    fn an_ed25519_key_or_signature_is_refused() {
+        let ed = TestKey::of(minisign::KeyAlgorithm::Ed25519);
+        let bytes = manifest_for("0.2.0", b"the app");
+        let sig = ed.sign(&bytes);
+        // Signed and checked with the same Ed25519 key: still refused.
+        let e = verify_manifest(&ed.public, &bytes, &sig, Platform::Mac, &v("0.1.0")).unwrap_err();
+        assert!(e.to_string().contains("key can't be read"), "{e}");
+        // An Ed25519 signature against the SLH-DSA key.
+        let pq = TestKey::new();
+        let e = verify_manifest(&pq.public, &bytes, &sig, Platform::Mac, &v("0.1.0")).unwrap_err();
+        assert!(e.to_string().contains("signature can't be read"), "{e}");
     }
 
     #[test]
@@ -930,7 +964,7 @@ mod tests {
         "OpenVaffel-mac.dmg",
         "OpenVaffel-mac.zip",
         "OpenVaffel-mac.json",
-        "OpenVaffel-mac.json.minisig",
+        "OpenVaffel-mac.json.minisig2",
     ];
 
     #[test]
@@ -950,7 +984,7 @@ mod tests {
         );
         assert_eq!(
             found.signature,
-            format!("{DOWNLOADS}v0.2.0/OpenVaffel-mac.json.minisig")
+            format!("{DOWNLOADS}v0.2.0/OpenVaffel-mac.json.minisig2")
         );
     }
 
@@ -994,6 +1028,19 @@ mod tests {
             None
         );
         // 0.1.0's release: no update files; and none for Windows here.
+        // An Ed25519 signature file (.minisig) is not the update's.
+        let old_sig = [
+            "OpenVaffel-mac.zip",
+            "OpenVaffel-mac.json",
+            "OpenVaffel-mac.json.minisig",
+        ];
+        assert_eq!(
+            none(
+                release_json("v0.2.0", &old_sig, false, false),
+                Platform::Mac
+            ),
+            None
+        );
         let v010 = ["OpenVaffel-mac.dmg", "OpenVaffel-Setup.exe"];
         assert_eq!(
             none(release_json("v0.2.0", &v010, false, false), Platform::Mac),
@@ -1070,7 +1117,7 @@ mod tests {
                 LATEST.to_string(),
                 release_json(&tag, &MAC_FILES, false, false),
             ),
-            (at("OpenVaffel-mac.json.minisig"), key.sign(&manifest)),
+            (at("OpenVaffel-mac.json.minisig2"), key.sign(&manifest)),
             (at("OpenVaffel-mac.json"), manifest),
             (at("OpenVaffel-mac.zip"), served.to_vec()),
         ]);
@@ -1281,7 +1328,8 @@ mod tests {
         // The one compiled in, once the owner adds it, is a key.
         if let Some(k) = public_key() {
             assert!(
-                minisign_verify::PublicKey::from_base64(k).is_ok(),
+                minisign::PublicKey::from_base64(k)
+                    .is_ok_and(|k| k.algorithm() == minisign::KeyAlgorithm::SlhDsa),
                 "core/update-key.pub"
             );
         }
