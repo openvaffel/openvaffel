@@ -234,34 +234,19 @@ unsafe fn use_gate(store: &objc2::runtime::AnyObject) -> bool {
     true
 }
 
-/// What a Mac sends past any proxy: this computer's own addresses (by name
-/// or number) and its own local network's, written as numbers; names that
-/// only resolve to them do go through the gate. Blocked for the page's own
-/// https and wss, as written after the URL is read (127.1 is 127.0.0.1 by
-/// then), with or without a user name before the host: loopback, the
-/// private and link-local ranges, shared address space (100.64/10) and
-/// IPv6's unique-local and link-local. `app:` pages are never matched.
+/// What a Mac sends past any proxy: this computer's own addresses and its
+/// own networks' (by name or by number). Names that resolve to them go
+/// through the gate, which refuses them; what the page writes as an address
+/// (any IPv4 or IPv6 literal, after the URL is read, so 127.1 is 127.0.0.1)
+/// and `localhost` are blocked here, with or without a user name before the
+/// host. Pages reach the web by name; `app.fetch` still takes public
+/// addresses. `app:` pages are never matched.
 #[cfg(target_os = "macos")]
 const LOOPBACK_RULES: &str = r#"[
  {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?localhost\\.?[:/]"},"action":{"type":"block"}},
  {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?[^/:]*\\.localhost\\.?[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?127\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?0\\.0\\.0\\.0[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::1?\\]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::ffff:"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::7f"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?10\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?192\\.168\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.1[6-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.2[0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.3[01]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?169\\.254\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.6[4-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.[7-9][0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.1[01][0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.12[0-7]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[f[cd]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[fe[89ab]"},"action":{"type":"block"}}
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\["},"action":{"type":"block"}}
 ]"#;
 
 /// `LOOPBACK_RULES`, compiled once (waiting for WebKit, on the main thread,
@@ -538,7 +523,7 @@ mod tests {
     fn the_loopback_rules_are_a_rule_list() {
         let v: Value = serde_json::from_str(LOOPBACK_RULES).unwrap();
         let rules = v.as_array().unwrap();
-        assert_eq!(rules.len(), 19);
+        assert_eq!(rules.len(), 4);
         for r in rules {
             let f = r["trigger"]["url-filter"].as_str().unwrap();
             // Only the page's own web requests, never its app: pages; and

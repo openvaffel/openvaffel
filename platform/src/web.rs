@@ -76,12 +76,15 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
-/// Whether an address is off limits: anything that isn't the public internet.
+/// Whether an address is off limits: anything that isn't the public
+/// internet, and anything on this computer's own networks, whatever range
+/// it is in (`nets`).
 pub fn blocked(ip: IpAddr) -> bool {
-    match ip {
+    let by_range = match ip {
         IpAddr::V4(v4) => blocked_v4(v4),
         IpAddr::V6(v6) => blocked_v6(v6),
-    }
+    };
+    by_range || crate::nets::is_local(ip)
 }
 
 fn blocked_v4(ip: Ipv4Addr) -> bool {

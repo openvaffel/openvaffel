@@ -30,6 +30,7 @@ pub mod gate;
 pub mod handover;
 pub mod ipc;
 pub mod names;
+pub mod nets;
 pub mod proc;
 pub mod update;
 pub mod web;
