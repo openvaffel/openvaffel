@@ -1,12 +1,5 @@
 use crate::*;
 
-#[tauri::command]
-pub fn close_sheet(window: Window) {
-    if matches!(window.label(), "change" | "versions") {
-        let _ = window.close();
-    }
-}
-
 pub(crate) const BRIDGE_HEAD: &str = r#"
 (() => {
   // Failures arrive as Error objects whose message starts with a code ("no-folder: …").
@@ -26,14 +19,14 @@ pub(crate) fn bridge() -> String {
     format!("{BRIDGE_HEAD}{}{BRIDGE_TAIL}", powers::BRIDGE_JS)
 }
 
-/// For the change sheet and the manager window (both OpenVaffel's own pages).
+/// For the conversation column and the manager window (OpenVaffel's own pages).
 pub(crate) fn oa_bridge(name: &str) -> String {
     format!(
         r#"(() => {{
   const call = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {{}});
   window.oa = Object.freeze({{ appName: {name},
     start: req => call("helper_start", {{ req }}), poll: (job, seen) => call("helper_poll", {{ job, seen }}),
-    stop: job => call("helper_stop", {{ job }}), close: () => call("close_sheet"),
+    stop: job => call("helper_stop", {{ job }}),
     state: have => call("talk_state", {{ have }}), note: text => call("talk_note", {{ text }}), stopMaking: () => call("talk_stop"),
     code: () => call("talk_code"), hide: () => call("talk_close"), choose: (save, name) => call("talk_choose", {{ save, name }}), carryOn: text => call("talk_continue", {{ text }}), codeView: open => call("draft_code_view", {{ open }}), full: open => call("draft_full", {{ open }}), ask: save => call("talk_ask", {{ save }}), shared: () => call("shared_pending"),
     drafts: () => call("drafts_list"), showDraft: id => call("draft_show", {{ id }}), home: () => call("draft_home") }});

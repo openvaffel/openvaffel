@@ -40,6 +40,13 @@ pub(crate) fn read_json(p: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether the panel beside the column shows the app itself: its first file
+/// is written and the waiting Vaffel has stepped aside (`who::cooking`). Only
+/// then is there code to show or an app to fill the window with.
+fn app_shown(folder: &Path) -> bool {
+    folder.join("app/index.html").exists() && !crate::who::cooking(folder)
+}
+
 /// Everything the column shows, read from the app's own folder.
 #[tauri::command]
 pub fn talk_state(
@@ -86,6 +93,7 @@ pub fn talk_state(
         json!({ "mode": if me.making { "making" } else { "app" }, "name": me.name, "making": making, "icon": icon,
                "story": story, "moved": moved.exists().then(|| read_json(&moved)),
                "pending": me.folder.join(".pending/app/index.html").exists(),
+               "shown": app_shown(&me.folder),
                // Shown in OpenVaffel's own window, which has a way back to Home.
                "home": who.home.manager,
                // What the person first asked for: a build carried on after a
@@ -520,6 +528,33 @@ mod round_tests {
         keep_round(&dir, &json!({}));
         let got: Vec<_> = rounds(&dir).iter().map(|r| r["request"].clone()).collect();
         assert_eq!(got, [json!("make a clock"), json!("bigger hands")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::app_shown;
+    use serde_json::json;
+
+    #[test]
+    fn the_app_shows_once_its_file_is_written_and_the_first_step_is_done() {
+        let dir = std::env::temp_dir().join(format!("ov-shown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        let making =
+            |m: serde_json::Value| std::fs::write(dir.join("making.json"), m.to_string()).unwrap();
+        // Planning: nothing written yet.
+        making(json!({ "phase": "planning", "part": 0 }));
+        assert!(!app_shown(&dir));
+        // The first file is written, but the first step is still cooking.
+        std::fs::write(dir.join("app/index.html"), "<p>hi</p>").unwrap();
+        making(json!({ "phase": "building", "part": 1 }));
+        assert!(!app_shown(&dir));
+        making(json!({ "phase": "building", "part": 2 }));
+        assert!(app_shown(&dir));
+        making(json!({ "phase": "failed", "part": 1 }));
+        assert!(app_shown(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

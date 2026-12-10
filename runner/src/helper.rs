@@ -42,7 +42,7 @@ pub(crate) struct Jobs {
     pub(crate) all: Mutex<HashMap<u64, Arc<Mutex<Job>>>>,
 }
 
-// ---- The Helper, for the change sheet and the manager -----------------------
+// ---- The Helper, for the conversation column and the manager ---------------
 
 /// The Helper this process last checked (None: none yet): the pid that
 /// answered after the check, whether it turned out right, was replaced, or
@@ -77,6 +77,19 @@ fn start_helper(helper: &Path, env: &[(String, String)]) -> std::io::Result<()> 
 
 /// What to say when no Helper can be trusted to start.
 pub(crate) const OPEN_OPENVAFFEL: &str = "Open OpenVaffel once, then try again.";
+/// What the person reads when the Helper couldn't be started or reached: no
+/// paths, no system errors (those go to the log).
+pub(crate) const NOT_STARTED: &str =
+    "OpenVaffel couldn't get ready. Try again in a moment, or quit and reopen it.";
+/// What they read when the Helper went away in the middle of a request.
+pub(crate) const STOPPED_ANSWERING: &str = "OpenVaffel stopped answering. Try again in a moment.";
+
+/// The same plain words for any failure to talk to the Helper; the details
+/// go to the log for whoever looks into it.
+fn plain(what: &str, detail: impl std::fmt::Display, say: &'static str) -> String {
+    eprintln!("{what}: {detail}");
+    say.to_string()
+}
 
 /// The Helper to start: the one this app was made with, or, when
 /// OpenVaffel has moved since (until it next opens and brings its apps up
@@ -160,15 +173,21 @@ fn connect_or_start(me: &App, root: &Path) -> Result<openvaffel_platform::ipc::C
     }
     let helper = helper_path(me).ok_or(OPEN_OPENVAFFEL)?;
     let helper = helper.as_path();
-    start_helper(helper, &me.env)
-        .map_err(|e| format!("couldn't start OpenVaffel ({}): {e}", helper.display()))?;
+    start_helper(helper, &me.env).map_err(|e| {
+        plain(
+            "couldn't start the Helper",
+            format_args!("{}: {e}", helper.display()),
+            NOT_STARTED,
+        )
+    })?;
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(100));
         if let Ok(s) = ipc::connect(root) {
             return Ok(s);
         }
     }
-    Err("OpenVaffel didn't start".into())
+    eprintln!("the Helper started but never answered");
+    Err(NOT_STARTED.into())
 }
 
 /// For OpenVaffel's own window: the Helper that answers is the one its files
@@ -221,13 +240,15 @@ pub(crate) fn helper_request(
     if me.manager {
         stream = handed_over(me, &root, stream)?;
     }
-    writeln!(&stream, "{req}").map_err(|e| e.to_string())?;
+    writeln!(&stream, "{req}")
+        .map_err(|e| plain("couldn't ask the Helper", e, STOPPED_ANSWERING))?;
     job.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .conn = stream.stopper();
     for line in BufReader::new(&stream).lines() {
         let Ok(line) = line else { break };
-        let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&line)
+            .map_err(|e| plain("the Helper's answer didn't read", e, STOPPED_ANSWERING))?;
         if let Some(p) = v.get("progress").and_then(Value::as_str) {
             job.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -256,13 +277,13 @@ pub(crate) fn helper_request(
         {
             "Stopped.".into()
         } else {
-            "OpenVaffel stopped answering".into()
+            STOPPED_ANSWERING.into()
         },
     )
 }
 
-/// What a window may ask the Helper. The change sheet: change only this app.
-/// The manager's own window: anything. An app's page: nothing.
+/// What a window may ask the Helper. The conversation column: change only
+/// this app. The manager's own window: anything. An app's page: nothing.
 /// Who may ask the Helper for what, by the calling webview's own label (the
 /// app page and the column share a window, so the window says nothing).
 pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<Value, String> {
@@ -289,7 +310,7 @@ pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<
     }
 }
 
-/// Whether a window may follow (poll, stop) jobs: OpenVaffel's own sheets and
+/// Whether a window may follow (poll, stop) jobs: the conversation column and
 /// the manager's window. An app's page may not.
 pub(crate) fn may_follow(webview: &tauri::Webview, me: &App) -> Result<(), String> {
     match webview.label() {
@@ -388,6 +409,29 @@ pub fn helper_stop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod words_tests {
+    use super::{plain, NOT_STARTED, STOPPED_ANSWERING};
+
+    #[test]
+    fn a_helper_failure_reads_as_plain_words() {
+        let said = plain(
+            "x",
+            "Connection refused (os error 61) at /tmp/a.sock",
+            NOT_STARTED,
+        );
+        assert_eq!(said, NOT_STARTED);
+        for w in [NOT_STARTED, STOPPED_ANSWERING] {
+            assert!(w.contains("Try again"), "{w}");
+            assert!(
+                !w.contains("Helper") && !w.contains('(') && !w.contains('/'),
+                "{w}"
+            );
+            assert!(!w.contains('\u{2014}'), "{w}");
+        }
+    }
 }
 
 #[cfg(test)]
