@@ -35,12 +35,14 @@
     badKey: name => name + " didn't accept that key.", // core/src/model.rs Test::BadKey
     noList: name => "Couldn't get " + name + "'s model list.",
     pasteFirst: name => "Paste your " + name + " key first.",
+    notAnApp: "That app isn't in OpenVaffel any more.", // core/src/manage.rs NOT_AN_APP
+    notAPicture: "Choose a PNG, JPEG or SVG picture.", // NOT_A_PICTURE
   };
   // Fields each op needs (the `Request` enum's fields without #[serde(default)]).
   const NEEDS = {
     make: ["request"], rename: ["app", "name"], change: ["app", "request"], save_change: ["app"], discard_change: ["app"],
     versions: ["app"], restore: ["app", "version"], undo: ["app"], list: [], open: ["app"], settings: [],
-    share_export: ["app"], reveal: ["app"], share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
+    share_export: ["app"], reveal: ["app"], set_icon: ["app", "file"], delete: ["app"], share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
     explore_install: ["id", "shown"], explore_link: ["link"], models: ["provider"], connect: ["provider", "model"],
     settings_set: [], key_remove: ["provider"], limits_set: ["monthly"], account_status: [],
     sign_in_start: ["email"], sign_in_verify: ["email", "code"], oauth_providers: [], oauth_start: ["provider"],
@@ -174,6 +176,28 @@
       return W.win ? { file: "C:\\Users\\ada\\Downloads\\" + a.name + ".vaffel", revealed: true } : { file: "/sharing/1/" + a.name + ".vaffel", revealed: false };
     },
     reveal: r => { if (!W.apps.some(x => x.id === r.app)) throw new Error("no app called " + r.app); return { revealed: true }; },
+    // core/src/make.rs `rename`: the name as kept (checks put a different one in front to show a number added).
+    rename: r => {
+      const a = W.apps.find(x => x.id === r.app), name = String(r.name).trim();
+      if (!a) throw new Error("no app called " + r.app);
+      if (!name || /[/:]/.test(name)) throw new Error("Choose a name without / or :");
+      a.name = name;
+      return { id: a.id, name };
+    },
+    // core/src/manage.rs: a saved app's id only, never a path.
+    set_icon: r => {
+      const a = W.apps.find(x => x.id === r.app);
+      if (!a) throw new Error(SAID.notAnApp);
+      if (!/\.(png|jpe?g|svg)$/i.test(r.file)) throw new Error(SAID.notAPicture);
+      a.icon = "data:image/png;base64,TkVXIElDT04=";
+      return { id: a.id, name: a.name, icon: a.icon };
+    },
+    delete: r => {
+      const i = W.apps.findIndex(x => x.id === r.app);
+      if (i < 0) throw new Error(SAID.notAnApp);
+      const [a] = W.apps.splice(i, 1);
+      return { deleted: true, id: a.id, name: a.name };
+    },
     share_install: r => { const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },
     explore_list: () => ({ apps: W.gallery }),
     explore_image: () => ({ src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" }),
@@ -282,6 +306,11 @@
       if (typeof a.file !== "string" || !["x", "y", "w", "h"].every(k => typeof r[k] === "number")) W.problems.push("share_sheet sent without a file and a rect: " + JSON.stringify(a));
       return PCSTUB.sheetFails ? Promise.reject(PCSTUB.sheetFails) : Promise.resolve(null);
     },
+    // Change Icon…'s open panel (runner/src/pick.rs): the file picked, or null when cancelled.
+    pick_icon: () => {
+      if (window.PC.page === "talk") W.problems.push("pick_icon from the column: the Runner refuses it");
+      return PCSTUB.pickFails ? Promise.reject(PCSTUB.pickFails) : Promise.resolve(PCSTUB.picked);
+    },
     // A saved app's own column: its Share button (runner/src/share.rs `share_this_app`).
     share_this_app: a => {
       const r = a.rect || {};
@@ -299,6 +328,7 @@
   const PCSTUB = window.PCSTUB = {
     W, SAID, PROVIDERS,
     rejectStart: new Set(), rejectPoll: new Set(), slowPolls: false, quitFails: false, sheetFails: null, chooseFails: null,
+    picked: null, pickFails: null, // what Change Icon…'s panel answers
     // Calls of a Runner command, their arguments in order.
     calls: cmd => W.cmds.filter(c => c.cmd === cmd).map(c => c.args),
     // A signed-in account (core `Summary`), with what's given changed.

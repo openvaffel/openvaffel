@@ -269,6 +269,8 @@ svg.av{border-radius:0}
 .pop{position:absolute;right:0;top:calc(100% + 6px);z-index:2;min-width:170px;display:grid;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,.3)}
 .pop button{display:flex;align-items:center;gap:9px;height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--fg);font:500 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;text-align:left;cursor:default;white-space:nowrap}
 .pop button:hover{background:var(--line2)}
+.pop .sep{height:1px;margin:4px 8px;background:var(--line)}
+.pop button.danger{color:var(--bad)}
 .pop svg{flex:none;opacity:.75}
 #pdMsg{text-align:left;margin:12px 0 0;min-height:0}
 #pdMsg:empty{display:none}
@@ -405,6 +407,18 @@ svg.av{border-radius:0}
   <h2 id="rmTitle"></h2>
   <p class="sub" id="rmSub"></p>
   <div class="buttons end"><button class="btn2" id="rmCancel">Cancel</button><button class="go sm danger" id="rmGo">Remove</button></div>
+</div></div>
+<div class="veil" id="nameVeil" hidden><div class="sheet sm" aria-modal="true" role="dialog" aria-labelledby="nmTitle">
+  <h2 id="nmTitle"></h2>
+  <div class="stack"><input class="field" id="nmName" maxlength="60" spellcheck="false" autocomplete="off" aria-label="Name"></div>
+  <div class="msg" id="nmMsg" role="status" style="text-align:left;min-height:0"></div>
+  <div class="buttons end"><button class="btn2" id="nmCancel">Cancel</button><button class="go sm" id="nmGo">Rename</button></div>
+</div></div>
+<div class="veil" id="delVeil" hidden><div class="sheet sm" aria-modal="true" role="alertdialog" aria-labelledby="dlTitle" aria-describedby="dlSub">
+  <h2 id="dlTitle"></h2>
+  <p class="sub" id="dlSub"></p>
+  <div class="msg" id="dlMsg" role="status" style="text-align:left;min-height:0"></div>
+  <div class="buttons end"><button class="btn2" id="dlCancel">Cancel</button><button class="go sm danger" id="dlGo">Delete</button></div>
 </div></div>
 <main id="home" hidden>
 <div class="hero">
@@ -567,6 +581,92 @@ async function revealApp(a) {
   const r = await run({ op: "reveal", app: a.id });
   if (r.error) shelfSay("Couldn't show " + a.name + " in " + finder() + ". " + plain(r.error), true);
 }
+// Rename…: a small sheet with the name. What the Helper named it (it may
+// add a number, or drop what a file name can't have) is what the tile says.
+let nameFor = null;
+function renameApp(a) {
+  shelfSay(""); nameFor = a;
+  $("nmTitle").textContent = "Rename " + a.name;
+  $("nmName").value = a.name; $("nmName").disabled = false; say($("nmMsg"), "");
+  $("nmGo").disabled = false; $("nameVeil").hidden = false;
+  $("nmName").focus(); $("nmName").select();
+}
+// Back to the app's tile, once its sheet is closed.
+const toTile = a => { const t = a && tileOf(a.id); if (t) t.focus(); };
+// Not while the rename runs: its answer closes the sheet.
+function nameCancel() {
+  if ($("nameVeil").hidden || $("nmGo").disabled) return;
+  const a = nameFor; nameFor = null; shut("nameVeil"); toTile(a);
+}
+$("nmCancel").onclick = nameCancel;
+$("nameVeil").onclick = e => { if (e.target === $("nameVeil")) nameCancel(); };
+$("nmName").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("nmGo").click(); } });
+$("nmName").addEventListener("input", () => say($("nmMsg"), ""));
+$("nmGo").onclick = async () => {
+  const a = nameFor, name = $("nmName").value.trim();
+  if (!a || $("nmGo").disabled) return;
+  if (!name) return say($("nmMsg"), "Type a name.", true);
+  if (name === a.name) return nameCancel();
+  $("nmGo").disabled = true; $("nmName").disabled = true; say($("nmMsg"), "");
+  const r = await run({ op: "rename", app: a.id, name });
+  $("nmGo").disabled = false; $("nmName").disabled = false;
+  if (r.error) { say($("nmMsg"), plain(r.error), true); $("nmName").focus(); return; }
+  nameFor = null; shut("nameVeil");
+  a.name = r.ok.name;
+  const t = tileOf(a.id);
+  if (t) { t.querySelector("span").textContent = a.name; t.setAttribute("aria-label", a.name); }
+  toTile(a);
+  load();
+};
+// Change Icon…: the system's open panel, then the Helper makes the picture
+// the app's icon everywhere it shows.
+async function changeIcon(a) {
+  shelfSay("");
+  const fail = e => shelfSay("Couldn't change the icon of " + a.name + ". " + plain(e), true);
+  let file;
+  try { file = await oa.pickIcon(); } catch (e) { return fail(e && e.message || e); }
+  if (!file) return;
+  const r = await run({ op: "set_icon", app: a.id, file });
+  if (r.error) return fail(r.error);
+  a.icon = r.ok.icon;
+  const t = tileOf(a.id);
+  if (t && a.icon) t.querySelector("img").src = a.icon;
+  load();
+}
+// Delete…: asked once. The app, what it saved and its versions go to the
+// Bin (the Recycle Bin on Windows); its tile goes, and focus moves on.
+const BIN = WIN ? "Recycle Bin" : "Bin";
+let delFor = null;
+function askDelete(a) {
+  shelfSay(""); delFor = a;
+  $("dlTitle").textContent = "Delete " + a.name + "?";
+  $("dlSub").textContent = "It goes to the " + BIN + ", with what it has saved. Its versions go too. You can't undo this from OpenVaffel.";
+  say($("dlMsg"), ""); $("dlGo").disabled = false; $("delVeil").hidden = false; $("dlCancel").focus();
+}
+// Not while it's being deleted: the answer closes the sheet.
+function delCancel() {
+  if ($("delVeil").hidden || $("dlGo").disabled) return;
+  const a = delFor; delFor = null; shut("delVeil"); toTile(a);
+}
+$("dlCancel").onclick = delCancel;
+$("delVeil").onclick = e => { if (e.target === $("delVeil")) delCancel(); };
+$("dlGo").onclick = async () => {
+  const a = delFor;
+  if (!a || $("dlGo").disabled) return;
+  $("dlGo").disabled = true; say($("dlMsg"), "");
+  const r = await run({ op: "delete", app: a.id });
+  $("dlGo").disabled = false;
+  if (r.error) { say($("dlMsg"), plain(r.error), true); $("dlCancel").focus(); return; }
+  // The app beside it gets focus once the tile is gone.
+  const ids = [...$("list").children].map(x => x.dataset.app), at = ids.indexOf(a.id);
+  const next = ids.slice(at + 1).concat(ids.slice(0, Math.max(at, 0)).reverse()).find(id => id && id !== a.id);
+  delFor = null; shelfApps = shelfApps.filter(x => x.id !== a.id);
+  const t = tileOf(a.id); if (t) t.remove();
+  shut("delVeil");
+  await load();
+  const n = next && tileOf(next);
+  (n || $("t")).focus();
+};
 // An installed app's menu, the page's own: under its "···", or at the
 // pointer for a right-click. Arrows move, Escape closes, and focus goes
 // back to the tile.
@@ -574,9 +674,13 @@ let tileFor = null, heldDrafts = null;
 function tileMenuOpen(a, d, at) {
   tileMenuClose(false);
   const m = $("tileMenu");
-  const items = [["Open", () => openApp(a)], ["Share…", () => shareApp(a)], ["Show in " + finder(), () => revealApp(a)]];
-  m.replaceChildren(...items.map(([text, act]) => {
-    const i = el("button", "", text); i.type = "button"; i.tabIndex = -1; i.setAttribute("role", "menuitem");
+  // Groups apart: what to do with it, changing it, and deleting it.
+  const items = [["Open", () => openApp(a)], ["Share…", () => shareApp(a)], ["Show in " + finder(), () => revealApp(a)], null,
+    ["Rename…", () => renameApp(a)], ["Change Icon…", () => changeIcon(a)], null, ["Delete…", () => askDelete(a), "danger"]];
+  m.replaceChildren(...items.map(item => {
+    if (!item) { const s = el("div", "sep"); s.setAttribute("role", "separator"); return s; }
+    const [text, act, cls] = item;
+    const i = el("button", cls || "", text); i.type = "button"; i.tabIndex = -1; i.setAttribute("role", "menuitem");
     i.onclick = e => { e.stopPropagation(); tileMenuClose(true); act(); };
     return i;
   }));
@@ -600,7 +704,7 @@ function tileMenuClose(refocus) {
 }
 $("tileMenu").onkeydown = e => {
   e.stopPropagation();
-  const all = [...$("tileMenu").children], i = all.indexOf(document.activeElement);
+  const all = [...$("tileMenu").querySelectorAll("[role=menuitem]")], i = all.indexOf(document.activeElement);
   const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
   if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
   else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); tileMenuClose(true); }
@@ -1111,7 +1215,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("rmVeil
 // The sheets: Escape closes the one on top (as its own close does), Tab
 // stays inside it, and focus goes in when it opens and back when it closes.
 // (rmVeil has its own Escape above.)
-const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null]];
+const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null], ["nameVeil", "nmCancel"], ["delVeil", "dlCancel"]];
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea, a[href], [tabindex="0"]';
 const topSheet = () => SHEETS.map(([v, x]) => [$(v), x]).filter(([v]) => !v.hidden).pop();
 const onScreen = el => el.getClientRects().length > 0;
