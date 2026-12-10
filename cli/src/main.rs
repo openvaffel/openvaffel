@@ -353,10 +353,11 @@ summary: {}", f.summary);
                 println!("{}  v{}  {}  ({})", e.id, e.version, e.name, e.powers.join(", "));
             }
         }
-        // Like Get in OpenVaffel's window: no account needed.
+        // Like Get in OpenVaffel's window: it needs the account signed in there.
         ["explore-install", id] => {
             use openvaffel_core::account;
-            match account::get_app(&account::Server::current()?, &account::Keychain, id, None, || Ok(openvaffel_core::explore::list()?.1), openvaffel_core::explore::install_listed)? {
+            match account::get_app(&account::Server::current()?, &account::Keychain, id, None, openvaffel_core::explore::install_listed)? {
+                account::Gate::NeedsSignIn => anyhow::bail!("Getting apps from the Gallery needs an account. Sign in in OpenVaffel's window first."),
                 account::Gate::Changed(_) => anyhow::bail!("The Gallery's listing changed while getting it. Try again."),
                 account::Gate::Done(info) => println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default()),
             }

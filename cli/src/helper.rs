@@ -554,9 +554,10 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
                 &account::Keychain,
                 &id,
                 Some(&shown),
-                || Ok(explore::list()?.1),
                 explore::install_listed,
             )? {
+                // The window signs in, then presses Get again.
+                account::Gate::NeedsSignIn => Ok(json!({ "needs_sign_in": true })),
                 // The window shows the listing as it is now, for Get again.
                 account::Gate::Changed(entry) => Ok(json!({
                     "changed": explore_view(vec![*entry], &make::list()?).pop(),

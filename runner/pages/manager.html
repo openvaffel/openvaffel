@@ -1409,6 +1409,16 @@ async function getApp(words) {
     detail(now); say($("pdMsg"), "This app changed since you opened it. Look it over, then try again.", true);
     return;
   }
+  // Getting needs an account: sign in here, then the same again by itself.
+  if (r.ok && r.ok.needs_sign_in) {
+    if (kept) held = kept;
+    A = { signed_in: false };
+    if (!shown || shown.id !== e.id) return;
+    drawGet(); say($("pdMsg"), "");
+    if (!$("pdSign").contains($("signin"))) signIn($("pdSign"), () => { if (shown && shown.id === e.id && !$("exploreVeil").hidden) getApp(words); },
+      "pick", ["Sign in to get " + e.name, "It's free."]);
+    return;
+  }
   handled.set(e.id, Date.now());
   parkFrom($("pdSign"));
   // The sheet may show the same app by now through another object (a link's
