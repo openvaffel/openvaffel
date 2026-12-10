@@ -40,14 +40,28 @@ pub fn estimate(provider: &str, model: &str) -> Option<Value> {
 /// adds to the person's real spending; else the OpenVaffel folder.
 pub(super) fn ledger_dir() -> PathBuf {
     use openvaffel_platform::names::env;
-    ledger_dir_from(
-        env("LEDGER_DIR"),
-        env("ROOT"),
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()),
-    )
+    ledger_dir_from(env("LEDGER_DIR"), env("ROOT"), default_ledger_dir)
 }
 
-fn ledger_dir_from(ledger: Option<String>, root: Option<String>, home: PathBuf) -> PathBuf {
+/// The OpenVaffel folder, as the rest of the app finds it. On a Mac it is
+/// spelt out from HOME, as it always was, so the count goes on in the same
+/// file.
+fn default_ledger_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join("Library/Application Support/OpenVaffel")
+    } else {
+        paths::root()
+    }
+}
+
+/// `ledger_dir`, with the settings and the default folder given (asked for
+/// only when neither setting is there).
+fn ledger_dir_from(
+    ledger: Option<String>,
+    root: Option<String>,
+    default: impl FnOnce() -> PathBuf,
+) -> PathBuf {
     if let Some(d) = ledger {
         return PathBuf::from(d);
     }
@@ -55,9 +69,12 @@ fn ledger_dir_from(ledger: Option<String>, root: Option<String>, home: PathBuf) 
     if let Some(r) = root {
         return PathBuf::from(r);
     }
-    let dir = home.join("Library/Application Support/OpenVaffel");
-    // The ledger from before the rename comes along once, so the count goes on.
-    let old = home.join("Library/Application Support/Open Apps POC");
+    let dir = default();
+    // The ledger from before the rename (beside it, on a Mac) comes along
+    // once, so the count goes on.
+    let Some(old) = dir.parent().map(|p| p.join("Open Apps POC")) else {
+        return dir;
+    };
     if !dir.join("spend.json").exists() && old.join("spend.json").exists() {
         let _ = std::fs::create_dir_all(&dir);
         for f in ["spend.json", "spend.jsonl"] {
@@ -181,7 +198,7 @@ mod ledger_tests {
     fn a_set_root_has_its_own_ledger_and_copies_nothing() {
         let h = home("root");
         let root = h.join("scratch");
-        let d = ledger_dir_from(None, Some(root.display().to_string()), h.clone());
+        let d = ledger_dir_from(None, Some(root.display().to_string()), || unreachable!());
         assert_eq!(d, root);
         assert!(!h.join("Library/Application Support/OpenVaffel").exists());
         assert!(!root.join("spend.json").exists());
@@ -191,7 +208,7 @@ mod ledger_tests {
     #[test]
     fn the_ledger_setting_wins_over_the_root() {
         let h = home("ledger");
-        let d = ledger_dir_from(Some("/l".into()), Some("/r".into()), h.clone());
+        let d = ledger_dir_from(Some("/l".into()), Some("/r".into()), || unreachable!());
         assert_eq!(d, PathBuf::from("/l"));
         assert!(!h.join("Library/Application Support/OpenVaffel").exists());
         let _ = std::fs::remove_dir_all(&h);
@@ -200,9 +217,24 @@ mod ledger_tests {
     #[test]
     fn without_settings_the_old_ledger_comes_along_once() {
         let h = home("default");
-        let d = ledger_dir_from(None, None, h.clone());
+        let d = ledger_dir_from(None, None, || {
+            h.join("Library/Application Support/OpenVaffel")
+        });
         assert_eq!(d, h.join("Library/Application Support/OpenVaffel"));
         assert!(d.join("spend.json").exists());
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn the_default_is_the_apps_own_folder() {
+        let d = super::default_ledger_dir();
+        if cfg!(target_os = "macos") {
+            // As in 0.1.0, whatever else is set.
+            let home = PathBuf::from(std::env::var("HOME").unwrap());
+            assert_eq!(d, home.join("Library/Application Support/OpenVaffel"));
+        } else {
+            // Not $HOME/Library, which isn't a folder elsewhere.
+            assert_eq!(d, crate::paths::root());
+        }
     }
 }
