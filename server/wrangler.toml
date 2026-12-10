@@ -1,0 +1,79 @@
+# OpenVaffel's account server: sign-in, OpenVaffel's own model, Pro and
+# publishing to Explore (README.md). Local only so far: `npm run db:local`
+# once, then `npm run dev` (secrets for local runs go in .dev.vars).
+name = "openvaffel-account"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+workers_dev = false
+# PLACEHOLDER: the address the app and Paddle call, e.g.
+# routes = [{ pattern = "api.openvaffel.com", custom_domain = true }]
+
+# Our own log lines are kept; the per-request records (which carry the
+# caller's address and headers) are not (PRIVACY.md).
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+# Daily: rate windows over, codes expired, sessions long unused go.
+[triggers]
+crons = ["17 3 * * *"]
+
+[vars]
+PUBLIC_BASE = "https://openvaffel.com"
+# Handles that may review submissions, comma-separated. Claim the handle
+# first (README, "First admin"), then add it here.
+ADMIN_HANDLES = ""
+# PLACEHOLDER: the Loops transactional email for the code (one data variable, `code`).
+LOOPS_CODE_ID = ""
+# "1" sends codes to the log, never an inbox: only for local runs (`npm run dev` sets it).
+DEV_LOG_CODES = "0"
+CODES_PER_EMAIL_HOUR = "5"
+CODES_PER_IP_DAY = "20"
+VERIFIES_PER_IP_HOUR = "30"
+SUBMITS_PER_DAY = "20"
+REPORTS_PER_DAY = "20"
+GETS_PER_HOUR = "120"
+SESSION_IDLE_DAYS = "365"
+
+# The model. PLACEHOLDER: provider, model ids and prices are not chosen yet.
+# Any OpenAI-compatible provider; prices in dollars per million tokens.
+PROVIDER_BASE_URL = "https://api.example.com/v1"
+MODELS = '''{
+  "openvaffel":      { "model": "CHOOSE-standard-model", "input": 0.1, "cached_input": 0.01, "output": 0.4, "pro": false },
+  "openvaffel-best": { "model": "CHOOSE-best-model",     "input": 0.5, "cached_input": 0.05, "output": 2.0, "pro": true }
+}'''
+DEFAULT_TIER = "openvaffel"
+# What a typical build costs on the standard model, only to show budgets as
+# "about N builds". PLACEHOLDER until the model is chosen.
+BUILD_USD = "0.18"
+MAX_OUTPUT_TOKENS = "16000"
+# Budgets, in dollars of model cost: once at sign-up (about 3 builds), each
+# UTC day (about 1; the default of the free_daily_usd setting, which an admin
+# changes without a deploy), and Pro's each paid month (about 40-50).
+STARTER_USD = "0.6"
+DAILY_FREE_USD = "0.2"
+PRO_MONTHLY_USD = "8"
+# How far below zero a build already going may finish.
+OVERDRAFT_USD = "0.3"
+# ...for this long after the build's first call, in minutes.
+BUILD_MINUTES = "60"
+# What free use may cost everyone together a UTC day.
+FREE_CAP_USD = "50"
+
+# Pro through Paddle. PLACEHOLDER: the price exists only once made in Paddle.
+PADDLE_API_URL = "https://api.paddle.com"
+PADDLE_PRO_PRICE_ID = ""
+PADDLE_CHECKOUT_URL = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "openvaffel-accounts"
+# PLACEHOLDER: `wrangler d1 create openvaffel-accounts` prints the real id.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+# PLACEHOLDER until `wrangler r2 bucket create openvaffel-files`. Private:
+# never give it a public address (pending/ holds unreviewed files).
+bucket_name = "openvaffel-files"
