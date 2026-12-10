@@ -299,23 +299,85 @@ pub fn run_program(
 
 /// A shortcut needs two modifiers, one of them ⌘, ⌃ or ⌥, so an app can never
 /// listen to plain typing or take everyday keys like ⌘C or ⌘Q from other apps.
+/// Judged on what the shortcut parser makes of it (the chord that is really
+/// taken): a modifier named twice ("Command+Cmd+C" is ⌘C) is refused, and so
+/// are the system's own chords (switching apps, screenshots, force quit).
 pub(crate) fn shortcut_ok(acc: &str) -> bool {
-    let parts: Vec<String> = acc.split('+').map(|p| p.trim().to_lowercase()).collect();
-    let strong = [
-        "cmd",
-        "command",
-        "super",
-        "commandorcontrol",
-        "cmdorctrl",
-        "ctrl",
-        "control",
-        "alt",
-        "option",
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+    let Ok(parsed) = acc.parse::<Shortcut>() else {
+        return false;
+    };
+    let tokens: Vec<String> = acc.split('+').map(|t| t.trim().to_uppercase()).collect();
+    let mut seen = Modifiers::empty();
+    for t in &tokens[..tokens.len().saturating_sub(1)] {
+        let bit = match t.as_str() {
+            "OPTION" | "ALT" => Modifiers::ALT,
+            "CONTROL" | "CTRL" => Modifiers::CONTROL,
+            "COMMAND" | "CMD" | "SUPER" => Modifiers::SUPER,
+            "SHIFT" => Modifiers::SHIFT,
+            "COMMANDORCONTROL" | "COMMANDORCTRL" | "CMDORCTRL" | "CMDORCONTROL"
+                if cfg!(target_os = "macos") =>
+            {
+                Modifiers::SUPER
+            }
+            "COMMANDORCONTROL" | "COMMANDORCTRL" | "CMDORCTRL" | "CMDORCONTROL" => {
+                Modifiers::CONTROL
+            }
+            _ => return false,
+        };
+        if seen.contains(bit) {
+            return false;
+        }
+        seen |= bit;
+    }
+    let (m, k) = (parsed.mods, parsed.key);
+    if m != seen
+        || m.bits().count_ones() < 2
+        || !m.intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
+    {
+        return false;
+    }
+    let (cmd, ctrl, alt, shift) = (
+        Modifiers::SUPER,
+        Modifiers::CONTROL,
+        Modifiers::ALT,
+        Modifiers::SHIFT,
+    );
+    // Switching apps or windows, and Escape with ⌘ or ⌃ (force quit, Task Manager).
+    if matches!(k, Code::Tab | Code::Backquote) && m.intersects(cmd | ctrl | alt)
+        || k == Code::Escape && m.intersects(cmd | ctrl)
+        || k == Code::Delete && m.contains(ctrl | alt)
+    {
+        return false;
+    }
+    // The Windows key's chords all belong to Windows.
+    if cfg!(windows) && m.contains(cmd) {
+        return false;
+    }
+    let taken: &[(Modifiers, Code)] = &[
+        // Screenshots, redo, paste as plain text, log out.
+        (cmd | shift, Code::Digit3),
+        (cmd | shift, Code::Digit4),
+        (cmd | shift, Code::Digit5),
+        (cmd | shift, Code::Digit6),
+        (cmd | shift, Code::KeyZ),
+        (ctrl | shift, Code::KeyZ),
+        (cmd | shift, Code::KeyV),
+        (ctrl | shift, Code::KeyV),
+        (cmd | shift, Code::KeyQ),
+        (cmd | alt | shift, Code::KeyV),
+        // Lock screen, emoji, full screen, Spotlight's Finder search.
+        (cmd | ctrl, Code::KeyQ),
+        (cmd | ctrl, Code::Space),
+        (cmd | ctrl, Code::KeyF),
+        (cmd | alt, Code::Space),
+        // Hide others, minimise all, close all, the Dock.
+        (cmd | alt, Code::KeyH),
+        (cmd | alt, Code::KeyM),
+        (cmd | alt, Code::KeyW),
+        (cmd | alt, Code::KeyD),
     ];
-    let mods = &parts[..parts.len().saturating_sub(1)];
-    mods.len() >= 2
-        && mods.iter().any(|p| strong.contains(&p.as_str()))
-        && !parts.last().is_some_and(|k| k.is_empty())
+    !taken.contains(&(m, k))
 }
 
 /// Global shortcuts: heard while the person is in other apps. At most 8,

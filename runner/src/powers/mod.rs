@@ -599,6 +599,57 @@ mod tests {
         assert!(!shortcut_ok("Shift+R"));
         assert!(!shortcut_ok("R"));
         assert!(!shortcut_ok("Space"));
+        // The Gallery's own.
+        assert!(shortcut_ok("Control+Alt+K"));
+        assert!(shortcut_ok("CommandOrControl+Alt+Up"));
+    }
+
+    /// A modifier named twice is one modifier: "Command+Command+C" is ⌘C.
+    #[test]
+    fn a_repeated_modifier_counts_once() {
+        for acc in [
+            "Command+Command+C",
+            "Cmd+Super+V",
+            "CommandOrControl+Cmd+Q",
+            "Cmd+Cmd+Space",
+            "Cmd+Cmd+Tab",
+            "Ctrl+Control+Space",
+            "Alt+Option+Space",
+            "Ctrl+Control+V",
+            "Shift+Shift+R",
+            "Command+Shift+Bogus+C",
+            "Command++C",
+        ] {
+            assert!(!shortcut_ok(acc), "{acc}");
+        }
+        // CommandOrControl is Control on Windows: Ctrl+C there; ⌘⌃C on a Mac.
+        assert_eq!(
+            shortcut_ok("CommandOrControl+Ctrl+C"),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    /// Chords the system itself uses are never an app's.
+    #[test]
+    fn the_systems_chords_are_refused() {
+        for acc in [
+            "Command+Shift+Tab",
+            "Alt+Shift+Tab",
+            "Control+Alt+Tab",
+            "Command+Alt+Escape",
+            "Control+Shift+Escape",
+            "Control+Alt+Delete",
+            "Command+Shift+3",
+            "Command+Shift+4",
+            "Command+Shift+Z",
+            "Control+Shift+V",
+            "Command+Control+Q",
+            "Command+Control+Space",
+            "Command+Alt+Space",
+            "Command+Shift+Backquote",
+        ] {
+            assert!(!shortcut_ok(acc), "{acc}");
+        }
     }
 
     #[test]
