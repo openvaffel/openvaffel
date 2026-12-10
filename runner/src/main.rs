@@ -159,6 +159,8 @@ fn main() {
         openvaffel_platform::adopt_identity(id);
     }
     let checking = me.check.clone();
+    // Before any webview: the page's own requests go through it.
+    powers::start_gate(powers::app_gate());
     let manager = me.manager;
     let store = if checking.is_some() {
         // The Helper names the data to check with when the saved data
@@ -212,6 +214,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_uri_scheme_protocol("app", move |ctx, req| {
+            if serve::worker_script(&req) {
+                return not_found();
+            }
             let rel = req.uri().path().trim_start_matches('/');
             // OpenVaffel's window: the draft's page gets the draft's files and
             // nothing else; with no draft shown, nothing at all.
@@ -303,6 +308,7 @@ fn main() {
             _ => {}
         })
         .setup(move |app| {
+            powers::gate_app(app.handle());
             #[cfg(target_os = "macos")]
             if checking.is_some() || openvaffel_platform::names::var("QUIET_WINDOW").is_ok() {
                 // The load check never shows in the Dock; nor do test windows,
@@ -321,6 +327,7 @@ fn main() {
             // unchecked, and nobody is there to have clicked.
             // No browser tabs opened from a check or from the making window.
             let quiet = checking.is_some() || app.state::<App>().making;
+            let downloads_ok = may_download(checking.is_some());
             let (net_nav, net_win) = (me_web.clone(), me_web.clone());
             // OpenVaffel's own window may open its few help links (a new window,
             // like the token page) in the browser; it never navigates away.
@@ -340,6 +347,8 @@ fn main() {
                     };
                     #[cfg(not(target_os = "macos"))]
                     let b = $b;
+                    #[cfg(windows)]
+                    let b = b.additional_browser_args(&crate::powers::browser_args());
                     b
                 // Links to the web open in the user's browser, never in the app window.
                 .on_navigation(move |u| {
@@ -373,8 +382,13 @@ fn main() {
                         install_fx::page_loaded(w.app_handle());
                     }
                 })
-                // Downloads (an app's Export button) land in Downloads.
+                // Downloads (an app's Export button) land in Downloads; never
+                // from the load check, where nobody clicked (as the making
+                // preview, `who::show`).
                 .on_download(move |_w, event| {
+                    if !downloads_ok {
+                        return false;
+                    }
                     if let DownloadEvent::Requested { url, destination } = event {
                         let name = destination
                             .file_name()
@@ -430,6 +444,11 @@ fn main() {
                 let ab = if making { ab } else { ab.initialization_script(GUARD) };
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
                 let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));
+                // On Windows both pages are http://app.localhost: the column
+                // keeps a profile of its own (it stores nothing), so nothing
+                // the app's page leaves there (a service worker) reaches it.
+                #[cfg(windows)]
+                let tb = tb.additional_browser_args(&crate::powers::browser_args()).incognito(true);
                 win.add_child(tb, tauri::LogicalPosition::new(start_w, 0.0), tauri::LogicalSize::new(TALK_W, start_h))?;
                 app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk), prefill: Mutex::default() });
                 win
@@ -686,9 +705,59 @@ fn main() {
         });
 }
 
+/// Whether a page may save a download: not in the load check, whose page
+/// is unchecked and where nobody is there to have clicked.
+fn may_download(checking: bool) -> bool {
+    !checking
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No page here gets a service worker (on Windows the app's would answer
+    /// for its conversation column), and nothing is served without a policy.
+    #[test]
+    fn no_service_workers_and_a_policy_on_every_answer() {
+        let req = |h: Option<&str>| {
+            let mut b = http::Request::builder().uri("http://app.localhost/sw.js");
+            if let Some(v) = h {
+                b = b.header("Service-Worker", v);
+            }
+            b.body(()).unwrap()
+        };
+        assert!(serve::worker_script(&req(Some("script"))));
+        assert!(!serve::worker_script(&req(None)));
+        let r = not_found();
+        assert_eq!(r.status(), 404);
+        assert_eq!(r.headers()["Content-Security-Policy"], policy(false).as_str());
+    }
+
+    #[test]
+    fn served_paths_are_read_as_file_names() {
+        assert_eq!(serve::file_path("my%20file.js").as_deref(), Some("my file.js"));
+        assert_eq!(serve::file_path("b%C3%B8lge.js").as_deref(), Some("bølge.js"));
+        assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
+        assert_eq!(serve::file_path("").as_deref(), Some(""));
+        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%zz", "a%2", "%ff"] {
+            assert_eq!(serve::file_path(bad), None, "{bad}");
+        }
+        let d = std::env::temp_dir().join(format!("oa-serve-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("bølge.js"), "x").unwrap();
+        assert_eq!(serve_dir(&d, "b%C3%B8lge.js", "").status(), 200);
+        assert_eq!(serve_dir(&d, "%2e%2e/etc", "").status(), 404);
+        assert_eq!(serve::mime(Path::new("a.html")), "text/html; charset=utf-8");
+        let r = respond(vec![], "text/html", &policy(false));
+        assert_eq!(r.headers()["X-DNS-Prefetch-Control"], "off");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_load_check_downloads_nothing() {
+        assert!(!may_download(true));
+        assert!(may_download(false));
+    }
 
     #[test]
     fn links_and_shared_files_come_from_the_command_line() {

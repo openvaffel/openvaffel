@@ -32,7 +32,7 @@ fn read(folder: &Path) -> Value {
 }
 
 /// The change being tried, when there is one (its code is what runs).
-fn trying(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn trying(folder: &Path) -> Option<PathBuf> {
     let p = folder.join(".pending");
     p.join("app/index.html").exists().then_some(p)
 }
@@ -118,6 +118,212 @@ unsafe fn web_extras(prefs: &objc2::runtime::AnyObject, on: bool) -> bool {
     changed
 }
 
+// ---- The page's own requests -------------------------------------------------
+
+/// Where the page's own https and wss go (`platform::gate`): only to public
+/// addresses, and only while a page here may use the internet. Started once,
+/// before any webview; one that couldn't start points nowhere, so pages reach
+/// nothing rather than everything.
+static GATE: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+static GATE_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+pub(crate) fn start_gate(open: openvaffel_platform::gate::Open) {
+    let addr = openvaffel_platform::gate::start(open).unwrap_or_else(|e| {
+        eprintln!("the web gate didn't start: {e}");
+        ([127, 0, 0, 1], 9).into()
+    });
+    let _ = GATE.set(addr);
+}
+
+/// An app's window (or OpenVaffel's): open while one of its pages may use
+/// the internet, from its setup on (`gate_app`).
+pub(crate) fn app_gate() -> openvaffel_platform::gate::Open {
+    std::sync::Arc::new(|| GATE_APP.get().is_some_and(may_go_online))
+}
+
+pub(crate) fn gate_app(app: &AppHandle) {
+    let _ = GATE_APP.set(app.clone());
+}
+
+fn gate_addr() -> std::net::SocketAddr {
+    *GATE.get_or_init(|| ([127, 0, 0, 1], 9).into())
+}
+
+/// Whether any page of this process may use the internet now: the app's,
+/// or in OpenVaffel's window the draft it shows.
+fn may_go_online(app: &AppHandle) -> bool {
+    let me = app.state::<App>();
+    if me.manager {
+        return app
+            .try_state::<crate::Who>()
+            .and_then(|w| w.shown())
+            .is_some_and(|d| online(&d.app));
+    }
+    online(&me)
+}
+
+/// WebView2's start, the same for every webview of the process (they share
+/// one browser): Tauri's own defaults, the gate as the only proxy (also for
+/// this computer's own addresses, which Chromium otherwise reaches directly),
+/// and peer connections only through it, so an app offline has none.
+#[cfg(windows)]
+pub(crate) fn browser_args() -> String {
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --proxy-server=http://{} --proxy-bypass-list=<-loopback> \
+         --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        gate_addr()
+    )
+}
+
+/// Sends a data store's network through the gate, unless it already goes
+/// there; true if it was set now. Needs macOS 14 (before it, the content
+/// policy and the loopback rules are all there is).
+#[cfg(target_os = "macos")]
+unsafe fn use_gate(store: &objc2::runtime::AnyObject) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject, sel};
+    use std::ffi::{c_char, c_int, c_void, CString};
+    extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    type Host = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut AnyObject;
+    type Connect = unsafe extern "C" fn(*mut AnyObject, *mut c_void) -> *mut AnyObject;
+    let can: bool = msg_send![store, respondsToSelector: sel!(setProxyConfigurations:)];
+    if !can {
+        return false;
+    }
+    let now: *mut AnyObject = msg_send![store, proxyConfigurations];
+    if !now.is_null() {
+        let n: usize = msg_send![now, count];
+        if n > 0 {
+            return false;
+        }
+    }
+    let net = dlopen(
+        c"/System/Library/Frameworks/Network.framework/Network".as_ptr(),
+        1,
+    );
+    if net.is_null() {
+        return false;
+    }
+    let (host, connect) = (
+        dlsym(net, c"nw_endpoint_create_host".as_ptr()),
+        dlsym(net, c"nw_proxy_config_create_http_connect".as_ptr()),
+    );
+    if host.is_null() || connect.is_null() {
+        return false;
+    }
+    let host = std::mem::transmute::<*mut c_void, Host>(host);
+    let connect = std::mem::transmute::<*mut c_void, Connect>(connect);
+    let addr = gate_addr();
+    let (ip, port) = (
+        CString::new(addr.ip().to_string()).unwrap(),
+        CString::new(addr.port().to_string()).unwrap(),
+    );
+    let endpoint = host(ip.as_ptr(), port.as_ptr());
+    if endpoint.is_null() {
+        return false;
+    }
+    let proxy = connect(endpoint, std::ptr::null_mut());
+    if proxy.is_null() {
+        return false;
+    }
+    let list: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: proxy];
+    let _: () = msg_send![store, setProxyConfigurations: list];
+    true
+}
+
+/// What a Mac sends past any proxy: this computer's own addresses (by name
+/// or number) and its own local network's, written as numbers; names that
+/// only resolve to them do go through the gate. Blocked for the page's own
+/// https and wss, as written after the URL is read (127.1 is 127.0.0.1 by
+/// then), with or without a user name before the host: loopback, the
+/// private and link-local ranges, shared address space (100.64/10) and
+/// IPv6's unique-local and link-local. `app:` pages are never matched.
+#[cfg(target_os = "macos")]
+const LOOPBACK_RULES: &str = r#"[
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?localhost\\.?[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?[^/:]*\\.localhost\\.?[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?127\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?0\\.0\\.0\\.0[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::1?\\]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::ffff:"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::7f"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?10\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?192\\.168\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.1[6-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.2[0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.3[01]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?169\\.254\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.6[4-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.[7-9][0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.1[01][0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.12[0-7]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[f[cd]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[fe[89ab]"},"action":{"type":"block"}}
+]"#;
+
+/// `LOOPBACK_RULES`, compiled once (waiting for WebKit, on the main thread,
+/// so the first page already has them). None if WebKit couldn't.
+#[cfg(target_os = "macos")]
+unsafe fn loopback_rules() -> Option<*mut objc2::runtime::AnyObject> {
+    use block2::RcBlock;
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use std::ffi::CString;
+    static RULES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if let Some(p) = RULES.get() {
+        return (*p != 0).then_some(*p as *mut AnyObject);
+    }
+    let ns = |s: &str| -> *mut AnyObject {
+        let c = CString::new(s).unwrap();
+        msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
+    };
+    // A store of its own, in temp: nothing kept in the person's Library.
+    let dir = std::env::temp_dir().join("openvaffel-rules");
+    let _ = std::fs::create_dir_all(&dir);
+    let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: ns(&dir.to_string_lossy())];
+    let store: *mut AnyObject = msg_send![class!(WKContentRuleListStore), storeWithURL: url];
+    if store.is_null() {
+        let _ = RULES.set(0);
+        return None;
+    }
+    let got = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
+    let got_b = got.clone();
+    let done = RcBlock::new(move |list: *mut AnyObject, _err: *mut AnyObject| {
+        if !list.is_null() {
+            let _: *mut AnyObject = msg_send![list, retain];
+        }
+        got_b.set(Some(list as usize));
+    });
+    let _: () = msg_send![store, compileContentRuleListForIdentifier: ns("loopback"), encodedContentRuleList: ns(LOOPBACK_RULES), completionHandler: &*done];
+    let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while got.get().is_none() && std::time::Instant::now() < until {
+        let soon: *mut AnyObject = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01f64];
+        let _: bool = msg_send![run_loop, runMode: ns("kCFRunLoopDefaultMode"), beforeDate: soon];
+    }
+    let p = got.get().unwrap_or(0);
+    if p == 0 {
+        eprintln!("the loopback rules didn't compile");
+    }
+    let _ = RULES.set(p);
+    (p != 0).then_some(p as *mut AnyObject)
+}
+
+/// Adds the loopback rules to a configuration's pages (once).
+#[cfg(target_os = "macos")]
+unsafe fn use_loopback_rules(cfg: &objc2::runtime::AnyObject) {
+    use objc2::{msg_send, runtime::AnyObject};
+    if let Some(rules) = loopback_rules() {
+        let ucc: *mut AnyObject = msg_send![cfg, userContentController];
+        if !ucc.is_null() {
+            let _: () = msg_send![ucc, removeContentRuleList: rules];
+            let _: () = msg_send![ucc, addContentRuleList: rules];
+        }
+    }
+}
+
 /// A configuration whose first page starts with the extras set for the
 /// app's answer (`web_extras`), so it loads once. None off the main thread
 /// (the page's start then sets them, reloading once).
@@ -136,6 +342,8 @@ pub(crate) fn no_peers_config(
                 mtm,
             ));
         }
+        use_gate(&cfg.websiteDataStore());
+        use_loopback_rules(&cfg);
         Some(cfg)
     }
 }
@@ -176,7 +384,18 @@ pub(crate) fn peer_connections(w: &impl PageView, on: bool) {
             msg_send![cfg, preferences]
         };
         if let Some(prefs) = prefs.as_ref() {
-            if web_extras(prefs, on) {
+            let mut changed = web_extras(prefs, on);
+            // A page made without our configuration (off the main thread,
+            // `no_peers_config`): the gate and the rules now, and a fresh
+            // page under them.
+            let store: *mut AnyObject = msg_send![cfg, websiteDataStore];
+            if let Some(store) = store.as_ref() {
+                if use_gate(store) {
+                    use_loopback_rules(&*cfg);
+                    changed = true;
+                }
+            }
+            if changed {
                 let _: () = msg_send![view, reload];
             }
         }
@@ -313,6 +532,22 @@ pub(crate) const LINE: &str = "Connect to the internet";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_loopback_rules_are_a_rule_list() {
+        let v: Value = serde_json::from_str(LOOPBACK_RULES).unwrap();
+        let rules = v.as_array().unwrap();
+        assert_eq!(rules.len(), 19);
+        for r in rules {
+            let f = r["trigger"]["url-filter"].as_str().unwrap();
+            // Only the page's own web requests, never its app: pages; and
+            // no alternation, which WebKit's rule lists can't read.
+            assert!(f.starts_with("^[hw][a-z]*://([^/@]*@)?"), "{f}");
+            assert!(!f.contains('|'), "{f}");
+            assert_eq!(r["action"]["type"], "block");
+        }
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oa-net-{name}-{}", std::process::id()));

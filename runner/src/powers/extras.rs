@@ -14,10 +14,14 @@ pub fn menubar_set(
         return Ok(true);
     }
     need(&me, "menu-bar")?;
+    // Never an empty title: a Mac shows no icon up there, so the item (and
+    // the app, once its window is closed) would be out of sight.
     let title: String = spec
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&me.name)
         .chars()
         .take(40)
         .collect();
@@ -165,7 +169,9 @@ pub fn window_op(
     match op.as_str() {
         "show" => {
             w.show().map_err(|e| e.to_string())?;
-            w.set_focus().map_err(|e| e.to_string())?;
+            if FOCUS.allow() {
+                w.set_focus().map_err(|e| e.to_string())?;
+            }
         }
         "hide" => w.hide().map_err(|e| e.to_string())?,
         "alwaysOnTop" => {
@@ -192,7 +198,9 @@ pub async fn system_run(
     let me = who.me(&webview)?;
     only_app(&webview, &me)?;
     if me.check.is_some() || me.making {
-        return Err("not-allowed: programs don't run while the app is being made".into());
+        return Err(
+            "not-allowed: programs don't run while the app is being made or checked".into(),
+        );
     }
     need(&me, "full")?;
     let o = opts.unwrap_or(Value::Null);
@@ -245,23 +253,33 @@ pub fn run_program(
             let _ = w.write_all(text.as_bytes());
         });
     }
+    // Each stream is read on its own thread into a buffer shared with this
+    // one, so the call can stop waiting at its time limit even when
+    // something it started keeps the output open.
+    type Buf = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let grab = |r: Option<Box<dyn Read + Send>>| {
+        let buf: Buf = Default::default();
+        let (b, done) = (buf.clone(), done_tx.clone());
         std::thread::spawn(move || {
             // Keep reading past the cap (and drop it), so a chatty program
             // never blocks on a full pipe.
-            let (mut buf, mut chunk) = (vec![], [0u8; 65536]);
+            let mut chunk = [0u8; 65536];
             if let Some(mut r) = r {
                 while let Ok(n) = r.read(&mut chunk) {
                     if n == 0 {
                         break;
                     }
-                    if buf.len() < CAP {
-                        buf.extend_from_slice(&chunk[..n.min(CAP - buf.len())]);
+                    let mut b = b.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if b.len() < CAP {
+                        let take = n.min(CAP - b.len());
+                        b.extend_from_slice(&chunk[..take]);
                     }
                 }
             }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            let _ = done.send(());
+        });
+        buf
     };
     let out = grab(
         child
@@ -275,47 +293,139 @@ pub fn run_program(
             .take()
             .map(|r| Box::new(r) as Box<dyn Read + Send>),
     );
-    let start = std::time::Instant::now();
+    drop(done_tx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     let mut timed_out = false;
-    let status = loop {
+    let mut status = loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(st);
         }
-        if start.elapsed().as_millis() as u64 > timeout_ms {
-            group.kill();
-            let _ = child.kill();
-            timed_out = true;
-            break child.wait().ok();
+        if std::time::Instant::now() >= deadline {
+            break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     };
+    // The program is done; its output ends when everything it started
+    // has let go of it, within the same limit.
+    let mut open = 2;
+    while open > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || done_rx.recv_timeout(left).is_err() {
+            break;
+        }
+        open -= 1;
+    }
+    if status.is_none() || open > 0 {
+        group.kill();
+        let _ = child.kill();
+        timed_out = true;
+        if status.is_none() {
+            status = child.wait().ok();
+        }
+        // What was written before the stop, without waiting on anything
+        // that left the group and still holds the output.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while open > 0
+            && done_rx
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .is_ok()
+        {
+            open -= 1;
+        }
+    }
+    let text = |b: &Buf| {
+        String::from_utf8_lossy(&b.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            .into_owned()
+    };
     Ok(json!({
         "code": status.and_then(|s| s.code()),
-        "stdout": out.join().unwrap_or_default(),
-        "stderr": err.join().unwrap_or_default(),
+        "stdout": text(&out),
+        "stderr": text(&err),
         "timedOut": timed_out,
     }))
 }
 
 /// A shortcut needs two modifiers, one of them ⌘, ⌃ or ⌥, so an app can never
 /// listen to plain typing or take everyday keys like ⌘C or ⌘Q from other apps.
+/// Judged on what the shortcut parser makes of it (the chord that is really
+/// taken): a modifier named twice ("Command+Cmd+C" is ⌘C) is refused, and so
+/// are the system's own chords (switching apps, screenshots, force quit).
 pub(crate) fn shortcut_ok(acc: &str) -> bool {
-    let parts: Vec<String> = acc.split('+').map(|p| p.trim().to_lowercase()).collect();
-    let strong = [
-        "cmd",
-        "command",
-        "super",
-        "commandorcontrol",
-        "cmdorctrl",
-        "ctrl",
-        "control",
-        "alt",
-        "option",
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+    let Ok(parsed) = acc.parse::<Shortcut>() else {
+        return false;
+    };
+    let tokens: Vec<String> = acc.split('+').map(|t| t.trim().to_uppercase()).collect();
+    let mut seen = Modifiers::empty();
+    for t in &tokens[..tokens.len().saturating_sub(1)] {
+        let bit = match t.as_str() {
+            "OPTION" | "ALT" => Modifiers::ALT,
+            "CONTROL" | "CTRL" => Modifiers::CONTROL,
+            "COMMAND" | "CMD" | "SUPER" => Modifiers::SUPER,
+            "SHIFT" => Modifiers::SHIFT,
+            "COMMANDORCONTROL" | "COMMANDORCTRL" | "CMDORCTRL" | "CMDORCONTROL"
+                if cfg!(target_os = "macos") =>
+            {
+                Modifiers::SUPER
+            }
+            "COMMANDORCONTROL" | "COMMANDORCTRL" | "CMDORCTRL" | "CMDORCONTROL" => {
+                Modifiers::CONTROL
+            }
+            _ => return false,
+        };
+        if seen.contains(bit) {
+            return false;
+        }
+        seen |= bit;
+    }
+    let (m, k) = (parsed.mods, parsed.key);
+    if m != seen
+        || m.bits().count_ones() < 2
+        || !m.intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
+    {
+        return false;
+    }
+    let (cmd, ctrl, alt, shift) = (
+        Modifiers::SUPER,
+        Modifiers::CONTROL,
+        Modifiers::ALT,
+        Modifiers::SHIFT,
+    );
+    // Switching apps or windows, and Escape with ⌘ or ⌃ (force quit, Task Manager).
+    if matches!(k, Code::Tab | Code::Backquote) && m.intersects(cmd | ctrl | alt)
+        || k == Code::Escape && m.intersects(cmd | ctrl)
+        || k == Code::Delete && m.contains(ctrl | alt)
+    {
+        return false;
+    }
+    // The Windows key's chords all belong to Windows.
+    if cfg!(windows) && m.contains(cmd) {
+        return false;
+    }
+    let taken: &[(Modifiers, Code)] = &[
+        // Screenshots, redo, paste as plain text, log out.
+        (cmd | shift, Code::Digit3),
+        (cmd | shift, Code::Digit4),
+        (cmd | shift, Code::Digit5),
+        (cmd | shift, Code::Digit6),
+        (cmd | shift, Code::KeyZ),
+        (ctrl | shift, Code::KeyZ),
+        (cmd | shift, Code::KeyV),
+        (ctrl | shift, Code::KeyV),
+        (cmd | shift, Code::KeyQ),
+        (cmd | alt | shift, Code::KeyV),
+        // Lock screen, emoji, full screen, Spotlight's Finder search.
+        (cmd | ctrl, Code::KeyQ),
+        (cmd | ctrl, Code::Space),
+        (cmd | ctrl, Code::KeyF),
+        (cmd | alt, Code::Space),
+        // Hide others, minimise all, close all, the Dock.
+        (cmd | alt, Code::KeyH),
+        (cmd | alt, Code::KeyM),
+        (cmd | alt, Code::KeyW),
+        (cmd | alt, Code::KeyD),
     ];
-    let mods = &parts[..parts.len().saturating_sub(1)];
-    mods.len() >= 2
-        && mods.iter().any(|p| strong.contains(&p.as_str()))
-        && !parts.last().is_some_and(|k| k.is_empty())
+    !taken.contains(&(m, k))
 }
 
 /// Global shortcuts: heard while the person is in other apps. At most 8,

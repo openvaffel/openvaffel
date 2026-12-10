@@ -248,6 +248,33 @@ pub(crate) fn b64(bytes: &[u8]) -> String {
     s
 }
 
+/// A file's bytes, at most `max`: only an ordinary file (a pipe or a
+/// device has no real size and may never end), and never more than `max`
+/// even if it grows while it is read.
+pub(crate) fn read_capped(p: &Path, max: u64, too_big: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    // Asked before opening: opening a pipe waits for someone to write to it.
+    if !std::fs::metadata(p).map_err(|e| e.to_string())?.is_file() {
+        return Err("that isn't a file".into());
+    }
+    let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("that isn't a file".into());
+    }
+    if meta.len() > max {
+        return Err(too_big.into());
+    }
+    let mut b = Vec::with_capacity(meta.len() as usize);
+    f.take(max + 1)
+        .read_to_end(&mut b)
+        .map_err(|e| e.to_string())?;
+    if b.len() as u64 > max {
+        return Err(too_big.into());
+    }
+    Ok(b)
+}
+
 /// One file operation inside `root`.
 pub fn file_op(root: &Path, op: &str, a: &Value) -> Result<Value, String> {
     let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("");
@@ -286,18 +313,12 @@ pub fn file_op(root: &Path, op: &str, a: &Value) -> Result<Value, String> {
         }
         "readText" => {
             let p = resolve(root, s("path"), true)?;
-            if std::fs::metadata(&p).map_err(|e| e.to_string())?.len() > MAX_READ {
-                return Err("that file is too big to read as text".into());
-            }
-            let b = std::fs::read(&p).map_err(|e| e.to_string())?;
+            let b = read_capped(&p, MAX_READ, "that file is too big to read as text")?;
             Ok(json!(String::from_utf8_lossy(&b)))
         }
         "readDataURL" => {
             let p = resolve(root, s("path"), true)?;
-            if std::fs::metadata(&p).map_err(|e| e.to_string())?.len() > MAX_DATA_URL {
-                return Err("that file is too big".into());
-            }
-            let b = std::fs::read(&p).map_err(|e| e.to_string())?;
+            let b = read_capped(&p, MAX_DATA_URL, "that file is too big")?;
             Ok(json!(format!("data:{};base64,{}", mime_of(&p), b64(&b))))
         }
         "writeText" => {

@@ -308,6 +308,8 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
                 .initialization_script(oa_bridge("OpenVaffel"))
                 .on_navigation(|u| u.scheme() == "app" || u.host_str() == Some("app.localhost"))
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            #[cfg(windows)]
+            let tb = tb.additional_browser_args(&crate::powers::browser_args());
             win.add_child(
                 tb,
                 tauri::LogicalPosition::new(0.0, 0.0),
@@ -329,6 +331,8 @@ pub(crate) fn show(app: &AppHandle, id: &str) -> Result<(), String> {
             Some(c) => ab.with_webview_configuration(c),
             None => ab,
         };
+    #[cfg(windows)]
+    let ab = ab.additional_browser_args(&crate::powers::browser_args());
     let ab = ab
         .incognito(true)
         .initialization_script(bridge())

@@ -464,10 +464,12 @@ pub fn closed_folders(home: &Path) -> Vec<PathBuf> {
         "/sbin",
         "/etc",
         "/Applications",
+        // Homebrew and other programs on the PATH: a file put there runs.
+        "/opt",
     ]
     .iter()
     .map(PathBuf::from)
-    .chain([home.join("Applications")])
+    .chain([home.join("Applications"), home.join("bin")])
     .collect()
 }
 

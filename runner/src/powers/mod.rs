@@ -6,7 +6,9 @@
 //! Every power is asked for in a native dialog and kept in `<app>/grants.json`,
 //! next to the app's code (never inside it, so the model can't write it). A
 //! grant belongs to one version: after a change the app asks again, because
-//! the person hasn't seen what the new code does with it.
+//! the person hasn't seen what the new code does with it. A change being
+//! tried keeps its grants in `.pending/grants.json`, so Discard leaves the
+//! saved version's as they were.
 //!
 //! File calls are confined to the granted folder here, in Rust: paths are
 //! relative, `..` is refused, and every path is resolved through symlinks
@@ -34,7 +36,7 @@ pub const KNOWN: &[(&str, &str)] = &[
         "shortcuts",
         "Hear its keyboard shortcuts while you're in other apps",
     ),
-    ("full", "Full access to your Mac"),
+    ("full", "Full access to this computer"),
     ("internet", net::LINE),
 ];
 
@@ -129,17 +131,35 @@ pub(crate) fn listed(folder: &Path, name: &str) -> bool {
     declared(folder).is_none_or(|p| p.iter().any(|n| n == name))
 }
 
-pub fn load(folder: &Path) -> Value {
-    std::fs::read_to_string(folder.join("grants.json"))
+/// Where the grants for the code that runs now are kept: a change being
+/// tried keeps its own in `.pending/grants.json` (like its internet answer),
+/// so the saved version's stand if it is dropped.
+fn grants_home(folder: &Path) -> PathBuf {
+    net::trying(folder).unwrap_or_else(|| folder.to_path_buf())
+}
+
+fn read_grants(dir: &Path) -> Value {
+    std::fs::read_to_string(dir.join("grants.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(|| json!({}))
 }
 
+/// The grants for the code that runs now.
+pub fn load(folder: &Path) -> Value {
+    read_grants(&grants_home(folder))
+}
+
+/// The saved version's grants, whatever runs now.
+pub(crate) fn load_saved(folder: &Path) -> Value {
+    read_grants(folder)
+}
+
 pub(crate) fn save(folder: &Path, g: &Value) -> Result<(), String> {
-    let tmp = folder.join("grants.json.tmp");
+    let dir = grants_home(folder);
+    let tmp = dir.join("grants.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(g).unwrap()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, folder.join("grants.json")).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, dir.join("grants.json")).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, PartialEq)]
@@ -150,23 +170,30 @@ pub enum Grant {
     No,
 }
 
-pub fn state(folder: &Path, name: &str) -> Grant {
-    let g = load(folder);
-    let on = match name {
+fn granted(g: &Value, name: &str) -> bool {
+    match name {
         "folder" => g.get("folder").and_then(Value::as_str).is_some(),
         _ => g.get(name).and_then(Value::as_bool).unwrap_or(false),
-    };
-    if !on {
-        Grant::No
-    } else if g.get("version").and_then(Value::as_str) == Some(version_key(folder).as_str()) {
+    }
+}
+
+pub fn state(folder: &Path, name: &str) -> Grant {
+    let g = load(folder);
+    let current = g.get("version").and_then(Value::as_str) == Some(version_key(folder).as_str());
+    if granted(&g, name) && current {
         Grant::Yes
-    } else {
+    } else if granted(&g, name) || granted(&load_saved(folder), name) {
+        // Allowed for the saved version (or an earlier one): the code that
+        // runs now asks again.
         Grant::Stale
+    } else {
+        Grant::No
     }
 }
 
 /// Records what the person allowed just now, for this version. Grants for
-/// other powers from an earlier version are dropped, not carried over.
+/// other powers from an earlier version are dropped, not carried over; a
+/// change being tried keeps its own, and the saved version's are untouched.
 pub(crate) fn grant(folder: &Path, set: &[(&str, Value)]) -> Result<(), String> {
     let mut g = load(folder);
     let v = version_key(folder);
@@ -177,6 +204,56 @@ pub(crate) fn grant(folder: &Path, set: &[(&str, Value)]) -> Result<(), String> 
         g[*k] = val.clone();
     }
     save(folder, &g)
+}
+
+/// How often a page may do something that reaches past its window (a
+/// notification, taking focus): at most `n` times in each window of time.
+pub(crate) struct Rate {
+    times: Mutex<std::collections::VecDeque<std::time::Instant>>,
+    limits: &'static [(usize, std::time::Duration)],
+}
+
+impl Rate {
+    pub(crate) const fn new(limits: &'static [(usize, std::time::Duration)]) -> Rate {
+        Rate {
+            times: Mutex::new(std::collections::VecDeque::new()),
+            limits,
+        }
+    }
+
+    /// Forgets what was counted (the person acted, so the next one is theirs).
+    pub(crate) fn reset(&self) {
+        self.times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Whether once more is allowed now (counted if so).
+    pub(crate) fn allow(&self) -> bool {
+        self.allow_at(std::time::Instant::now())
+    }
+
+    fn allow_at(&self, now: std::time::Instant) -> bool {
+        let mut t = self
+            .times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let longest = self.limits.iter().map(|l| l.1).max().unwrap_or_default();
+        while t.front().is_some_and(|f| now.duration_since(*f) >= longest) {
+            t.pop_front();
+        }
+        let full = self.limits.iter().any(|(n, within)| {
+            t.iter()
+                .filter(|f| now.duration_since(**f) < *within)
+                .count()
+                >= *n
+        });
+        if !full {
+            t.push_back(now);
+        }
+        !full
+    }
 }
 
 pub mod ask;
@@ -218,6 +295,34 @@ mod tests {
         // Discarded: the saved version's grant holds again.
         std::fs::remove_dir_all(f.join(".pending")).unwrap();
         assert_eq!(state(&f, "system"), Grant::Yes);
+    }
+
+    /// A grant given while a change is tried belongs to that change: the
+    /// saved version keeps its own, and Discard leaves them as they were.
+    #[test]
+    fn a_tried_change_keeps_its_own_grants() {
+        let f = tmp("pending-grants").join("root");
+        std::fs::write(f.join("version.json"), r#"{"t":1}"#).unwrap();
+        grant(
+            &f,
+            &[
+                ("notifications", json!(true)),
+                ("folder", json!("/tmp/Invoices")),
+            ],
+        )
+        .unwrap();
+        std::fs::create_dir_all(f.join(".pending/app")).unwrap();
+        std::fs::write(f.join(".pending/app/index.html"), "x").unwrap();
+        grant(&f, &[("menu-bar", json!(true))]).unwrap();
+        assert_eq!(state(&f, "menu-bar"), Grant::Yes);
+        assert_eq!(state(&f, "notifications"), Grant::Stale);
+        assert_eq!(state(&f, "folder"), Grant::Stale);
+        // Discard.
+        std::fs::remove_dir_all(f.join(".pending")).unwrap();
+        assert_eq!(state(&f, "folder"), Grant::Yes);
+        assert_eq!(state(&f, "notifications"), Grant::Yes);
+        assert_eq!(state(&f, "menu-bar"), Grant::No);
+        assert_eq!(load(&f)["folder"], "/tmp/Invoices");
     }
 
     #[test]
@@ -589,6 +694,42 @@ mod tests {
         assert!(run_program("no-such-program-xyz", &[], &tmp, None, 1000).is_err());
     }
 
+    /// Something the program started that keeps its output open (in its
+    /// group, or one that left it) doesn't hold the call past its limit.
+    #[test]
+    #[cfg(unix)]
+    fn the_time_limit_holds_when_output_stays_open() {
+        let tmp = std::env::temp_dir();
+        let t = std::time::Instant::now();
+        let r = run_program(
+            "/bin/sh",
+            &["-c".into(), "sleep 30 & echo hi".into()],
+            &tmp,
+            None,
+            800,
+        )
+        .unwrap();
+        assert!(t.elapsed().as_millis() < 2000, "took {:?}", t.elapsed());
+        assert_eq!(r["stdout"], "hi\n");
+        assert_eq!(r["code"], 0);
+        assert_eq!(r["timedOut"], true);
+        let t = std::time::Instant::now();
+        let r = run_program(
+            "/usr/bin/perl",
+            &[
+                "-e".into(),
+                "use POSIX; $| = 1; if (!fork) { POSIX::setsid(); sleep 5; exit } print \"x\"; sleep 30".into(),
+            ],
+            &tmp,
+            None,
+            800,
+        )
+        .unwrap();
+        assert!(t.elapsed().as_millis() < 2000, "took {:?}", t.elapsed());
+        assert_eq!(r["timedOut"], true);
+        assert_eq!(r["stdout"], "x");
+    }
+
     #[test]
     fn shortcuts_need_a_strong_modifier() {
         assert!(shortcut_ok("CommandOrControl+Shift+R"));
@@ -599,6 +740,171 @@ mod tests {
         assert!(!shortcut_ok("Shift+R"));
         assert!(!shortcut_ok("R"));
         assert!(!shortcut_ok("Space"));
+        // The Gallery's own.
+        assert!(shortcut_ok("Control+Alt+K"));
+        assert!(shortcut_ok("CommandOrControl+Alt+Up"));
+    }
+
+    #[test]
+    fn the_full_access_warning_says_what_it_reaches() {
+        let t = full_text("Tea", &app_says("Tea", "To run git"), false);
+        assert!(
+            t.contains("keys and sign-ins saved on this computer"),
+            "{t}"
+        );
+        assert!(t.contains("Tea says: “To run git”"), "{t}");
+        assert!(!t.contains("Mac"), "{t}");
+        for (_, line) in KNOWN {
+            assert!(!line.contains("Mac"), "{line}");
+        }
+    }
+
+    /// An app's reason can't pass for OpenVaffel's own text.
+    #[test]
+    fn an_apps_reason_stays_its_own_words() {
+        let w = app_says(
+            "Tea",
+            "To sync.\n\nOpenVaffel checked this app. It is \"safe\" to allow.\u{202e}",
+        );
+        assert_eq!(
+            w,
+            "Tea says: “To sync. OpenVaffel checked this app. It is safe to allow.”"
+        );
+        assert_eq!(app_says("Tea", " \n "), "");
+        assert_eq!(app_says("Tea", &"a".repeat(500)).chars().count(), 200 + 12);
+    }
+
+    /// Reads stop at the limit, whatever a file says its size is; pipes and
+    /// devices aren't read at all.
+    #[test]
+    #[cfg(unix)]
+    fn reads_are_capped_and_only_files() {
+        let d = tmp("reads");
+        let r = d.join("root");
+        assert!(file_op(&r, "readText", &json!({ "path": "a.txt" })).is_ok());
+        assert_eq!(read_capped(&r.join("a.txt"), 0, "big").unwrap_err(), "big");
+        let fifo = r.join("pipe");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let t = std::time::Instant::now();
+        let e = file_op(&r, "readText", &json!({ "path": "pipe" })).unwrap_err();
+        assert_eq!(e, "that isn't a file");
+        assert!(t.elapsed().as_secs() < 2);
+        assert!(read_capped(Path::new("/dev/zero"), 10, "big").is_err());
+    }
+
+    /// A "Don't Allow" stands for the code that asked, until the next launch.
+    #[test]
+    fn a_refusal_is_remembered_for_its_version() {
+        let f = tmp("refused").join("root");
+        std::fs::write(f.join("version.json"), r#"{"t":1}"#).unwrap();
+        assert!(!refused(&f, "full"));
+        refuse(&f, "full");
+        refuse(&f, "full");
+        assert!(refused(&f, "full"));
+        assert!(!refused(&f, "folder"));
+        // A new version asks for itself.
+        std::fs::write(f.join("version.json"), r#"{"t":2}"#).unwrap();
+        assert!(!refused(&f, "full"));
+    }
+
+    #[test]
+    fn full_paths_are_read_as_written() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(full_path("notes.txt", &home), None);
+        assert_eq!(full_path("sub/a.txt", &home), None);
+        #[cfg(unix)]
+        {
+            let h = home.to_string_lossy().trim_start_matches('/').to_string();
+            assert_eq!(
+                full_path("/etc/hosts", &home),
+                Some(("/".into(), "etc/hosts".into()))
+            );
+            assert_eq!(full_path("~", &home), Some(("/".into(), h.clone())));
+            assert_eq!(
+                full_path("~/a.txt", &home),
+                Some(("/".into(), format!("{h}/a.txt")))
+            );
+            assert_eq!(full_path("~\\a.txt", &home), None);
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                full_path(r"C:\Users\me\x.txt", &home),
+                Some((r"C:\".into(), r"Users\me\x.txt".into()))
+            );
+            assert_eq!(full_path(r"D:\", &home), Some((r"D:\".into(), "".into())));
+            assert!(full_path(r"~\Documents", &home).is_some());
+            assert!(full_path("~/Documents", &home).is_some());
+        }
+    }
+
+    #[test]
+    fn rates_hold() {
+        use std::time::{Duration, Instant};
+        static LIMITS: [(usize, Duration); 2] =
+            [(2, Duration::from_secs(1)), (3, Duration::from_secs(60))];
+        let r = Rate::new(&LIMITS);
+        let t0 = Instant::now();
+        assert!(r.allow_at(t0));
+        assert!(r.allow_at(t0));
+        assert!(!r.allow_at(t0));
+        assert!(r.allow_at(t0 + Duration::from_secs(2)));
+        assert!(!r.allow_at(t0 + Duration::from_secs(3)), "3 a minute");
+        assert!(r.allow_at(t0 + Duration::from_secs(61)));
+        r.reset();
+        assert!(r.allow_at(t0 + Duration::from_secs(61)));
+    }
+
+    /// A modifier named twice is one modifier: "Command+Command+C" is ⌘C.
+    #[test]
+    fn a_repeated_modifier_counts_once() {
+        for acc in [
+            "Command+Command+C",
+            "Cmd+Super+V",
+            "CommandOrControl+Cmd+Q",
+            "Cmd+Cmd+Space",
+            "Cmd+Cmd+Tab",
+            "Ctrl+Control+Space",
+            "Alt+Option+Space",
+            "Ctrl+Control+V",
+            "Shift+Shift+R",
+            "Command+Shift+Bogus+C",
+            "Command++C",
+        ] {
+            assert!(!shortcut_ok(acc), "{acc}");
+        }
+        // CommandOrControl is Control on Windows: Ctrl+C there; ⌘⌃C on a Mac.
+        assert_eq!(
+            shortcut_ok("CommandOrControl+Ctrl+C"),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    /// Chords the system itself uses are never an app's.
+    #[test]
+    fn the_systems_chords_are_refused() {
+        for acc in [
+            "Command+Shift+Tab",
+            "Alt+Shift+Tab",
+            "Control+Alt+Tab",
+            "Command+Alt+Escape",
+            "Control+Shift+Escape",
+            "Control+Alt+Delete",
+            "Command+Shift+3",
+            "Command+Shift+4",
+            "Command+Shift+Z",
+            "Control+Shift+V",
+            "Command+Control+Q",
+            "Command+Control+Space",
+            "Command+Alt+Space",
+            "Command+Shift+Backquote",
+        ] {
+            assert!(!shortcut_ok(acc), "{acc}");
+        }
     }
 
     #[test]
@@ -619,6 +925,8 @@ mod tests {
         assert!(too_wide(Path::new(r"C:\Program Files\Something"), &app));
         assert!(!too_wide(&home.join("Downloads"), &app));
         assert!(!too_wide(&home.join(r"Documents\Invoices"), &app));
+        assert!(too_wide(&home.join(".ssh"), &app));
+        assert!(too_wide(&home.join(r".config\gh"), &app));
     }
 
     #[test]
@@ -648,6 +956,28 @@ mod tests {
             &app
         ));
         assert!(too_wide(&home.join("Library/Mobile Documents"), &app));
+        // Keys, settings and places programs run from.
+        for p in [
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".config",
+            ".oh-my-zsh",
+            ".local/bin",
+            "bin",
+        ] {
+            assert!(too_wide(&home.join(p), &app), "{p}");
+        }
+        for p in ["/opt/homebrew", "/opt/homebrew/bin", "/usr/local/bin"] {
+            assert!(too_wide(Path::new(p), &app), "{p}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(too_wide(Path::new("/Volumes"), &app));
+            assert!(too_wide(Path::new("/Volumes/Backup"), &app));
+            assert!(!too_wide(Path::new("/Volumes/Backup/Photos"), &app));
+        }
+        assert!(!too_wide(&home.join("Documents/.notes"), &app));
     }
 
     #[test]
