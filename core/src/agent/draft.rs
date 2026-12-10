@@ -102,6 +102,7 @@ pub fn change(app: &str, request: &str, ev: &make::Events) -> Result<(PathBuf, F
 /// version before it is kept, so Undo and Versions can go back.
 pub fn save_change(app: &str) -> Result<()> {
     let folder = make::find(app)?;
+    let _held = make::lock_to_edit(&folder)?;
     let pending = pending_dir(&folder);
     if !pending.join("app/index.html").exists() {
         bail!("there are no edits to save");
@@ -130,7 +131,9 @@ pub fn save_change(app: &str) -> Result<()> {
 
 /// Discard after edits: back to the saved app, as if they never happened.
 pub fn discard_change(app: &str) -> Result<()> {
-    let pending = pending_dir(&make::find(app)?);
+    let folder = make::find(app)?;
+    let _held = make::lock_to_edit(&folder)?;
+    let pending = pending_dir(&folder);
     if pending.exists() {
         std::fs::remove_dir_all(&pending)?;
     }

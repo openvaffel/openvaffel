@@ -488,6 +488,7 @@ pub fn versions(app: &str) -> Result<Vec<Value>> {
 /// this can be undone like any change.
 pub fn restore(app: &str, version: u64) -> Result<()> {
     let folder = find(app)?;
+    let _held = lock_to_edit(&folder)?;
     let dir = history(&folder).join(version.to_string());
     if !dir.join("app").is_dir() && !dir.join("index.html").exists() {
         bail!("that version is gone");
@@ -659,6 +660,7 @@ pub fn undo(app: &str) -> Result<PathBuf> {
     } else {
         find(app)?
     };
+    let _held = lock_to_edit(&folder)?;
     let last = *snapshots(&folder)
         .last()
         .ok_or_else(|| anyhow!("nothing to undo"))?;
@@ -895,6 +897,17 @@ pub(crate) fn lock_app(folder: &Path) -> Result<Option<std::fs::File>> {
         .write(true)
         .open(folder.join(APP_LOCK))?;
     Ok(lock.try_lock().is_ok().then_some(lock))
+}
+
+/// What Undo, Go back, Keep and Discard say while a change is being made.
+pub const BEING_CHANGED: &str =
+    "This app is being changed. Wait for it to finish, or stop it first.";
+
+/// The app's lock for Undo, Go back, Keep or Discard. Refused while a change
+/// is being made: it started from the version there before, and would bring
+/// that back when it finished.
+pub(crate) fn lock_to_edit(folder: &Path) -> Result<std::fs::File> {
+    lock_app(folder)?.ok_or_else(|| anyhow!(BEING_CHANGED))
 }
 
 /// What bringing one app's copy up to date came to.
@@ -1144,6 +1157,44 @@ mod tests {
         assert_eq!(read_net(&f).unwrap()["version"], "2");
         assert_eq!(read_net(&f).unwrap()["network"], true);
         let _ = std::fs::remove_dir_all(f);
+    }
+
+    #[test]
+    fn versions_wait_while_a_change_is_made() {
+        let f = std::env::temp_dir().join(format!("oa-edit-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&f);
+        std::fs::create_dir_all(f.join("app")).unwrap();
+        std::fs::create_dir_all(f.join(".pending/app")).unwrap();
+        std::fs::create_dir_all(f.join("history/1")).unwrap();
+        std::fs::write(f.join("app.json"), "{}").unwrap();
+        std::fs::write(f.join("app/index.html"), "v2").unwrap();
+        std::fs::write(f.join(".pending/app/index.html"), "v3").unwrap();
+        std::fs::write(f.join("history/1/index.html"), "v1").unwrap();
+        let app = f.to_str().unwrap();
+        {
+            let _changing = lock_app(&f).unwrap().unwrap();
+            for e in [
+                undo(app).map(|_| ()),
+                restore(app, 1),
+                crate::agent::save_change(app),
+                crate::agent::discard_change(app),
+            ] {
+                assert_eq!(e.unwrap_err().to_string(), BEING_CHANGED);
+            }
+            let read = |p: &str| std::fs::read_to_string(f.join(p)).unwrap();
+            assert_eq!(read("app/index.html"), "v2");
+            assert_eq!(read(".pending/app/index.html"), "v3");
+            assert_eq!(read("history/1/index.html"), "v1");
+        }
+        // Once the change is done they work again.
+        crate::agent::discard_change(app).unwrap();
+        assert!(!f.join(".pending").exists());
+        undo(app).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(f.join("app/index.html")).unwrap(),
+            "v1"
+        );
+        std::fs::remove_dir_all(f).unwrap();
     }
 
     #[test]
