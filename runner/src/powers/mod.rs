@@ -221,6 +221,14 @@ impl Rate {
         }
     }
 
+    /// Forgets what was counted (the person acted, so the next one is theirs).
+    pub(crate) fn reset(&self) {
+        self.times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     /// Whether once more is allowed now (counted if so).
     pub(crate) fn allow(&self) -> bool {
         self.allow_at(std::time::Instant::now())
@@ -846,6 +854,8 @@ mod tests {
         assert!(!r.allow_at(t0));
         assert!(r.allow_at(t0 + Duration::from_secs(2)));
         assert!(!r.allow_at(t0 + Duration::from_secs(3)), "3 a minute");
+        assert!(r.allow_at(t0 + Duration::from_secs(61)));
+        r.reset();
         assert!(r.allow_at(t0 + Duration::from_secs(61)));
     }
 

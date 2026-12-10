@@ -142,9 +142,6 @@ pub async fn perm_request(
     }
     if names.iter().any(|n| n == "folder") {
         let got = ask_folder(&app, &me, &folder, &why)?;
-        if got.is_none() {
-            refuse(&folder, "folder");
-        }
         out.insert("folder".into(), json!(got.is_some()));
         if let Some(name) = got {
             out.insert("folderName".into(), json!(name));
@@ -371,7 +368,12 @@ pub(crate) fn ask_folder(
             }
             MessageDialogResult::No => {}
             MessageDialogResult::Custom(s) if s.starts_with("Choose") => {}
-            _ => return Ok(None),
+            _ => {
+                // Declined (not a picker closed or a folder too wide): not
+                // asked again this launch.
+                refuse(folder, "folder");
+                return Ok(None);
+            }
         }
     } else {
         let mut text = format!("It can see, change and move to the {TRASH} what's inside the folder you choose, and nothing else on this computer.");
@@ -392,7 +394,12 @@ pub(crate) fn ask_folder(
         match d.blocking_show_with_result() {
             MessageDialogResult::Ok | MessageDialogResult::Yes => {}
             MessageDialogResult::Custom(s) if s.starts_with("Choose") => {}
-            _ => return Ok(None),
+            _ => {
+                // Declined (not a picker closed or a folder too wide): not
+                // asked again this launch.
+                refuse(folder, "folder");
+                return Ok(None);
+            }
         }
     }
     // Starts in Downloads, the folder people most often mean (tests start elsewhere).
@@ -595,7 +602,14 @@ pub(crate) fn need(me: &App, name: &str) -> Result<(), String> {
     }
 }
 
+/// Coming forward takes the person's typing from whatever they are doing:
+/// now and then, never on a timer (`window.show()`), and always right after
+/// they used the app's menu bar item or shortcut (`emit`).
+pub(crate) static FOCUS: Rate = Rate::new(&[(1, std::time::Duration::from_secs(10))]);
+
+/// Sends the page an event; each is something the person just did.
 pub fn emit(app: &AppHandle, event: &str, data: Value) {
+    FOCUS.reset();
     if let Some(w) = app.get_webview("app").or_else(|| app.get_webview("main")) {
         let _ = w.eval(format!(
             "window.__oaEmit && window.__oaEmit({}, {})",

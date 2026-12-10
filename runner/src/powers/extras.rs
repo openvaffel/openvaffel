@@ -168,9 +168,6 @@ pub fn window_op(
     let w = app.get_window("main").ok_or("no window")?;
     match op.as_str() {
         "show" => {
-            // Coming forward takes the person's typing from whatever they
-            // are doing: now and then, never on a timer.
-            static FOCUS: Rate = Rate::new(&[(1, std::time::Duration::from_secs(10))]);
             w.show().map_err(|e| e.to_string())?;
             if FOCUS.allow() {
                 w.set_focus().map_err(|e| e.to_string())?;
@@ -201,7 +198,9 @@ pub async fn system_run(
     let me = who.me(&webview)?;
     only_app(&webview, &me)?;
     if me.check.is_some() || me.making {
-        return Err("not-allowed: programs don't run while the app is being made or checked".into());
+        return Err(
+            "not-allowed: programs don't run while the app is being made or checked".into(),
+        );
     }
     need(&me, "full")?;
     let o = opts.unwrap_or(Value::Null);

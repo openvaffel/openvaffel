@@ -678,7 +678,11 @@ pub fn app_error_fix(text: String, webview: tauri::Webview, app: AppHandle) -> R
     if webview.label() != "app" {
         return Err("not allowed".into());
     }
-    if !text.starts_with("The app hit an error: ") || !RATE.allow() {
+    if !text.starts_with("The app hit an error: ") {
+        return Ok(());
+    }
+    if !RATE.allow() {
+        show_talk(&app, true);
         return Ok(());
     }
     let text: String = text
