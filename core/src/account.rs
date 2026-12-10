@@ -51,7 +51,8 @@ pub const PRO_ONLY: &str = "The best model comes with Pro.";
 const UNAVAILABLE: &str =
     "OpenVaffel's model isn't answering right now. Try again in a moment, or use your own key.";
 const UNREACHABLE: &str = "Couldn't reach OpenVaffel. Check your connection and try again.";
-const SLOW: &str = "OpenVaffel's server is slow to answer right now. Try again in a moment.";
+const CODE_SHAPE: &str = "The code is the 6 digits in the email.";
+const SLOW: &str = "OpenVaffel's server is slow to answer right now.";
 /// How long a look (a GET: the account, the models, the sign-in choices)
 /// may take: someone is waiting at Build. Sending (sign-in, publish) keeps
 /// the minute.
@@ -324,20 +325,20 @@ pub struct Summary {
 pub struct ProBuilds {
     /// Builds left this period, of `of`.
     #[serde(default)]
-    pub left: Option<u64>,
+    pub left: Option<i64>,
     #[serde(default)]
-    pub of: Option<u64>,
+    pub of: Option<i64>,
     /// Of those, how many may still use the best model, of `best_of`.
     #[serde(default)]
-    pub best_left: Option<u64>,
+    pub best_left: Option<i64>,
     #[serde(default)]
-    pub best_of: Option<u64>,
+    pub best_of: Option<i64>,
     /// The model the next build gets (None once none are left).
     #[serde(default)]
     pub next_model: Option<String>,
     /// When the period ends and its builds come back (Unix milliseconds).
     #[serde(default)]
-    pub period_end: Option<u64>,
+    pub period_end: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -398,10 +399,19 @@ pub fn verify(
     email: &str,
     code: &str,
 ) -> Result<(Summary, bool)> {
+    // Only the digits ("381 122" pasted); anything else is never sent, as
+    // each try sent counts against the few the server allows.
+    let code: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(anyhow!(CODE_SHAPE));
+    }
     let v = server.post(
         "/v1/auth/verify",
         None,
-        json!({ "email": email.trim(), "code": code.trim() }),
+        json!({ "email": email.trim(), "code": code }),
     )?;
     keep_session(vault, v)
 }
@@ -1044,6 +1054,27 @@ mod tests {
         // What the window gets has no session in it.
         assert!(!a.view().to_string().contains(SESSION));
         assert_eq!(a.view()["left"], "About 4-5 builds left today");
+    }
+
+    /// A code that isn't 6 digits never reaches the server (each try counts there).
+    #[test]
+    fn only_a_six_digit_code_is_sent() {
+        let answer = json!({ "session": SESSION, "created": false, "account": account(None) });
+        let (base, seen) = serve(vec![json_answer(answer)]);
+        let server = Server::at(&base).unwrap();
+        let vault = Memory::default();
+        for bad in ["12345", "abcdef", "1234567", "12 34 5", ""] {
+            let e = verify(&server, &vault, "a@b.co", bad).unwrap_err();
+            assert_eq!(e.to_string(), CODE_SHAPE, "{bad}");
+        }
+        assert!(seen.try_recv().is_err());
+        // Pasted with a space or a dash: the digits are sent.
+        verify(&server, &vault, "a@b.co", " 381 122 ").unwrap();
+        let r = seen.recv().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&r.body).unwrap()["code"],
+            "381122"
+        );
     }
 
     #[test]
