@@ -94,9 +94,11 @@ pub(crate) fn policy(network: bool) -> String {
 
 pub(crate) fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "html" | "htm" => "text/html",
-        "js" | "mjs" => "text/javascript",
-        "css" => "text/css",
+        // UTF-8 unless a file says otherwise: a page without a charset
+        // would read "bølge.js" in its own text as Latin-1.
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
         "json" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
@@ -177,6 +179,34 @@ pub(crate) fn not_found() -> Reply {
         .unwrap()
 }
 
+/// A request's path as the file's name: "my%20file.js" is "my file.js",
+/// "b%C3%B8lge.js" "bølge.js". None for a part that decodes to something a
+/// name can't hold (a slash, a NUL, "..") or bytes that aren't UTF-8.
+pub(crate) fn file_path(raw: &str) -> Option<String> {
+    let mut parts = vec![];
+    for part in raw.split('/') {
+        let b = part.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' {
+                let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        let part = String::from_utf8(out).ok()?;
+        if part.contains(['/', '\\', '\0']) || part == ".." {
+            return None;
+        }
+        parts.push(part);
+    }
+    Some(parts.join("/"))
+}
+
 /// A service worker's script. No page here may have one: on Windows an
 /// app's page and its conversation column share an origin, and a worker
 /// registered by the app would answer for the column's page too.
@@ -187,7 +217,10 @@ pub(crate) fn worker_script<B>(req: &http::Request<B>) -> bool {
 /// A file from an app's folder: only files inside `dir`, no climbing out
 /// with "..". Before the app's first page exists, the waiting page.
 pub(crate) fn serve_dir(dir: &Path, rel: &str, csp: &str) -> Reply {
-    let rel = if rel.is_empty() { "index.html" } else { rel };
+    let Some(rel) = file_path(rel) else {
+        return not_found();
+    };
+    let rel = if rel.is_empty() { "index.html" } else { &rel };
     let path = dir.join(rel);
     if rel == "index.html" && !path.exists() {
         return respond(

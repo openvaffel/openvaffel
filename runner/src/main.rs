@@ -731,6 +731,24 @@ mod tests {
     }
 
     #[test]
+    fn served_paths_are_read_as_file_names() {
+        assert_eq!(serve::file_path("my%20file.js").as_deref(), Some("my file.js"));
+        assert_eq!(serve::file_path("b%C3%B8lge.js").as_deref(), Some("bølge.js"));
+        assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
+        assert_eq!(serve::file_path("").as_deref(), Some(""));
+        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%zz", "a%2", "%ff"] {
+            assert_eq!(serve::file_path(bad), None, "{bad}");
+        }
+        let d = std::env::temp_dir().join(format!("oa-serve-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("bølge.js"), "x").unwrap();
+        assert_eq!(serve_dir(&d, "b%C3%B8lge.js", "").status(), 200);
+        assert_eq!(serve_dir(&d, "%2e%2e/etc", "").status(), 404);
+        assert_eq!(serve::mime(Path::new("a.html")), "text/html; charset=utf-8");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn the_load_check_downloads_nothing() {
         assert!(!may_download(true));
         assert!(may_download(false));
