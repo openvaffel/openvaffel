@@ -1,0 +1,279 @@
+// A stand-in for the Helper and the Runner, for the page checks
+// (scripts/page-checks.sh). manager.html talks to the app only through
+// `window.oa` (runner/src/serve.rs `oa_bridge`, copied in as it is) and
+// `window.__TAURI_INTERNALS__.invoke`; this answers every command it sends
+// from a small world `W` that checks set up and change.
+//
+// Helper requests (`helper_start` with `{op, ...}`) are answered the way
+// cli/src/helper.rs `handle` answers them, with the shapes it uses:
+// `{ok: ...}` or `{error: "..."}`. An op the Helper doesn't know, or a request
+// missing a field the `Request` enum needs, is a failed check, not an answer.
+//
+// Everything lives under `window.PCSTUB`: the page's own top-level names
+// (`$`, `run`, `S`, `A`, ...) are global, and one declared twice would stop
+// a whole script.
+(() => {
+  "use strict";
+  const PROVIDERS = [
+    // core/prompts/providers.json, then OpenVaffel's own (core/src/account.rs `provider`).
+    { id: "anthropic", name: "Anthropic", key_env: "ANTHROPIC_API_KEY", kind: "claude", key_url: "https://console.anthropic.com/settings/keys" },
+    { id: "fireworks", name: "Fireworks", key_env: "FIREWORKS_API_KEY", kind: "cloud", key_url: "https://fireworks.ai/account/api-keys" },
+    { id: "groq", name: "Groq", key_env: "GROQ_API_KEY", kind: "cloud", key_url: "https://console.groq.com/keys" },
+    { id: "huggingface", name: "Hugging Face", key_env: "HF_TOKEN", kind: "cloud", key_url: "https://huggingface.co/settings/tokens" },
+    { id: "lmstudio", name: "LM Studio", key_env: null, kind: "local" },
+    { id: "ollama", name: "Ollama", key_env: null, kind: "local" },
+    { id: "openrouter", name: "OpenRouter", key_env: "OPENROUTER_API_KEY", kind: "cloud", key_url: "https://openrouter.ai/keys" },
+    { id: "openvaffel", name: "OpenVaffel", key_env: null, kind: "openvaffel" },
+    { id: "together", name: "Together", key_env: "TOGETHER_API_KEY", kind: "cloud", key_url: "https://api.together.xyz/settings/api-keys" },
+    { id: "vllm", name: "vLLM", key_env: null, kind: "local" },
+  ];
+  // Words the Helper and core say, as they say them.
+  const SAID = {
+    signedOut: "Sign in to use OpenVaffel's model.", // core/src/account.rs SIGNED_OUT
+    proOnly: "The best model comes with Pro.", // PRO_ONLY
+    badKey: name => name + " didn't accept that key.", // core/src/model.rs Test::BadKey
+    noList: name => "Couldn't get " + name + "'s model list.",
+    pasteFirst: name => "Paste your " + name + " key first.",
+  };
+  // Fields each op needs (the `Request` enum's fields without #[serde(default)]).
+  const NEEDS = {
+    make: ["request"], rename: ["app", "name"], change: ["app", "request"], save_change: ["app"], discard_change: ["app"],
+    versions: ["app"], restore: ["app", "version"], undo: ["app"], list: [], open: ["app"], settings: [],
+    share_peek: ["file"], share_install: ["file"], explore_list: [], explore_image: ["id"],
+    explore_install: ["id", "shown"], explore_link: ["link"], models: ["provider"], connect: ["provider", "model"],
+    settings_set: [], key_remove: ["provider"], limits_set: ["monthly"], account_status: [],
+    sign_in_start: ["email"], sign_in_verify: ["email", "code"], oauth_providers: [], oauth_start: ["provider"],
+    oauth_cancel: [], oauth_finish: ["link"], set_profile: ["name", "handle"], sign_out: [], account_summary: [],
+    pro_checkout: [], update_status: [], updates_set: ["auto"], update_check: [], update_install: [],
+  };
+
+  const W = {
+    // The Helper's world. Checks change these in a scenario's setup (before the
+    // page starts) or while it runs.
+    configured: true, provider: "openvaffel", build_model: "openvaffel", monthly_limit: 20,
+    keys: new Set(), // providers with a saved key
+    session: null, // the account (core `Summary`) when signed in
+    code: "123456", // the code the email has
+    local: { ollama: { up: false, models: [] }, lmstudio: { up: false, models: [] }, vllm: { up: false, models: [] } },
+    oauth: [], // Google, Apple: as the server lists them
+    oauthWaiting: null, oauthState: "s1",
+    badKeys: new Set(), // keys a service refuses
+    apps: [], drafts: [], inbox: [], shared: {},
+    gallery: [], galleryNow: {}, // listings; the server's newer listing by id
+    update: { updates: false, auto: true },
+    nextDraft: 1,
+    // What was asked, in order: {op, req, n} for Helper ops; {cmd, args} for the rest.
+    log: [], cmds: [], answered: [], problems: [],
+  };
+
+  const view = () => {
+    const signed = !!W.session;
+    const providers = PROVIDERS.map(p => ({
+      id: p.id, name: p.name, needs_key: !!p.key_env,
+      has_key: p.id === "openvaffel" ? signed : p.key_env ? W.keys.has(p.id) : true,
+      base_url: "", kind: p.kind, key_url: p.key_url || null,
+    }));
+    const ready = W.configured && providers.some(p => p.id === W.provider && p.has_key);
+    return { provider: W.provider, build_model: W.build_model, providers, ready, first_run: !W.configured,
+      monthly_limit: W.monthly_limit, spent_this_month: 0, signed_in: signed };
+  };
+  const words = a => {
+    const { low, high } = a.left.builds, when = a.plan === "pro" ? "this month" : "today";
+    return high === 0 ? "No builds left " + when : low === high ? "About " + low + " builds left " + when : "About " + low + "-" + high + " builds left " + when;
+  };
+  const accountView = () => W.session ? { signed_in: true, account: JSON.parse(JSON.stringify(W.session)), left: words(W.session) } : { signed_in: false };
+  const prov = id => PROVIDERS.find(p => p.id === id);
+
+  // One Helper op: the value of its `ok`, or a thrown Error for `{error}`.
+  const OPS = {
+    settings: () => view(),
+    list: () => ({ apps: W.apps }),
+    account_summary: () => accountView(),
+    account_status: () => ({ signed_in: !!W.session }),
+    oauth_providers: () => ({ providers: W.oauth }),
+    update_status: () => W.update,
+    updates_set: r => { W.update = Object.assign({}, W.update, { auto: r.auto }); return W.update; },
+    update_check: () => W.update,
+    update_install: () => ({ installing: true }),
+    models: r => {
+      const p = prov(r.provider);
+      if (!p) throw new Error("no provider called " + r.provider);
+      if (p.id === "openvaffel") return W.session ? { models: W.session.plan === "pro" ? ["openvaffel", "openvaffel-best"] : ["openvaffel"] } : { models: [], message: SAID.signedOut };
+      if (p.id === "anthropic") return { models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] };
+      const l = W.local[p.id];
+      if (l) return l.up ? { models: l.models.slice() } : { models: [], message: SAID.noList(p.name) };
+      return W.keys.has(p.id) ? { models: ["some/model"] } : { models: [], message: SAID.noList(p.name) };
+    },
+    connect: r => {
+      const p = prov(r.provider), model = String(r.model).trim();
+      if (!p) throw new Error("no provider called " + r.provider);
+      if (p.id === "openvaffel") {
+        if (!W.session) return { connected: false, message: SAID.signedOut };
+        const offered = W.session.plan === "pro" ? ["openvaffel", "openvaffel-best"] : ["openvaffel"];
+        if (!offered.includes(model)) return { connected: false, message: model === "openvaffel-best" ? SAID.proOnly : "OpenVaffel doesn't offer that model." };
+        Object.assign(W, { provider: p.id, build_model: model, configured: true });
+        return { connected: true };
+      }
+      const fresh = r.key ? String(r.key).trim() : "";
+      if (p.key_env && !fresh && !W.keys.has(p.id)) return { connected: false, message: SAID.pasteFirst(p.name) };
+      if (fresh && W.badKeys.has(fresh)) return { connected: false, message: SAID.badKey(p.name), bad_key: true };
+      const l = W.local[p.id];
+      if (l && !(l.up && l.models.includes(model))) return { connected: false, message: p.name + " isn't answering." };
+      if (fresh) W.keys.add(p.id);
+      Object.assign(W, { provider: p.id, build_model: model, configured: true });
+      return { connected: true };
+    },
+    settings_set: r => { if (r.provider) W.provider = r.provider; if (r.build_model) W.build_model = r.build_model; return { saved: true }; },
+    key_remove: r => {
+      const p = prov(r.provider);
+      if (!p || !p.key_env) throw new Error("no key to remove for " + r.provider);
+      W.keys.delete(p.id);
+      const switched = W.configured && W.provider === p.id;
+      if (switched) { W.provider = "openvaffel"; W.build_model = "openvaffel"; }
+      return { settings: view(), switched };
+    },
+    limits_set: r => { if (!(r.monthly > 0)) throw new Error("the limit must be more than $0"); W.monthly_limit = r.monthly; return { saved: true }; },
+    sign_in_start: () => ({ sent: true }),
+    sign_in_verify: r => {
+      if (r.code !== W.code) throw new Error("That code isn't right. Check the email, or send a new one.");
+      W.session = PCSTUB.account({ email: r.email });
+      return Object.assign(accountView(), { created: true });
+    },
+    oauth_start: r => { W.oauthWaiting = r.provider; return { waiting: true }; },
+    oauth_cancel: () => { W.oauthWaiting = null; return { waiting: false }; },
+    oauth_finish: r => {
+      const m = /^openvaffel:\/\/signin\?(.*)$/i.exec(r.link);
+      if (!m) return { ignored: true };
+      const q = new URLSearchParams(m[1]);
+      if (!W.oauthWaiting) return { waiting: false };
+      if (q.get("state") !== W.oauthState) return { ignored: true };
+      const provider = W.oauthWaiting; W.oauthWaiting = null;
+      // core/src/account.rs `oauth_stopped`, for the stops checks use.
+      const STOPPED = { cancelled: "Sign-in was cancelled.", no_email: "Google didn't share an email address. Try again, or continue with email." };
+      if (q.get("error")) return { stopped: q.get("error"), message: STOPPED[q.get("error")] || "Signing in didn't work. Try again in a moment." };
+      W.session = PCSTUB.account({ email: "oauth@example.com" });
+      return Object.assign(accountView(), { created: false });
+    },
+    set_profile: r => { W.session.name = r.name; W.session.handle = r.handle; return accountView(); },
+    sign_out: () => { W.session = null; return { signed_in: false, revoked: true, note: null }; },
+    pro_checkout: () => ({ url: "https://checkout.example/pro" }),
+    make: r => {
+      const id = "d" + W.nextDraft++;
+      W.drafts.unshift({ id, request: r.request, name: null, phase: "planning", started: 0, part: null, parts: 0 });
+      return { draft: id };
+    },
+    open: () => ({ opened: true }),
+    share_peek: r => { const s = W.shared[r.file]; if (!s) throw new Error("That file isn't an app shared from OpenVaffel."); return s; },
+    share_install: r => { const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },
+    explore_list: () => ({ apps: W.gallery }),
+    explore_image: () => ({ src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" }),
+    explore_install: r => {
+      const now = W.galleryNow[r.id] || W.gallery.find(e => e.id === r.id);
+      if (!now) throw new Error("The Gallery has no app called " + r.id);
+      if (!W.session) return { needs_sign_in: true };
+      if (now.version !== r.shown.version || now.sha256 !== r.shown.sha256) return { changed: now };
+      return { id: "app-" + r.id, name: now.name, opened: true };
+    },
+    explore_link: r => {
+      const id = (/^openvaffel:\/\/(?:explore|gallery)\/([^/?#]*)/i.exec(r.link) || [])[1];
+      const e = W.gallery.find(x => x.id === id);
+      if (!e) throw new Error("The Gallery has no app called " + id);
+      return { opened: false, listing: e, prompt: "" };
+    },
+  };
+
+  // Answers checks put in front of the world: `fn(req)` returns `{ok}`, `{error}`,
+  // or undefined to let the world answer.
+  const overrides = [];
+  // Requests held until a check lets them go.
+  const holds = [], held = [];
+  let jobN = 0;
+  const jobs = new Map();
+
+  function answer(req) {
+    for (const o of overrides.slice()) {
+      if (o.op !== req.op || (o.match && !o.match(req))) continue;
+      const a = typeof o.fn === "function" ? o.fn(req) : o.fn;
+      if (a === undefined) continue;
+      if (o.once) overrides.splice(overrides.indexOf(o), 1);
+      return a;
+    }
+    try { return { ok: OPS[req.op](req) }; } catch (e) { return { error: e.message }; }
+  }
+  function settle(job) {
+    job.done = answer(job.req);
+    W.answered.push({ op: job.req.op, req: job.req, done: job.done });
+    for (const w of job.waiters.splice(0)) w();
+  }
+
+  function start(req) {
+    if (!req || typeof req !== "object" || typeof req.op !== "string") { W.problems.push("a request without an op: " + JSON.stringify(req)); return Promise.reject("bad request"); }
+    const need = NEEDS[req.op];
+    if (!need) { W.problems.push("the Helper has no op called " + req.op); return Promise.resolve(failJob(req, "bad request (" + req.op + ")")); }
+    const missing = need.filter(k => req[k] === undefined || req[k] === null);
+    if (req.op === "explore_install" && req.shown) for (const k of ["version", "sha256", "powers"]) if (req.shown[k] === undefined) missing.push("shown." + k);
+    if (missing.length) { W.problems.push(req.op + " sent without " + missing.join(", ")); return Promise.resolve(failJob(req, "bad request (" + req.op + ")")); }
+    W.log.push({ op: req.op, req: JSON.parse(JSON.stringify(req)), n: W.log.length });
+    if (PCSTUB.rejectStart.has(req.op)) return Promise.reject("The Helper isn't running.");
+    const job = { id: ++jobN, req, done: null, waiters: [], polls: 0 };
+    jobs.set(job.id, job);
+    const h = holds.find(h => h.op === req.op && (!h.match || h.match(req)));
+    if (h) { held.push(job); if (h.once) holds.splice(holds.indexOf(h), 1); }
+    else settle(job);
+    return Promise.resolve(job.id);
+  }
+  function failJob(req, msg) { const job = { id: ++jobN, req, done: { error: msg }, waiters: [], polls: 0 }; jobs.set(job.id, job); return job.id; }
+  function poll(id) {
+    const job = jobs.get(id);
+    if (!job) return Promise.reject("no such job");
+    job.polls++;
+    if (PCSTUB.rejectPoll.has(job.req.op)) return Promise.reject("The Helper stopped answering.");
+    const reply = () => ({ line: null, done: job.done, preview: null, preview_n: 0, thought: null });
+    // The real path once in a while: not done yet, then done at the next poll.
+    if (PCSTUB.slowPolls && job.polls === 1 && job.done) return Promise.resolve({ line: null, done: null, preview: null, preview_n: 0, thought: null });
+    if (job.done) return Promise.resolve(reply());
+    // Held: the poll waits for the answer rather than coming back every 350 ms.
+    return new Promise(res => job.waiters.push(() => res(reply())));
+  }
+
+  const COMMANDS = {
+    helper_start: a => start(a.req),
+    helper_poll: a => poll(a.job),
+    helper_stop: () => Promise.resolve(null),
+    drafts_list: () => Promise.resolve(JSON.parse(JSON.stringify(W.drafts))),
+    draft_show: () => Promise.resolve(null),
+    shared_pending: () => Promise.resolve(W.inbox.splice(0)),
+    quit_for_update: () => PCSTUB.quitFails ? Promise.reject("not allowed") : Promise.resolve(null),
+  };
+  const PCSTUB = window.PCSTUB = {
+    W, SAID, PROVIDERS,
+    rejectStart: new Set(), rejectPoll: new Set(), slowPolls: false, quitFails: false,
+    // A signed-in account (core `Summary`), with what's given changed.
+    account: (o = {}) => Object.assign({ email: "ada@example.com", name: null, handle: null, plan: "free", past_due: false, left: { builds: { low: 3, high: 3 } }, pro_builds: null }, o),
+    signIn: (o = {}) => { W.session = PCSTUB.account(o); },
+    firstRun: () => { W.configured = false; },
+    // Put an answer in front of the world for `op` (`once`: the next one only).
+    on: (op, fn, opts = {}) => { overrides.unshift({ op, fn, match: opts.match, once: !!opts.once }); },
+    fail: (op, error, opts = {}) => PCSTUB.on(op, { error }, opts),
+    // Hold `op`'s requests (those `match` says) until `release`.
+    hold: (op, match, once) => { holds.push({ op, match, once }); },
+    unhold: op => { for (let i = holds.length - 1; i >= 0; i--) if (holds[i].op === op) holds.splice(i, 1); },
+    held: op => held.filter(j => j.req.op === op).map(j => j.req),
+    // Lets held requests go (the oldest first, or those `match` says), answered as the world is now.
+    release: (op, match) => {
+      let n = 0;
+      for (const j of held.slice()) if (j.req.op === op && (!match || match(j.req))) { held.splice(held.indexOf(j), 1); settle(j); n++; }
+      return n;
+    },
+    sent: op => W.log.filter(e => e.op === op).map(e => e.req),
+    ops: () => W.log.map(e => e.op),
+  };
+  window.__TAURI_INTERNALS__ = Object.freeze({
+    invoke: (cmd, args) => {
+      W.cmds.push({ cmd, args: args || {} });
+      const f = COMMANDS[cmd];
+      if (!f) { W.problems.push("the Runner has no command called " + cmd); return Promise.reject("unknown command " + cmd); }
+      return f(args || {});
+    },
+  });
+})();

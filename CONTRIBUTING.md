@@ -17,8 +17,18 @@ To work without touching your own apps, give the build a separate setup:
     cargo fmt --all
     cargo clippy --all-targets -- -D warnings
     cargo test
+    scripts/page-checks.sh
 
-CI runs the same three on macOS.
+CI runs the same four on macOS.
+
+`scripts/page-checks.sh` checks how OpenVaffel's own window behaves
+(`runner/pages/manager.html`): it loads the page unchanged in WebKit, headless,
+with a stand-in for the Helper (`runner/pages/tests/stub.js`, which answers each
+`op` the way `cli/src/helper.rs` does), once per check in
+`runner/pages/tests/checks/`, and fails if any check does. It needs macOS and
+Xcode's command line tools; `--only <name>` runs some, `--verbose` lists all.
+A change to the window comes with checks for it; a new Helper request needs
+its fields in `stub.js` too.
 
 ## Where things are
 

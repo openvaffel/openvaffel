@@ -20,6 +20,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: Page checks
+        run: scripts/page-checks.sh
 
   windows:
     runs-on: windows-latest
