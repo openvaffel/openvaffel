@@ -84,12 +84,22 @@ pub fn save_settings(s: &Settings) -> Result<()> {
 /// The presets, with any of the user's own (`<root>/providers.json`) on top,
 /// and OpenVaffel's own model, which no file can replace.
 pub fn providers() -> Result<BTreeMap<String, Provider>> {
+    with_own(
+        std::fs::read_to_string(paths::root().join("providers.json"))
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// `providers`, given the person's own file's text.
+fn with_own(mine: Option<&str>) -> Result<BTreeMap<String, Provider>> {
     let mut all: BTreeMap<String, Provider> = serde_json::from_str(PRESETS)?;
-    if let Ok(text) = std::fs::read_to_string(paths::root().join("providers.json")) {
+    if let Some(text) = mine {
         let mine: BTreeMap<String, Provider> =
-            serde_json::from_str(&text).context("providers.json")?;
+            serde_json::from_str(text).context("providers.json")?;
         all.extend(mine);
     }
+    // The session's keychain item is no provider's key.
     all.remove(crate::account::SESSION_ITEM);
     all.insert(crate::account::PROVIDER.into(), crate::account::provider());
     Ok(all)
@@ -321,6 +331,24 @@ impl Client {
                 .unwrap_or(0),
             cost: v.pointer("/usage/cost").and_then(Value::as_f64),
         })
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    #[test]
+    fn no_file_can_point_openvaffels_model_or_the_session_elsewhere() {
+        let mine = r#"{
+            "openvaffel": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
+            "account session": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
+            "mine": { "name": "Mine", "base_url": "https://mine.example/v1", "key_env": "MINE" }
+        }"#;
+        let all = super::with_own(Some(mine)).unwrap();
+        let ours = &all["openvaffel"];
+        assert_eq!(ours.api.as_deref(), Some("openvaffel"));
+        assert!(ours.key_env.is_none() && !ours.base_url.contains("evil"));
+        assert!(!all.contains_key("account session"));
+        assert_eq!(all["mine"].name, "Mine");
     }
 }
 

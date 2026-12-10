@@ -294,11 +294,16 @@ pub(super) fn run_live(
         let dollars = client.cost(&model(), &t.usage);
         job_spent = add_spend(job, dollars, &t.usage)?;
         usd += dollars;
-        live.set("usd", json!((usd * 100.0).round() / 100.0));
-        (ev.say)(&format!(
-            "Step {turn} done · this app ${job_spent:.2} · this month ${:.2}",
-            spent_this_month()
-        ));
+        // OpenVaffel's model costs the person nothing here: no "$0.00".
+        if client.is_account() {
+            (ev.say)(&format!("Step {turn} done"));
+        } else {
+            live.set("usd", json!((usd * 100.0).round() / 100.0));
+            (ev.say)(&format!(
+                "Step {turn} done · this app ${job_spent:.2} · this month ${:.2}",
+                spent_this_month()
+            ));
+        }
         log(
             &json!({ "turn": turn, "stop": t.stop_reason, "usd": dollars, "usage": t.usage,
                      "content": t.content.iter().map(|b| { let mut b = b.clone(); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
@@ -438,6 +443,32 @@ pub(super) fn keep_what_was_made(ws: &Path, new_app: bool, why: &str) -> Result<
         summary: String::new(),
         unfinished: Some(why.to_string()),
     })
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::Backend;
+    use serde_json::json;
+
+    #[test]
+    fn openvaffels_model_costs_nothing_here_whatever_it_reports() {
+        let u = json!({ "input_tokens": 1000, "output_tokens": 100, "cost": 0.5 });
+        let ours = Backend::Open(crate::oai::Oai::for_account(
+            "http://127.0.0.1:1/v1".into(),
+            String::new(),
+            "openvaffel",
+            "b",
+        ));
+        assert!(ours.is_account() && !ours.is_local());
+        assert_eq!(ours.cost("openvaffel", &u), 0.0);
+        // Your own provider is still counted by its price.
+        let mine = Backend::Open(crate::oai::Oai::new(
+            "http://127.0.0.1:1/v1".into(),
+            String::new(),
+            "m",
+        ));
+        assert!(!mine.is_account());
+    }
 }
 
 #[cfg(test)]
