@@ -35,7 +35,7 @@ the following.
 
 **Deleting your account**
 - When you delete your account, its sessions, gets, reports, submissions, sign-in code and running calls are removed too.
-- Of each Paddle subscription it had, only Paddle's subscription id, status and period are kept, with nothing linking them to you or to Paddle's customer, so that later news of it from Paddle can be answered.
+- Of each Paddle subscription it had, only Paddle's subscription id, its status and period are kept, so that later news of it from Paddle can be answered. Nothing on this server ties them to you any more (Paddle itself still knows whose subscription it was). They are kept for good, like the record of handled Paddle events.
 - Your apps leave Explore. Their ids stay reserved so that no one else can reuse them, but they are no longer tied to you.
 - A record that a Paddle event was handled is kept. It holds only Paddle's event id and when it was handled.
 - Your @handle is kept as retired, without anything linking it to you, so no one else can take it and pass as you.

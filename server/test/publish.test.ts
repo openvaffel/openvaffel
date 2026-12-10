@@ -283,11 +283,16 @@ describe('publishing', () => {
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
     const { submission: first } = await body(await publish(w, ada, await publishForm('tide', await app())));
-    await w.env.DB.prepare("UPDATE submissions SET status = 'approving' WHERE id = ?").bind(first).run();
+    await w.env.DB.prepare("UPDATE submissions SET status = 'approving', decided_at = ? WHERE id = ?").bind(w.t.now, first).run();
     const { submission: second } = await body(await publish(w, ada, await publishForm('tide', await app({ 'app/x.js': 'v2' }))));
     const res = await w.call('POST', `/v1/admin/submissions/${second}/approve`, { token: boss });
     expect((await body(res)).error.code).toBe('app_busy');
     expect((await w.env.DB.prepare('SELECT status FROM submissions WHERE id = ?').bind(second).first<{ status: string }>())!.status).toBe('pending');
+    // An approval that died half-way holds nothing up for long, and its sending can be approved later.
+    w.t.now += 11 * 60_000;
+    expect((await w.call('POST', `/v1/admin/submissions/${second}/approve`, { token: boss })).status).toBe(200);
+    expect((await w.call('POST', `/v1/admin/submissions/${first}/approve`, { token: boss })).status).toBe(200);
+    expect((await index(w)).apps.map((a: any) => a.version)).toEqual([2]);
   });
 
   it('keeps every app in index.json when several are approved at once', async () => {

@@ -251,15 +251,22 @@ export async function pendingFile(env: Env, sid: string, which: string): Promise
   });
 }
 
+/** Longer than any approval takes: a claim this old was left by one that died. */
+const STALE_CLAIM_MS = 10 * 60_000;
+
 /** POST /v1/admin/submissions/:id/approve: into the catalog, as the app's next version. */
 export async function approve(env: Env, sid: string, now: number): Promise<Response> {
   // Claimed first, so two approvals of one sending can't both go on, nor
-  // two sendings of one app at once (versions and the icon go in order).
+  // two sendings of one app at once (versions and the icon go in order). A
+  // claim older than STALE_CLAIM_MS was an approval that died half-way: it
+  // blocks nothing, and its sending can be approved again.
+  const stale = now - STALE_CLAIM_MS;
   const claim = await env.DB.prepare(
-    `UPDATE submissions SET status = 'approving' WHERE id = ?1 AND status = 'pending'
-     AND NOT EXISTS (SELECT 1 FROM submissions o WHERE o.app_id = submissions.app_id AND o.status = 'approving')`,
+    `UPDATE submissions SET status = 'approving', decided_at = ?2
+     WHERE id = ?1 AND (status = 'pending' OR (status = 'approving' AND COALESCE(decided_at, 0) <= ?3))
+     AND NOT EXISTS (SELECT 1 FROM submissions o WHERE o.app_id = submissions.app_id AND o.id != ?1 AND o.status = 'approving' AND o.decided_at > ?3)`,
   )
-    .bind(sid)
+    .bind(sid, now, stale)
     .run();
   if (claim.meta.changes !== 1) {
     const busy = await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ? AND status = 'pending'").bind(sid).first();
@@ -267,7 +274,7 @@ export async function approve(env: Env, sid: string, now: number): Promise<Respo
       ? fail(409, 'app_busy', 'Another version of this app is being approved. Try again in a moment.')
       : fail(409, 'not_pending', 'This submission is not waiting for review.');
   }
-  const back = () => env.DB.prepare("UPDATE submissions SET status = 'pending' WHERE id = ? AND status = 'approving'").bind(sid).run();
+  const back = () => env.DB.prepare("UPDATE submissions SET status = 'pending', decided_at = NULL WHERE id = ? AND status = 'approving'").bind(sid).run();
   try {
     return await approveClaimed(env, sid, now, back);
   } catch (e) {
