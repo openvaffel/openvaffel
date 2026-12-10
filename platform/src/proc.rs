@@ -87,28 +87,17 @@ mod win {
 
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
     };
 
-    /// A Job Object holding the child; whatever it starts joins the job too,
-    /// and stops when the call is over (the job's handle closes, `Drop`).
+    /// A Job Object holding the child; whatever it starts joins the job too.
     /// (A program that starts something in the moment before it joins can
     /// leave that one behind.)
     pub fn job_for(child: &Child) -> Option<isize> {
         // SAFETY: the job handle is ours; the child's handle is live while
-        // `child` is; the limit information is a plain struct we own.
+        // `child` is.
         unsafe {
             let job = CreateJobObjectW(None, None).ok()?;
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let _ = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
             if AssignProcessToJobObject(job, HANDLE(child.as_raw_handle() as *mut _)).is_err() {
                 let _ = CloseHandle(job);
                 return None;

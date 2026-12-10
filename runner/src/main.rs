@@ -739,7 +739,10 @@ mod tests {
         assert_eq!(serve::file_path("b%C3%B8lge.js").as_deref(), Some("bølge.js"));
         assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
         assert_eq!(serve::file_path("").as_deref(), Some(""));
-        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%zz", "a%2", "%ff"] {
+        assert_eq!(serve::file_path("100%.png").as_deref(), Some("100%.png"));
+        assert_eq!(serve::file_path("a%2").as_deref(), Some("a%2"));
+        assert_eq!(serve::file_path("%zz").as_deref(), Some("%zz"));
+        for bad in ["..%2fx", "%2e%2e/x", "a%5cb", "a%00", "%ff"] {
             assert_eq!(serve::file_path(bad), None, "{bad}");
         }
         let d = std::env::temp_dir().join(format!("oa-serve-{}", std::process::id()));

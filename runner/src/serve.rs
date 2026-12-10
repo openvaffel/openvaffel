@@ -183,8 +183,9 @@ pub(crate) fn not_found() -> Reply {
 }
 
 /// A request's path as the file's name: "my%20file.js" is "my file.js",
-/// "b%C3%B8lge.js" "bølge.js". None for a part that decodes to something a
-/// name can't hold (a slash, a NUL, "..") or bytes that aren't UTF-8.
+/// "b%C3%B8lge.js" "bølge.js"; a "%" that starts no escape is itself
+/// ("100%.png"). None for a part that decodes to something a name can't
+/// hold (a slash, a NUL, "..") or bytes that aren't UTF-8.
 pub(crate) fn file_path(raw: &str) -> Option<String> {
     let mut parts = vec![];
     for part in raw.split('/') {
@@ -192,9 +193,11 @@ pub(crate) fn file_path(raw: &str) -> Option<String> {
         let mut out = Vec::with_capacity(b.len());
         let mut i = 0;
         while i < b.len() {
-            if b[i] == b'%' {
-                let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-                out.push(u8::from_str_radix(hex, 16).ok()?);
+            let escape = b
+                .get(i + 1..i + 3)
+                .filter(|h| b[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit));
+            if let Some(h) = escape {
+                out.push(u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?);
                 i += 3;
             } else {
                 out.push(b[i]);
