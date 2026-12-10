@@ -1,0 +1,18 @@
+{
+  "name": "openvaffel-account",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --var DEV_LOG_CODES:1",
+    "db:local": "wrangler d1 migrations apply openvaffel-accounts --local",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@cloudflare/workers-types": "^4.20260702.1",
+    "typescript": "^5.9.3",
+    "vitest": "3.2.4",
+    "wrangler": "4.72.0"
+  }
+}
