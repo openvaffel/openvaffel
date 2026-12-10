@@ -1,5 +1,6 @@
 // Home's app tiles: buttons that open their app, and a menu (Open, Share…,
-// Show in Finder) from a right-click, the "···" button or Shift+F10.
+// Show in Finder; Rename…, Change Icon…; Delete…) from a right-click, the
+// "···" button or Shift+F10.
 const APPS = [
   { id: "tea-timer", name: "Tea Timer", model: "openvaffel", created: 300, installed: "/Applications/Tea Timer.app", icon: null },
   { id: "notes", name: "Notes", model: "openvaffel", created: 200, installed: "/Applications/Notes.app", icon: null },
@@ -8,7 +9,9 @@ const DRAFT = { id: "d7", request: "A clock", name: "Clock", phase: "building", 
 const withApps = W => { W.apps = JSON.parse(JSON.stringify(APPS)); };
 const tile = id => document.querySelector(`#list .app[data-app="${id}"]`);
 const menu = () => document.getElementById("tileMenu");
-const items = () => [...menu().children];
+const items = () => [...menu().querySelectorAll("[role=menuitem]")];
+const item = text => items().find(i => i.textContent === text);
+const ITEMS = "Open | Share… | Show in Finder | Rename… | Change Icon… | Delete…";
 const open = () => !menu().hidden;
 const tiles = async t => { await t.until("the tiles are drawn", () => !!tile("tea-timer")); };
 const rect = e => e.getBoundingClientRect();
@@ -53,6 +56,7 @@ PC.test("tiles", "drafts get no menu", W => { withApps(W); W.drafts = [DRAFT]; }
   draft.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 100, clientY: 100 }));
   await t.settle();
   t.ok("Shift+F10, the menu key and a right-click open nothing", !open());
+  t.ok("so no Rename…, Change Icon… or Delete…", !t.vis("nameVeil") && !t.vis("appDelVeil"));
 });
 
 PC.test("tiles", "··· opens the menu under the tile, focus on its first item", withApps, async t => {
@@ -61,8 +65,10 @@ PC.test("tiles", "··· opens the menu under the tile, focus on its first item"
   await place(t, d, "top", 100);
   t.click(d.querySelector(".tmore"));
   t.ok("the menu opens", open() && t.vis("tileMenu"));
-  t.eq("its items", items().map(i => i.textContent).join(" | "), "Open | Share… | Show in Finder");
-  t.ok("as menu items", items().every(i => i.getAttribute("role") === "menuitem"));
+  t.eq("its items", items().map(i => i.textContent).join(" | "), ITEMS);
+  t.eq("in three groups", [...menu().children].map(c => c.getAttribute("role") === "separator" ? "-" : "i").join(""), "iii-ii-i");
+  t.ok("the lines between them can't be focused", [...menu().querySelectorAll("[role=separator]")].every(s => s.tabIndex < 0 && s.tagName !== "BUTTON"));
+  t.ok("Delete… is red", item("Delete…").classList.contains("danger") && getComputedStyle(item("Delete…")).color !== getComputedStyle(items()[0]).color);
   t.eq("named for the app", menu().getAttribute("aria-label"), "Tea Timer");
   t.eq("focus on Open", document.activeElement, items()[0]);
   t.ok("the tile shows it's open", d.classList.contains("open") && d.getAttribute("aria-expanded") === "true");
@@ -117,13 +123,15 @@ PC.test("tiles", "the keyboard: Shift+F10, arrows, Home, End, Escape, Tab", with
   t.eq("ArrowDown", document.activeElement, items()[1]);
   t.key(document.activeElement, "ArrowDown");
   t.key(document.activeElement, "ArrowDown");
+  t.eq("ArrowDown steps over the line", document.activeElement, item("Rename…"));
+  for (let k = 0; k < 3; k++) t.key(document.activeElement, "ArrowDown");
   t.eq("ArrowDown wraps", document.activeElement, items()[0]);
   t.key(document.activeElement, "ArrowUp");
-  t.eq("ArrowUp wraps", document.activeElement, items()[2]);
+  t.eq("ArrowUp wraps", document.activeElement, item("Delete…"));
   t.key(document.activeElement, "Home");
   t.eq("Home", document.activeElement, items()[0]);
   t.key(document.activeElement, "End");
-  t.eq("End", document.activeElement, items()[2]);
+  t.eq("End", document.activeElement, item("Delete…"));
   e = t.key(document.activeElement, "Escape");
   t.ok("Escape closes it", !open() && e.defaultPrevented);
   t.eq("focus back on the tile", document.activeElement, d);
@@ -195,7 +203,7 @@ PC.test("tiles", "Open that fails says why under the apps", withApps, async t =>
 PC.test("tiles", "on Windows: Show in File Explorer, and Share shows the file there", W => { window.PAGECHECK_WIN = true; withApps(W); W.win = true; }, async t => {
   await tiles(t);
   t.click(tile("notes").querySelector(".tmore"));
-  t.eq("the items", items().map(i => i.textContent).join(" | "), "Open | Share… | Show in File Explorer");
+  t.eq("the items", items().map(i => i.textContent).join(" | "), ITEMS.replace("Finder", "File Explorer"));
   t.click(items()[1]);
   await t.until("Share exports it", () => t.count("share_export") === 1);
   await t.settle(100);
@@ -223,4 +231,184 @@ PC.test("tiles", "the shelf doesn't redraw under an open menu", W => { withApps(
   t.key(document.activeElement, "Escape");
   await t.until("closed, the shelf catches up", () => t.text(document.querySelector("#list .app:not([data-app])")).includes("Step 2 of 3"));
   t.eq("focus on the tile as drawn again", document.activeElement, tile("tea-timer"));
+});
+
+const nameSheet = () => !document.getElementById("nameVeil").hidden;
+const delSheet = () => !document.getElementById("appDelVeil").hidden;
+// Opens `text` in the tile's menu.
+function choose(t, id, text) {
+  t.click(tile(id).querySelector(".tmore"));
+  t.click(item(text));
+}
+
+PC.test("tiles", "Rename… names the app in a sheet, and the tile says the name it got", withApps, async t => {
+  await tiles(t);
+  choose(t, "notes", "Rename…");
+  t.ok("the menu closes", !open());
+  await t.until("a sheet opens", nameSheet);
+  t.eq("a dialog", t.$("nameVeil").firstElementChild.getAttribute("role"), "dialog");
+  t.eq("named for the app", t.text("nmTitle"), "Rename Notes");
+  t.eq("with its name in the field", t.$("nmName").value, "Notes");
+  t.eq("ready to type over", document.activeElement, t.$("nmName"));
+  t.eq("Cancel and Rename", [...t.$("nameVeil").querySelectorAll("button")].map(b => b.textContent).join(" | "), "Cancel | Rename");
+  // The Helper keeps its own name for it (one that was taken gets a number).
+  PCSTUB.on("rename", r => ({ ok: { id: r.app, name: "Pantry 2" } }), { once: true });
+  t.type("nmName", "  Pantry ");
+  t.key("nmName", "Enter");
+  await t.until("Enter renames it", () => t.count("rename") === 1);
+  t.eq("that app, the name trimmed", JSON.stringify(t.sent("rename")[0]), JSON.stringify({ op: "rename", app: "notes", name: "Pantry" }));
+  await t.until("the sheet closes", () => !nameSheet());
+  await t.until("the tile says the name it got", () => t.text(tile("notes").querySelector("span")) === "Pantry 2");
+  t.eq("and is named so", tile("notes").getAttribute("aria-label"), "Pantry 2");
+  t.eq("nothing said under the apps", t.text("appsMsg"), "");
+});
+
+PC.test("tiles", "Rename that fails says why in its sheet; Cancel and Escape leave the name", withApps, async t => {
+  await tiles(t);
+  choose(t, "tea-timer", "Rename…");
+  await t.until("the sheet opens", nameSheet);
+  t.type("nmName", "   ");
+  t.click("nmGo");
+  t.eq("a blank name is asked for", t.text("nmMsg"), "Type a name.");
+  t.ok("as a problem", t.$("nmMsg").classList.contains("bad"));
+  t.eq("without asking the Helper", t.count("rename"), 0);
+  t.type("nmName", "Tea Timer");
+  t.eq("typing clears it", t.text("nmMsg"), "");
+  t.click("nmGo");
+  await t.until("the same name just closes it", () => !nameSheet());
+  t.eq("nothing asked", t.count("rename"), 0);
+  PCSTUB.fail("rename", "An app called “Kettle” is already installed", { once: true });
+  choose(t, "tea-timer", "Rename…");
+  await t.until("the sheet opens again", nameSheet);
+  t.type("nmName", "Kettle");
+  PCSTUB.hold("rename", null, true);
+  t.click("nmGo");
+  await t.until("asked", () => PCSTUB.held("rename").length === 1);
+  t.ok("Rename and the field wait meanwhile", t.$("nmGo").disabled && t.$("nmName").disabled);
+  t.key(document.activeElement, "Escape");
+  t.ok("Escape doesn't close it meanwhile", nameSheet());
+  PCSTUB.release("rename");
+  await t.until("says why in the sheet", () => t.text("nmMsg") === "An app called “Kettle” is already installed");
+  t.ok("as a problem, the sheet open", t.$("nmMsg").classList.contains("bad") && nameSheet());
+  t.ok("ready to try again", !t.$("nmGo").disabled && document.activeElement === t.$("nmName"));
+  t.eq("the tile keeps its name", t.text(tile("tea-timer").querySelector("span")), "Tea Timer");
+  t.key(document.activeElement, "Escape");
+  await t.until("Escape closes it", () => !nameSheet());
+  t.eq("focus back on the tile", document.activeElement, tile("tea-timer"));
+  choose(t, "tea-timer", "Rename…");
+  await t.until("and again", nameSheet);
+  t.click("nmCancel");
+  t.ok("Cancel closes it", !nameSheet());
+  t.eq("one rename asked in all", t.count("rename"), 1);
+});
+
+PC.test("tiles", "Change Icon… picks a picture and the tile shows the new icon", withApps, async t => {
+  await tiles(t);
+  PCSTUB.picked = "/Users/ada/Pictures/kettle.png";
+  choose(t, "tea-timer", "Change Icon…");
+  await t.until("the open panel is asked for", () => PCSTUB.calls("pick_icon").length === 1);
+  await t.until("then the Helper", () => t.count("set_icon") === 1);
+  t.eq("with that app and picture", JSON.stringify(t.sent("set_icon")[0]), JSON.stringify({ op: "set_icon", app: "tea-timer", file: "/Users/ada/Pictures/kettle.png" }));
+  await t.until("the tile shows it", () => tile("tea-timer").querySelector("img").getAttribute("src") === "data:image/png;base64,TkVXIElDT04=");
+  t.eq("nothing said", t.text("appsMsg"), "");
+  // Cancelled: nothing happens.
+  PCSTUB.picked = null;
+  choose(t, "notes", "Change Icon…");
+  await t.until("the panel again", () => PCSTUB.calls("pick_icon").length === 2);
+  await t.settle(100);
+  t.eq("cancelled, nothing is asked", t.count("set_icon"), 1);
+  t.eq("nor said", t.text("appsMsg"), "");
+});
+
+PC.test("tiles", "a picture that can't be an icon, or a panel that can't open, says why", withApps, async t => {
+  await tiles(t);
+  PCSTUB.picked = "/Users/ada/Pictures/huge.png";
+  PCSTUB.fail("set_icon", "That picture is too big. Choose one under 10 MB.", { once: true });
+  choose(t, "notes", "Change Icon…");
+  await t.until("says why under the apps", () => t.text("appsMsg") === "Couldn't change the icon of Notes. That picture is too big. Choose one under 10 MB.");
+  t.ok("as a problem", t.$("appsMsg").classList.contains("bad"));
+  t.eq("the tile keeps its icon", tile("notes").querySelector("img").getAttribute("src"), "");
+  PCSTUB.pickFails = "The panel couldn't open.";
+  choose(t, "notes", "Change Icon…");
+  await t.until("a panel that can't open says so", () => t.text("appsMsg") === "Couldn't change the icon of Notes. The panel couldn't open.");
+  t.eq("and nothing goes to the Helper", t.count("set_icon"), 1);
+});
+
+const DELETE_SUB = bin => "It goes to the " + bin + ", with what it has saved. Its versions go too. You can't undo this from OpenVaffel.";
+
+PC.test("tiles", "Delete… asks first; Cancel and Escape keep the app", withApps, async t => {
+  await tiles(t);
+  choose(t, "notes", "Delete…");
+  await t.until("an alert opens", delSheet);
+  const sheet = t.$("appDelVeil").firstElementChild;
+  t.eq("an alertdialog", sheet.getAttribute("role"), "alertdialog");
+  t.ok("modal, named and described", sheet.getAttribute("aria-modal") === "true" && sheet.getAttribute("aria-labelledby") === "dlTitle" && sheet.getAttribute("aria-describedby") === "dlSub");
+  t.eq("asking about that app", t.text("dlTitle"), "Delete Notes?");
+  t.eq("saying where it goes", t.text("dlSub"), DELETE_SUB("Trash"));
+  t.eq("Cancel and Delete", [...sheet.querySelectorAll("button")].map(b => b.textContent).join(" | "), "Cancel | Delete");
+  t.ok("Delete is the dangerous one", t.$("dlGo").classList.contains("danger"));
+  t.eq("focus on Cancel", document.activeElement, t.$("dlCancel"));
+  t.ok("no em dash in what it says", !/—/.test(t.text("dlTitle") + t.text("dlSub")));
+  t.click("dlCancel");
+  t.ok("Cancel closes it", !delSheet());
+  choose(t, "notes", "Delete…");
+  await t.until("again", delSheet);
+  t.key(document.activeElement, "Escape");
+  t.ok("Escape closes it", !delSheet());
+  t.eq("focus back on the tile", document.activeElement, tile("notes"));
+  choose(t, "notes", "Delete…");
+  await t.until("and again", delSheet);
+  t.click("appDelVeil");
+  t.ok("so does a click beside it", !delSheet());
+  await t.settle(100);
+  t.eq("nothing deleted", t.count("delete"), 0);
+  t.ok("the tile is there", !!tile("notes"));
+});
+
+PC.test("tiles", "Delete deletes the app; its tile goes and focus moves to the next", W => { withApps(W); W.apps.push({ id: "kettle", name: "Kettle", model: "openvaffel", created: 100, installed: "/Applications/Kettle.app", icon: null }); }, async t => {
+  await tiles(t);
+  choose(t, "notes", "Delete…");
+  await t.until("asked first", delSheet);
+  PCSTUB.hold("delete", null, true);
+  t.click("dlGo");
+  await t.until("deletes that app", () => PCSTUB.held("delete").length === 1);
+  t.eq("by its id", JSON.stringify(t.sent("delete")[0]), JSON.stringify({ op: "delete", app: "notes" }));
+  t.ok("Delete waits meanwhile", t.$("dlGo").disabled);
+  t.click("dlCancel");
+  t.key(document.activeElement, "Escape");
+  t.ok("Cancel and Escape don't close it meanwhile", delSheet());
+  PCSTUB.release("delete");
+  await t.until("the sheet closes", () => !delSheet());
+  await t.until("the tile goes", () => !tile("notes"));
+  await t.until("focus on the app after it", () => document.activeElement === tile("kettle"));
+  t.ok("the others stay", !!tile("tea-timer"));
+  t.eq("nothing said", t.text("appsMsg"), "");
+  // The last one: focus goes to the one before it.
+  choose(t, "kettle", "Delete…");
+  await t.until("asked", delSheet);
+  t.click("dlGo");
+  await t.until("gone", () => !tile("kettle"));
+  await t.until("focus on the one before", () => document.activeElement === tile("tea-timer"));
+});
+
+PC.test("tiles", "Delete that fails says why in its alert and keeps the tile", withApps, async t => {
+  await tiles(t);
+  PCSTUB.fail("delete", "Couldn't close Notes. Quit it, then try again.", { once: true });
+  choose(t, "notes", "Delete…");
+  await t.until("asked", delSheet);
+  t.click("dlGo");
+  await t.until("says why in the alert", () => t.text("dlMsg") === "Couldn't close Notes. Quit it, then try again.");
+  t.ok("as a problem, still open", t.$("dlMsg").classList.contains("bad") && delSheet());
+  t.ok("the tile stays", !!tile("notes"));
+  t.ok("ready to try again or cancel", !t.$("dlGo").disabled && document.activeElement === t.$("dlCancel"));
+  t.click("dlGo");
+  await t.until("tried again, it goes", () => !tile("notes"));
+  t.eq("asked twice", t.count("delete"), 2);
+});
+
+PC.test("tiles", "on Windows Delete says Recycle Bin", W => { window.PAGECHECK_WIN = true; withApps(W); W.win = true; }, async t => {
+  await tiles(t);
+  choose(t, "notes", "Delete…");
+  await t.until("asked", delSheet);
+  t.eq("in Windows' words", t.text("dlSub"), DELETE_SUB("Recycle Bin"));
 });

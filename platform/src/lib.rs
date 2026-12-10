@@ -846,6 +846,37 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> Quit {
     os::quit_app(install, wait)
 }
 
+/// Closes the copy installed at `install` before the app is deleted, and
+/// waits up to `wait` for it to be gone; whether it's closed. On a Mac it
+/// is asked to quit the normal way (`quit_app`), so it may still say no.
+/// Windows has no normal way to ask another program's window, so there its
+/// processes are ended: what it saved goes to the Recycle Bin with it.
+pub fn close_app(install: &Path, wait: std::time::Duration) -> bool {
+    os::close_app(install, wait)
+}
+
+/// What install put outside the copy at `install`, which goes with it when
+/// the app is deleted: its Start menu shortcut on Windows (only the real
+/// setup makes one), nothing on a Mac. Read before the copy goes.
+pub fn install_extras(install: &Path) -> Vec<PathBuf> {
+    os::install_extras(install)
+}
+
+/// Moves `paths` to the Trash (the Recycle Bin on Windows), never deleting
+/// anything for good. A link is moved itself, never what it points to. On
+/// a Mac it asks the file manager, not the Finder: the Helper runs in the
+/// background, and asking the Finder would need the person's leave.
+pub fn to_bin(paths: &[PathBuf]) -> anyhow::Result<()> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut bin = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        bin.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    bin.delete_all(paths).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 #[cfg(test)]
 mod process_tests {
     use super::*;

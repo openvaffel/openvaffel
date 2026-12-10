@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use openvaffel_core::account::{self, Vault};
-use openvaffel_core::{explore, make, model, paths};
+use openvaffel_core::{explore, make, manage, model, paths};
 use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
@@ -131,7 +131,14 @@ fn untrusted(bundle: &Path) -> anyhow::Error {
     )
 }
 
+/// What only OpenVaffel's own window (or the command line) may ask, never
+/// an app, not even about itself: a new icon, and Delete.
+const MANAGER_ONLY: [&str; 2] = ["set_icon", "delete"];
+
 fn allowed(caller: &Caller, op: &str, app: Option<&str>) -> bool {
+    if MANAGER_ONLY.contains(&op) {
+        return matches!(caller, Caller::Owner | Caller::Manager);
+    }
     match caller {
         Caller::Owner | Caller::Manager => true,
         Caller::App(id) => {
@@ -285,6 +292,17 @@ pub enum Request {
     Reveal {
         app: String,
     },
+    /// Change Icon…: the picture at `file` (picked in the system's open
+    /// panel) becomes the app's icon (`manage::set_icon`).
+    SetIcon {
+        app: String,
+        file: String,
+    },
+    /// Delete…: the app is closed, then its copy and its folder (what it
+    /// saved, its versions) go to the Bin (`manage::delete`).
+    Delete {
+        app: String,
+    },
     /// A shared file someone sent: what it is, and its code, before installing.
     SharePeek {
         file: String,
@@ -417,6 +435,8 @@ impl Request {
             Request::Settings => "settings",
             Request::ShareExport { .. } => "share_export",
             Request::Reveal { .. } => "reveal",
+            Request::SetIcon { .. } => "set_icon",
+            Request::Delete { .. } => "delete",
             Request::SharePeek { .. } => "share_peek",
             Request::ShareInstall { .. } => "share_install",
             Request::ExploreList => "explore_list",
@@ -460,7 +480,9 @@ impl Request {
             | Request::Undo { app }
             | Request::Open { app }
             | Request::ShareExport { app }
-            | Request::Reveal { app } => Some(app),
+            | Request::Reveal { app }
+            | Request::SetIcon { app, .. }
+            | Request::Delete { app } => Some(app),
             _ => None,
         }
     }
@@ -488,6 +510,13 @@ fn installed_copy(folder: &Path) -> Result<PathBuf> {
         Some(p) if p.exists() => Ok(p),
         _ => bail!("{} isn't installed.", info.name),
     }
+}
+
+/// The icon OpenVaffel's window shows for an app, as a `data:` address.
+fn icon_url(id: &str) -> Option<String> {
+    std::fs::read(paths::apps().join(id).join("icon.png"))
+        .ok()
+        .map(|b| format!("data:image/png;base64,{}", openvaffel_platform::base64(&b)))
 }
 
 /// A key typed into a field: blank means "use the saved one".
@@ -543,8 +572,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             let apps: Vec<Value> = make::list()?
                 .into_iter()
                 .map(|i| {
-                    let icon = std::fs::read(paths::apps().join(&i.id).join("icon.png")).ok().map(|b| format!("data:image/png;base64,{}", openvaffel_platform::base64(&b)));
-                    json!({ "id": i.id, "name": i.name, "model": i.model, "created": i.created, "installed": i.installed, "icon": icon })
+                    json!({ "id": i.id, "name": i.name, "model": i.model, "created": i.created, "installed": i.installed, "icon": icon_url(&i.id) })
                 })
                 .collect();
             Ok(json!({ "apps": apps }))
@@ -561,6 +589,14 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         Request::Reveal { app } => {
             openvaffel_platform::reveal(&installed_copy(&make::find(&app)?)?);
             Ok(json!({ "revealed": true }))
+        }
+        Request::SetIcon { app, file } => {
+            let info = manage::set_icon(&app, Path::new(&file))?;
+            Ok(json!({ "id": info.id, "name": info.name, "icon": icon_url(&info.id) }))
+        }
+        Request::Delete { app } => {
+            let info = manage::delete(&app)?;
+            Ok(json!({ "deleted": true, "id": info.id, "name": info.name }))
         }
         Request::SharePeek { file } => {
             let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
@@ -1194,7 +1230,7 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
             .to_string();
         let writes = matches!(
             req.get("op").and_then(Value::as_str),
-            Some("change" | "undo" | "restore")
+            Some("change" | "undo" | "restore" | "set_icon" | "delete")
         );
         let locks = || {
             helper
@@ -1410,6 +1446,58 @@ mod tests {
             assert!(allowed(&Caller::Manager, op, Some("tea")));
             // Not even an app sharing itself: that's its own menu's work.
             assert!(!allowed(&Caller::App("tea".into()), op, Some("tea")));
+        }
+    }
+
+    #[test]
+    fn only_openvaffels_window_may_change_an_icon_or_delete() {
+        let reqs = [
+            json!({ "op": "set_icon", "app": "tea", "file": "/tmp/tea.png" }),
+            json!({ "op": "delete", "app": "tea" }),
+        ];
+        for req in reqs {
+            let r: Request = serde_json::from_value(req.clone()).unwrap();
+            assert_eq!(
+                (r.op(), r.app()),
+                (req["op"].as_str().unwrap(), Some("tea"))
+            );
+            assert!(allowed(&Caller::Manager, r.op(), r.app()), "{req}");
+            assert!(allowed(&Caller::Owner, r.op(), r.app()), "{req}");
+            // Never an app, not even about itself, nor about another.
+            for id in ["tea", "orders"] {
+                let app = Caller::App(id.into());
+                assert!(!allowed(&app, r.op(), r.app()), "{req} from {id}");
+                let say = |_: &str| {};
+                let e = handle(&app, &req, &make::Events::lines(&say)).unwrap_err();
+                assert_eq!(e.to_string(), format!("not allowed: {}", r.op()));
+            }
+            // Without the app, refused before anything runs.
+            let mut bare = req.clone();
+            bare.as_object_mut().unwrap().remove("app");
+            assert!(serde_json::from_value::<Request>(bare).is_err(), "{req}");
+        }
+        assert!(
+            serde_json::from_value::<Request>(json!({ "op": "set_icon", "app": "tea" })).is_err()
+        );
+    }
+
+    #[test]
+    fn delete_and_a_new_icon_name_a_saved_app_never_a_path() {
+        let say = |_: &str| {};
+        for app in [
+            "../tea",
+            "/Applications/Tea.app",
+            ".draft-1",
+            "tea/../../x",
+            "",
+        ] {
+            for req in [
+                json!({ "op": "delete", "app": app }),
+                json!({ "op": "set_icon", "app": app, "file": "/nowhere.png" }),
+            ] {
+                let e = handle(&Caller::Manager, &req, &make::Events::lines(&say)).unwrap_err();
+                assert_eq!(e.to_string(), manage::NOT_AN_APP, "{req}");
+            }
         }
     }
 

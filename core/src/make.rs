@@ -910,11 +910,23 @@ pub fn reinstall(app: &str) -> Result<AppInfo> {
 
 /// `reinstall`, for a caller holding the app's lock.
 fn reinstall_held(folder: &Path) -> Result<AppInfo> {
-    let folder = folder.to_path_buf();
-    let mut info = read_info(&folder)?;
+    let info = read_info(folder)?;
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
-    let path = install::install(&folder, &info.id, &info.name, &svg)?;
+    reinstall_with(folder, info, &svg, &install::install)
+}
+
+/// Installs the app kept in `folder` (`info`) again, with `svg` as its
+/// icon and `install` making the copy (tests give a stand-in), and records
+/// the new copy. For a caller holding the app's lock.
+pub(crate) fn reinstall_with(
+    folder: &Path,
+    mut info: AppInfo,
+    svg: &str,
+    install: &dyn Fn(&Path, &str, &str, &str) -> Result<PathBuf>,
+) -> Result<AppInfo> {
+    let folder = folder.to_path_buf();
+    let path = install(&folder, &info.id, &info.name, svg)?;
     // A copy in the install folder from before the rename (Windows moved it
     // from Programs\OpenAs) goes once the new one is in place.
     if let Some(old) = info
@@ -1015,6 +1027,30 @@ fn refresh(folder: &Path, info: &AppInfo) -> Refreshed {
 
 #[cfg(test)]
 mod tests {
+    /// Runs the test `name` again in a process of its own with `vars` set,
+    /// and answers whether this call was the outer one (which then has
+    /// nothing more to do). Setting them in this process would change the
+    /// data folder for every test running beside it.
+    fn alone(name: &str, vars: &[(&str, &std::path::Path)]) -> bool {
+        if std::env::var_os("OPENVAFFEL_TEST_ALONE").is_some() {
+            return false;
+        }
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([name, "--exact", "--test-threads=1"])
+            .env("OPENVAFFEL_TEST_ALONE", "1");
+        for (k, v) in vars {
+            c.env(k, v);
+        }
+        let out = c.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{name}: {said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        true
+    }
+
     use super::{lock_app, stale, AppInfo};
 
     fn scratch(tag: &str) -> std::path::PathBuf {
@@ -1069,8 +1105,13 @@ mod tests {
 
     #[test]
     fn versions_are_named_capped_and_reversible() {
-        let root = std::env::temp_dir().join(format!("oa-versions-{}", std::process::id()));
-        std::env::set_var("OPENVAFFEL_ROOT", &root);
+        let root = std::env::temp_dir().join("oa-versions");
+        if alone(
+            "make::tests::versions_are_named_capped_and_reversible",
+            &[("OPENVAFFEL_ROOT", &root)],
+        ) {
+            return;
+        }
         // A brand-new setup has nothing to carry over and says so at once,
         // so an app made before the next command is never stamped online.
         let _ = std::fs::remove_dir_all(&root);
@@ -1173,7 +1214,6 @@ mod tests {
         .unwrap();
         migrate_internet().unwrap();
         assert!(read_net(&later).is_none());
-        std::env::remove_var("OPENVAFFEL_ROOT");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1269,11 +1309,16 @@ mod tests {
             )
             .unwrap();
         }
-        std::env::set_var("OPENVAFFEL_INSTALL_DIR", &apps);
+        if alone(
+            "make::tests::a_new_app_never_takes_another_apps_name",
+            &[("OPENVAFFEL_INSTALL_DIR", &apps)],
+        ) {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
         assert_eq!(free_name("Habits", Path::new("/x/apps/other")), "Habits 2");
         assert_eq!(free_name("Habits", Path::new("/x/apps/habits")), "Habits"); // its own copy
         assert_eq!(free_name("Notes", Path::new("/x/apps/other")), "Notes");
-        std::env::remove_var("OPENVAFFEL_INSTALL_DIR");
         let _ = std::fs::remove_dir_all(dir);
     }
 

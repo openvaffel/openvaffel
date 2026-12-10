@@ -289,20 +289,7 @@ pub(crate) fn helper_request(
 /// app page and the column share a window, so the window says nothing).
 pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<Value, String> {
     match webview.label() {
-        "talk"
-            if !me.making
-                && matches!(
-                    req.get("op").and_then(Value::as_str),
-                    Some(
-                        "change"
-                            | "save_change"
-                            | "discard_change"
-                            | "versions"
-                            | "restore"
-                            | "undo"
-                    )
-                ) =>
-        {
+        "talk" if !me.making && req.get("op").and_then(Value::as_str).is_some_and(talk_may) => {
             req["app"] = json!(me.app_id());
             Ok(req)
         }
@@ -316,6 +303,15 @@ pub(crate) fn vet(webview: &tauri::Webview, me: &App, mut req: Value) -> Result<
         "main" if me.manager => Ok(req),
         _ => Err("not allowed".into()),
     }
+}
+
+/// What a saved app's own column may ask about its app: its changes and
+/// versions, never a new icon or Delete (OpenVaffel's own window only).
+fn talk_may(op: &str) -> bool {
+    matches!(
+        op,
+        "change" | "save_change" | "discard_change" | "versions" | "restore" | "undo"
+    )
 }
 
 /// Share from the bar over a draft once it's saved: always the app it was
@@ -489,6 +485,36 @@ mod share_tests {
             json!({ "op": "share_export", "app": "tea" })
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod vet_tests {
+    use super::talk_may;
+
+    #[test]
+    fn an_apps_column_asks_only_about_its_changes() {
+        for op in [
+            "change",
+            "undo",
+            "versions",
+            "restore",
+            "save_change",
+            "discard_change",
+        ] {
+            assert!(talk_may(op), "{op}");
+        }
+        for op in [
+            "delete",
+            "set_icon",
+            "rename",
+            "reveal",
+            "share_export",
+            "list",
+            "open",
+        ] {
+            assert!(!talk_may(op), "{op}");
+        }
     }
 }
 

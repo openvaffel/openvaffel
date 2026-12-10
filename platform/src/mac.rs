@@ -619,9 +619,52 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
     }
 }
 
+/// Found by the process list, as `app_running` finds it (NSWorkspace's list
+/// of running apps doesn't change in the Helper, which has no run loop),
+/// then each one asked the way the Dock's Quit asks; never a signal.
+pub fn close_app(install: &Path, wait: std::time::Duration) -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    let program = crate::canonical(&exe_in(install));
+    let open: Vec<u32> = all_pids()
+        .into_iter()
+        .filter(|&pid| process_exe(pid).is_some_and(|exe| crate::canonical(&exe) == program))
+        .collect();
+    for pid in open.iter().filter_map(|&p| pid_t(p)) {
+        objc2::rc::autoreleasepool(|_| {
+            if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+                app.terminate();
+            }
+        });
+    }
+    let deadline = std::time::Instant::now() + wait;
+    while open.iter().any(|&pid| process_alive(pid)) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    true
+}
+
+/// A Mac copy is the .app alone.
+pub fn install_extras(_install: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_isnt_open_is_closed_at_once() {
+        let start = std::time::Instant::now();
+        assert!(close_app(
+            Path::new("/nowhere/Not Open.app"),
+            std::time::Duration::from_secs(5)
+        ));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(install_extras(Path::new("/nowhere/Not Open.app")).is_empty());
+    }
 
     #[test]
     fn launch_services_finds_an_app_by_its_id() {

@@ -2007,6 +2007,8 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2875,6 +2877,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "getrandom 0.3.4",
+ "image",
  "keyring",
  "minisign",
  "openvaffel-platform",
@@ -2905,6 +2908,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "trash",
  "ureq",
  "webview2-com",
  "windows",

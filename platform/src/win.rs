@@ -572,3 +572,35 @@ fn all_pids() -> Vec<u32> {
 pub fn quit_app(_install: &Path, _wait: std::time::Duration) -> crate::Quit {
     crate::Quit::Unsupported
 }
+
+/// Ends every process whose program is the copy's, then waits for them to
+/// be gone.
+pub fn close_app(install: &Path, wait: std::time::Duration) -> bool {
+    let program = crate::canonical(&exe_in(install));
+    for pid in all_pids() {
+        if process_exe(pid).is_some_and(|exe| crate::canonical(&exe) == program) {
+            end_process(pid);
+        }
+    }
+    let deadline = std::time::Instant::now() + wait;
+    while app_running(install) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    true
+}
+
+/// The copy's Start menu shortcut, if it has one. Only the real setup
+/// makes them (`make_copy`), so a test setup never names the person's own.
+pub fn install_extras(install: &Path) -> Vec<PathBuf> {
+    if crate::names::env("INSTALL_DIR").is_some() {
+        return Vec::new();
+    }
+    read_identity(install)
+        .map(|who| shortcut_path(&who.name))
+        .filter(|lnk| std::fs::symlink_metadata(lnk).is_ok_and(|m| m.is_file()))
+        .into_iter()
+        .collect()
+}
