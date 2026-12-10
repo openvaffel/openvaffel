@@ -15,9 +15,10 @@
 
 import type { Env } from './env';
 import { allSettings } from './settings';
-import { dayOf, json, num } from './util';
+import { PAST_DUE_GRACE, RENEWAL_GRACE } from './paddle';
+import { DAY_MS, dayOf, json, num } from './util';
 
-export const METRICS = [
+const METRICS = [
   'accounts_new', 'accounts_active', 'free_builds', 'free_micro_usd', 'pro_builds', 'pro_micro_usd',
   'pro_new', 'pro_cancelled', 'explore_gets', 'second_build', 'third_build',
 ] as const;
@@ -38,22 +39,24 @@ export async function bump(env: Env, day: string, metric: Metric, by = 1): Promi
 /** GET /v1/admin/stats?days=N: the last N UTC days (default 30, at most 365), newest first. */
 export async function report(env: Env, url: URL, now: number): Promise<Response> {
   const days = Math.min(365, Math.max(1, Math.floor(num(url.searchParams.get('days') ?? undefined, 30))));
-  const since = dayOf(now - (days - 1) * 86_400_000);
+  const since = dayOf(now - (days - 1) * DAY_MS);
   const { results } = await env.DB.prepare('SELECT day, metric, value FROM stats WHERE day >= ? ORDER BY day DESC')
     .bind(since)
     .all<{ day: string; metric: Metric; value: number }>();
   const byDay = new Map<string, Record<Metric, number>>();
   for (let i = 0; i < days; i++) {
-    const d = dayOf(now - i * 86_400_000);
+    const d = dayOf(now - i * DAY_MS);
     byDay.set(d, Object.fromEntries(METRICS.map((m) => [m, 0])) as Record<Metric, number>);
   }
   for (const r of results) {
     const row = byDay.get(r.day);
     if (row && (METRICS as readonly string[]).includes(r.metric)) row[r.metric] = r.value;
   }
-  // Pro now: within its paid period, give or take the renewal grace (paddle.ts isPro).
-  const pro = await env.DB.prepare("SELECT COUNT(*) AS n FROM accounts WHERE plan = 'pro' AND pro_until > ?")
-    .bind(now - 2 * 86_400_000)
+  // Pro now, by the same rule as paddle.ts isPro: within its paid period and its grace.
+  const pro = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM accounts WHERE plan = 'pro' AND pro_until + CASE WHEN paddle_status = 'past_due' THEN ? ELSE ? END > ?",
+  )
+    .bind(PAST_DUE_GRACE, RENEWAL_GRACE, now)
     .first<{ n: number }>();
   return json({
     pro_subscribers: pro?.n ?? 0,

@@ -136,15 +136,71 @@ describe('Paddle', () => {
     expect((await row()).period_start).toBe(start + 30 * DAY);
   });
 
-  it('ignores other prices and other events, and waits for an account it does not know', async () => {
+  it('ignores other prices and other events, waits for an account it does not know, and lets go of one that is gone', async () => {
     const { w, id, me } = await setup();
     const other = paid(id, w.t.now);
     other.data.items = [{ price: { id: 'pri_other' }, quantity: 1 }];
     expect(await body(await send(w, other))).toMatchObject({ result: 'not pro (transaction.completed)' });
     expect(await body(await send(w, { event_type: 'customer.updated', data: {} }))).toMatchObject({ result: 'ignored customer.updated' });
     expect((await me()).plan).toBe('free');
-    // Unknown account: 404, so Paddle retries.
-    expect((await send(w, paid('nobody', w.t.now))).status).toBe(404);
+    // Nothing it can match yet: 404, so Paddle retries.
+    const unmatched = paid(id, w.t.now);
+    unmatched.data.custom_data = null as never;
+    unmatched.data.customer_id = 'ctm_unknown';
+    expect((await send(w, unmatched)).status).toBe(404);
+    // An account that is gone: nothing to retry for.
+    const t = await w.signIn('gone@example.com');
+    const gone = (await w.env.DB.prepare("SELECT id FROM accounts WHERE email = 'gone@example.com'").first<{ id: string }>())!.id;
+    await w.call('DELETE', '/v1/account', { token: t });
+    const late = await send(w, sub(gone, 'canceled', w.t.now));
+    expect(late.status).toBe(200);
+    expect(await body(late)).toMatchObject({ result: 'account gone (subscription.canceled)' });
+  });
+
+  it('applies one event delivered twice at the same moment once', async () => {
+    const { w, id } = await setup();
+    const raw = JSON.stringify({ event_id: 'evt_twice', occurred_at: iso(w.t.now), ...sub(id, 'active', w.t.now) });
+    const headers = { 'paddle-signature': await sign(raw, Math.floor(w.t.now / 1000)) };
+    const results = await Promise.all([1, 2].map(async () => (await body(await w.call('POST', '/v1/paddle/webhook', { raw, headers }))).result));
+    expect(results.sort()).toEqual(['pro (active)', 'seen']);
+    expect(await w.env.DB.prepare("SELECT value FROM stats WHERE metric = 'pro_new'").first('value')).toBe(1);
+  });
+
+  it("can't be taken over by someone else's subscription naming the account", async () => {
+    const { w, id, me, row } = await setup();
+    const start = w.t.now;
+    await send(w, sub(id, 'active', start));
+    await send(w, paid(id, start));
+    // Someone else pays with this account's id in custom_data (Paddle.js lets a page set it), then cancels.
+    w.t.now += 60_000;
+    const theirs = (status: string) => {
+      const e = sub(id, status, w.t.now);
+      e.data.id = 'sub_A';
+      e.data.customer_id = 'ctm_A';
+      return e;
+    };
+    expect(await body(await send(w, theirs('active')))).toMatchObject({ result: 'other subscription (the account has its own)' });
+    w.t.now += 60_000;
+    await send(w, theirs('canceled'));
+    expect(await me()).toMatchObject({ plan: 'pro', left: { usd: { month: 8 } } });
+    expect((await row()).paddle_subscription).toBe('sub_1');
+  });
+
+  it("carries on with the account's other live subscription when its own ends", async () => {
+    const { w, id, me } = await setup();
+    const start = w.t.now;
+    await send(w, sub(id, 'active', start, { scheduled_change: { action: 'cancel', effective_at: iso(start + 30 * DAY) } }));
+    // Bought again before the first ends: the new one takes over.
+    w.t.now += DAY;
+    const second = sub(id, 'active', start + DAY);
+    second.data.id = 'sub_2';
+    await send(w, second);
+    // Its own (the new one) is cancelled: the first, still running, carries on with its period.
+    w.t.now += 1000;
+    const cancelled = sub(id, 'canceled', start + DAY);
+    cancelled.data.id = 'sub_2';
+    await send(w, cancelled);
+    expect(await me()).toMatchObject({ plan: 'pro', pro_until: start + 30 * DAY });
   });
 
   it('counts new and cancelled subscriptions in the daily stats', async () => {
@@ -170,7 +226,7 @@ describe('Paddle', () => {
     second.data.id = 'sub_2';
     await send(w, second);
     w.t.now = start + 30 * DAY;
-    expect(await body(await send(w, sub(id, 'canceled', start)))).toMatchObject({ result: 'other subscription' });
+    expect(await body(await send(w, sub(id, 'canceled', start)))).toMatchObject({ result: 'other subscription (the account has its own)' });
     expect((await me()).plan).toBe('pro');
   });
 
@@ -184,9 +240,28 @@ describe('Paddle', () => {
     expect(await me()).toMatchObject({ plan: 'free', left: { usd: { month: 0 } } });
   });
 
-  it("won't delete an account while Pro is still renewing", async () => {
+  it("won't delete an account while Pro is still renewing, through any of its subscriptions", async () => {
     const { w, token, id } = await setup();
     await send(w, sub(id, 'active', w.t.now));
     expect((await body(await w.call('DELETE', '/v1/account', { token }))).error.code).toBe('cancel_pro_first');
+    // Its own set to cancel, but a second one bought meanwhile still renews.
+    w.t.now += 1000;
+    await send(w, sub(id, 'active', w.t.now, { scheduled_change: { action: 'cancel', effective_at: iso(w.t.now + 30 * DAY) } }));
+    const second = sub(id, 'active', w.t.now);
+    second.data.id = 'sub_2';
+    w.t.now += 1000;
+    await send(w, second);
+    expect((await body(await w.call('DELETE', '/v1/account', { token }))).error.code).toBe('cancel_pro_first');
+    w.t.now += 1000;
+    const ended = sub(id, 'canceled', w.t.now);
+    ended.data.id = 'sub_2';
+    await send(w, ended);
+    expect((await w.call('DELETE', '/v1/account', { token })).status).toBe(200);
+    // Later news of its subscription, even without the account's id, is let go.
+    const late = sub(id, 'canceled', w.t.now);
+    late.data.custom_data = null as never;
+    expect((await send(w, late)).status).toBe(200);
+    // What is kept of it ties it to no one.
+    expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM subscriptions WHERE account_id IS NOT NULL OR customer IS NOT NULL').first('n')).toBe(0);
   });
 });

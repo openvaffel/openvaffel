@@ -1,10 +1,19 @@
 // Signing in: an email gets a six-digit code; the code gets a session.
 //
-// - A code lasts 10 minutes, is used once, and takes 5 wrong tries before it
-//   is spent. It is kept only as a keyed hash (HASH_SECRET), so a copied
-//   table can't be read back into codes.
-// - Sending is limited per email an hour and per network address a day;
-//   checking is limited per network address an hour.
+// - A code lasts 10 minutes and is used once. It is made from a random seed
+//   kept for it and HASH_SECRET, so a copied table can't be read back into
+//   codes, and asking again mails the same code: no one can replace or undo
+//   a code someone else is about to type.
+// - Guessing: one network may try a code at most TRIES_PER_NETWORK times,
+//   and a code is spent after CODE_TRIES wrong tries in all: ten networks'
+//   worth, so spending someone's code takes many networks, while a guess
+//   still has at most 30 in a million chances a code. An email gets at most
+//   NEW_CODES_PER_DAY new codes a day. Nothing counts against an email while
+//   it has no live code, so no one can lock an address out before its owner
+//   asks for a code. (Tying a code to the app that asked for it would end
+//   spending by others entirely; that needs the app to send a challenge.)
+// - Sending is limited per email an hour and per network a day; checking is
+//   limited per network an hour.
 // - A session is 32 random bytes the app keeps in the OS keychain and sends
 //   as `Authorization: Bearer <token>`. Only its SHA-256 is kept. It lasts
 //   until signed out, revoked, or unused for SESSION_IDLE_DAYS.
@@ -12,22 +21,24 @@
 import { isDisposable } from './disposable';
 import type { Deps, Env } from './env';
 import { allow, DAY, HOUR } from './limits';
-import { hmac, num, randomHex, sha256, same } from './util';
+import { hmac, num, randomHex, sha256, same, trimSpace } from './util';
 
 export const CODE_LIFE_MS = 10 * 60_000;
-export const CODE_TRIES = 5;
-/** Code checks an email may have a day, whatever the codes and addresses. */
-export const VERIFIES_PER_EMAIL_DAY = 15;
+/** Tries a code takes before it is spent. */
+export const CODE_TRIES = 30;
+/** Tries one network may make at one code: far fewer than CODE_TRIES. */
+export const TRIES_PER_NETWORK = 3;
+/** New codes an email may get a day (asking again within a code's life mails the same one). */
+export const NEW_CODES_PER_DAY = 8;
 
 export interface Account {
   id: string;
   email: string;
+  mailbox: string;
   created_at: number;
   handle: string | null;
   name: string | null;
   starter_micro: number;
-  daily_micro: number;
-  daily_day: string | null;
   monthly_micro: number;
   period_start: number | null;
   plan: string;
@@ -44,25 +55,24 @@ export interface Account {
 }
 
 /** A tidy email, or null when it isn't one. */
-export function cleanEmail(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const e = raw.trim().toLowerCase();
+function cleanEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 320) return null;
+  const e = trimSpace(raw).toLowerCase();
   if (e.length > 254 || !/^[^\s@]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(e)) return null;
   return e;
 }
 
-/** A six-digit code, every one as likely. */
-export function newCode(): string {
-  const limit = 2 ** 32 - (2 ** 32 % 1_000_000);
-  for (;;) {
-    const n = crypto.getRandomValues(new Uint32Array(1))[0]!;
-    if (n < limit) return String(n % 1_000_000).padStart(6, '0');
-  }
+/** The six-digit code a seed makes for an email. */
+async function codeOf(env: Env, email: string, seed: string): Promise<string> {
+  const h = await hmac(env.HASH_SECRET, `code|${email}|${seed}`);
+  // 48 bits taken down to six digits: as good as even.
+  return String(parseInt(h.slice(0, 12), 16) % 1_000_000).padStart(6, '0');
 }
 
-const codeHash = (env: Env, email: string, code: string) => hmac(env.HASH_SECRET, `code|${email}|${code}`);
+/** The keyed hash of the mailbox an address reaches: what free budgets are per. */
+const mailboxKey = (env: Env, email: string): Promise<string> => hmac(env.HASH_SECRET, `mailbox|${mailbox(email)}`);
 
-/** The mailbox an address reaches, for the once-only starter builds: no
+/** The mailbox an address reaches, for the free budgets (once per mailbox): no
  *  `+tag`, and Gmail's dots (which Gmail ignores) taken out. */
 export function mailbox(email: string): string {
   const at = email.lastIndexOf('@');
@@ -75,7 +85,7 @@ export function mailbox(email: string): string {
 
 export type Started = { ok: true } | { ok: false; error: 'bad_email' | 'disposable_email' | 'too_many' | 'mail_failed' };
 
-/** Make a code for `email` and mail it, within the limits. */
+/** Mail `email` its code (the live one, or a new one), within the limits. */
 export async function startSignIn(env: Env, deps: Deps, rawEmail: unknown, address: string, send: (email: string, code: string) => Promise<boolean>): Promise<Started> {
   const email = cleanEmail(rawEmail);
   if (!email) return { ok: false, error: 'bad_email' };
@@ -83,15 +93,20 @@ export async function startSignIn(env: Env, deps: Deps, rawEmail: unknown, addre
   const now = deps.now();
   if (!(await allow(env, `code-email:${email}`, num(env.CODES_PER_EMAIL_HOUR, 5), HOUR, now))) return { ok: false, error: 'too_many' };
   if (!(await allow(env, `code-ip:${address}`, num(env.CODES_PER_IP_DAY, 20), DAY, now))) return { ok: false, error: 'too_many' };
-  const code = newCode();
-  await env.DB.prepare(
-    `INSERT INTO login_codes (email, code_hash, expires_at, tries) VALUES (?, ?, ?, 0)
-     ON CONFLICT (email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, tries = 0`,
-  )
-    .bind(email, await codeHash(env, email, code), now + CODE_LIFE_MS)
-    .run();
-  if (!(await send(email, code))) {
-    await env.DB.prepare('DELETE FROM login_codes WHERE email = ?').bind(email).run();
+  await env.DB.prepare('DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR fails >= ?)').bind(email, now, CODE_TRIES).run();
+  let live = await env.DB.prepare('SELECT seed FROM login_codes WHERE email = ?').bind(email).first<{ seed: string }>();
+  let made = false;
+  if (!live) {
+    if (!(await allow(env, `code-new:${email}`, NEW_CODES_PER_DAY, DAY, now))) return { ok: false, error: 'too_many' };
+    const seed = randomHex(16);
+    // Two asks at once: one code is made, and both mail it.
+    made = (await env.DB.prepare('INSERT INTO login_codes (email, seed, expires_at) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING').bind(email, seed, now + CODE_LIFE_MS).run()).meta.changes === 1;
+    live = await env.DB.prepare('SELECT seed FROM login_codes WHERE email = ?').bind(email).first<{ seed: string }>();
+    if (!live) return { ok: false, error: 'mail_failed' };
+  }
+  if (!(await send(email, await codeOf(env, email, live.seed)))) {
+    // A code no one received is no use; one mailed before still stands.
+    if (made) await env.DB.prepare('DELETE FROM login_codes WHERE email = ? AND seed = ?').bind(email, live.seed).run();
     return { ok: false, error: 'mail_failed' };
   }
   return { ok: true };
@@ -101,37 +116,37 @@ export type Verified =
   | { ok: true; session: string; account: Account; created: boolean }
   | { ok: false; error: 'bad_email' | 'wrong_code' | 'expired_code' | 'too_many' };
 
-/** The code is right: the account (made now, with its starter credits, if new) and a new session. */
+/** The code is right: the account (made now, with its sign-up budget if its mailbox never had one) and a new session. */
 export async function finishSignIn(env: Env, deps: Deps, rawEmail: unknown, rawCode: unknown, address: string, starter: number): Promise<Verified> {
   const email = cleanEmail(rawEmail);
   if (!email) return { ok: false, error: 'bad_email' };
   const now = deps.now();
   if (!(await allow(env, `verify-ip:${address}`, num(env.VERIFIES_PER_IP_HOUR, 30), HOUR, now))) return { ok: false, error: 'too_many' };
-  // Per email too, across codes and addresses: a new code doesn't buy new guesses.
-  if (!(await allow(env, `verify-email:${email}`, VERIFIES_PER_EMAIL_DAY, DAY, now))) return { ok: false, error: 'too_many' };
-  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
-  // The try is counted before the code is compared, in one statement, so
-  // guesses at the same moment can't get more than CODE_TRIES between them.
-  const row = await env.DB.prepare(
-    'UPDATE login_codes SET tries = tries + 1 WHERE email = ? AND expires_at > ? AND tries < ? RETURNING code_hash, tries',
-  )
+  const live = await env.DB.prepare('SELECT seed FROM login_codes WHERE email = ? AND expires_at > ? AND fails < ?')
     .bind(email, now, CODE_TRIES)
-    .first<{ code_hash: string; tries: number }>();
-  if (!row) return { ok: false, error: 'expired_code' };
-  const hash = await codeHash(env, email, /^\d{6}$/.test(code) ? code : '');
-  if (!/^\d{6}$/.test(code) || !same(hash, row.code_hash)) return { ok: false, error: row.tries >= CODE_TRIES ? 'expired_code' : 'wrong_code' };
+    .first<{ seed: string }>();
+  if (!live) return { ok: false, error: 'expired_code' };
+  if (!(await allow(env, `verify-net:${email}|${address}|${live.seed}`, TRIES_PER_NETWORK, CODE_LIFE_MS, now))) return { ok: false, error: 'too_many' };
+  // The try is counted before the code is compared, in one statement, so
+  // tries at the same moment can't get more than CODE_TRIES between them.
+  const tried = await env.DB.prepare('UPDATE login_codes SET fails = fails + 1 WHERE email = ? AND seed = ? AND expires_at > ? AND fails < ? RETURNING fails')
+    .bind(email, live.seed, now, CODE_TRIES)
+    .first<{ fails: number }>();
+  if (!tried) return { ok: false, error: 'expired_code' };
+  const code = typeof rawCode === 'string' ? trimSpace(rawCode.slice(0, 32)) : '';
+  if (!/^\d{6}$/.test(code) || !same(code, await codeOf(env, email, live.seed)))
+    return { ok: false, error: tried.fails >= CODE_TRIES ? 'expired_code' : 'wrong_code' };
   // Used once: only the request that deletes it goes on.
-  const used = await env.DB.prepare('DELETE FROM login_codes WHERE email = ? AND code_hash = ?').bind(email, row.code_hash).run();
+  const used = await env.DB.prepare('DELETE FROM login_codes WHERE email = ? AND seed = ?').bind(email, live.seed).run();
   if (used.meta.changes !== 1) return { ok: false, error: 'expired_code' };
 
-  const made = await env.DB.prepare('INSERT INTO accounts (id, email, created_at) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING')
-    .bind(randomHex(16), email, now)
+  const box = await mailboxKey(env, email);
+  const made = await env.DB.prepare('INSERT INTO accounts (id, email, mailbox, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (email) DO NOTHING')
+    .bind(randomHex(16), email, box, now)
     .run();
   if (made.meta.changes > 0) {
-    // The starter builds, once per mailbox ever.
-    const first = await env.DB.prepare('INSERT INTO starter_given (email_key) VALUES (?) ON CONFLICT DO NOTHING')
-      .bind(await hmac(env.HASH_SECRET, `starter|${mailbox(email)}`))
-      .run();
+    // The sign-up budget, once per mailbox ever.
+    const first = await env.DB.prepare('INSERT INTO starter_given (mailbox) VALUES (?) ON CONFLICT DO NOTHING').bind(box).run();
     if (first.meta.changes === 1) await env.DB.prepare('UPDATE accounts SET starter_micro = ? WHERE email = ?').bind(starter, email).run();
   }
   const account = (await env.DB.prepare('SELECT * FROM accounts WHERE email = ?').bind(email).first<Account>())!;
@@ -158,7 +173,11 @@ export async function sessionOf(env: Env, req: Request, now: number): Promise<{ 
   )
     .bind(tokenHash, now - idle)
     .first<Account & { session_seen: number }>();
-  if (!row) return null;
+  if (!row) {
+    // An idle session found on use goes now, not only at the daily sweep.
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ? AND last_seen <= ?').bind(tokenHash, now - idle).run();
+    return null;
+  }
   // Written at most once an hour, not on every call.
   if (now - row.session_seen > HOUR) await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').bind(now, tokenHash).run();
   const { session_seen: _, ...account } = row;

@@ -17,23 +17,33 @@
 // - canceled: back to Free at once (Paddle sends it when a cancellation
 //   takes effect, at the period's end); Pro's builds left go.
 //
-// Each event is applied once (paddle_events), and a subscription event older
-// than the newest one applied changes nothing.
+// An account has one subscription at a time (accounts.paddle_subscription),
+// and every subscription seen is kept with its status and paid period
+// (subscriptions). Another one can't take over while the account's own is
+// live and not set to cancel, so a checkout someone else opens with the
+// account's id can neither change nor end the Pro it paid for. When the
+// account's own ends and another of its subscriptions is live, that one
+// carries on, with its period.
+//
+// Each event is applied once (paddle_events, claimed before it is applied),
+// and an event about a subscription older than the newest one applied to it
+// changes nothing. An event naming an account that no longer exists is
+// answered 200 (there is nothing to retry for); one that matches nothing
+// yet gets 404, so Paddle tries it again.
 
 import type { Account } from './auth';
 import { monthlyBudget } from './credits';
 import type { Deps, Env } from './env';
 import { bumpStatement } from './stats';
-import { dayOf, hex, same } from './util';
+import { DAY_MS, dayOf, hmac, same } from './util';
 
 /** The plans. Free needs only an account; Pro is a monthly subscription. */
-export const PLANS = {
+const PLANS = {
   free: { label: 'Free', subscription: false },
   pro: { label: 'OpenVaffel Pro', subscription: true },
 } as const;
 export type Plan = keyof typeof PLANS;
 
-const DAY_MS = 24 * 3600_000;
 /** Pro holds this long past its period's end while the renewal comes in. */
 export const RENEWAL_GRACE = 2 * DAY_MS;
 /** And this long while Paddle retries a failed renewal. */
@@ -43,8 +53,6 @@ export function isPro(a: Account, now: number): boolean {
   const grace = a.paddle_status === 'past_due' ? PAST_DUE_GRACE : RENEWAL_GRACE;
   return a.plan === 'pro' && (a.pro_until ?? 0) + grace > now;
 }
-
-const enc = new TextEncoder();
 
 /** How old a signed event may be, in seconds, before it's turned away. */
 const TOLERANCE_S = 300;
@@ -64,8 +72,7 @@ export async function verifySignature(secret: string, header: string | null, raw
     if (k === 'h1' && v) sigs.push(v);
   }
   if (!/^\d+$/.test(ts) || Math.abs(nowS - Number(ts)) > TOLERANCE_S || !sigs.length) return false;
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const want = hex(await crypto.subtle.sign('HMAC', key, enc.encode(`${ts}:${raw}`)));
+  const want = await hmac(secret, `${ts}:${raw}`);
   return sigs.some((s) => same(s, want));
 }
 
@@ -120,13 +127,33 @@ const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
 export async function applyEvent(env: Env, event: PaddleEvent, now: number): Promise<string> {
   const id = str(event.event_id);
   if (!id) return 'no event id';
-  if (await env.DB.prepare('SELECT 1 FROM paddle_events WHERE id = ?').bind(id).first()) return 'seen';
-  const result = await apply(env, event, now);
-  // Marked seen only once applied: one that found no account is tried again
-  // (Paddle retries), in case the account's row comes later.
-  if (!result.startsWith('no account')) await env.DB.prepare('INSERT INTO paddle_events (id, at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING').bind(id, now).run();
+  // Claimed first, in one statement: the same event arriving twice at once is applied once.
+  const claimed = await env.DB.prepare('INSERT INTO paddle_events (id, at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING').bind(id, now).run();
+  if (claimed.meta.changes !== 1) return 'seen';
+  const unclaim = () => env.DB.prepare('DELETE FROM paddle_events WHERE id = ?').bind(id).run();
+  let result: string;
+  try {
+    result = await apply(env, event, now);
+  } catch (e) {
+    await unclaim();
+    throw e;
+  }
+  // One that found no account is tried again (Paddle retries), in case the account's row comes later.
+  if (result.startsWith('no account')) await unclaim();
   return result;
 }
+
+interface Subscription {
+  id: string;
+  account_id: string | null;
+  status: string;
+  period_start: number | null;
+  period_end: number | null;
+  cancels_at: number | null;
+}
+
+const LIVE = ['active', 'trialing', 'past_due'];
+const isLive = (s: Subscription | null): boolean => !!s && LIVE.includes(s.status);
 
 async function apply(env: Env, event: PaddleEvent, now: number): Promise<string> {
   const db = env.DB;
@@ -138,77 +165,108 @@ async function apply(env: Env, event: PaddleEvent, now: number): Promise<string>
   const items = Array.isArray(data.items) ? data.items : [];
   if (!items.some((i) => (i?.price?.id ?? i?.price_id) === env.PADDLE_PRO_PRICE_ID && env.PADDLE_PRO_PRICE_ID)) return `not pro (${type})`;
 
-  const subscription = isSub ? str(data.id) : str(data.subscription_id);
+  const subId = isSub ? str(data.id) : str(data.subscription_id);
   const customer = str(data.customer_id);
-  const accountId = str(data.custom_data?.account_id);
+  const named = str(data.custom_data?.account_id);
+  const subOf = (id: string | null) => (id ? db.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first<Subscription>() : Promise.resolve(null));
+  const known = await subOf(subId);
   const find = (sql: string, v: string | null) => (v ? db.prepare(sql).bind(v).first<Account>() : Promise.resolve(null));
+  // A subscription stays with the account it first came for (and one whose account was deleted, with none).
+  if (known && known.account_id === null) return `account gone (${type})`;
   const a =
-    (await find('SELECT * FROM accounts WHERE id = ?', accountId)) ??
-    (await find('SELECT * FROM accounts WHERE paddle_subscription = ?', subscription)) ??
+    (await find('SELECT * FROM accounts WHERE id = ?', known?.account_id ?? null)) ??
+    (await find('SELECT * FROM accounts WHERE id = ?', named)) ??
     (await find('SELECT * FROM accounts WHERE paddle_customer = ?', customer));
-  if (!a) return `no account for ${type}`;
+  if (!a) return named || known ? `account gone (${type})` : `no account for ${type}`;
+  if (!subId) {
+    await db.prepare('UPDATE accounts SET paddle_customer = COALESCE(paddle_customer, ?) WHERE id = ?').bind(customer, a.id).run();
+    return 'paid, no subscription';
+  }
 
   const period = data.current_billing_period ?? data.billing_period ?? null;
   const starts = ms(period?.starts_at);
   const ends = ms(period?.ends_at);
+
+  if (isSub) {
+    // This subscription's own record, unless the event is older than the newest applied to it.
+    const occurred = ms(event.occurred_at) ?? now;
+    const cancels = data.scheduled_change?.action === 'cancel' ? ms(data.scheduled_change.effective_at) : null;
+    const status = str(data.status) ?? '';
+    const saved = await db
+      .prepare(
+        `INSERT INTO subscriptions (id, account_id, customer, status, period_start, period_end, cancels_at, seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (id) DO UPDATE SET status = ?4, period_start = COALESCE(?5, period_start), period_end = COALESCE(?6, period_end), cancels_at = ?7, seen = ?8
+         WHERE subscriptions.seen <= ?8`,
+      )
+      .bind(subId, a.id, customer, status, starts, ends, cancels, occurred)
+      .run();
+    if (saved.meta.changes !== 1) return 'stale';
+  } else {
+    // A payment: its period is paid for. (Its subscription's events may come after it.)
+    await db
+      .prepare(
+        `INSERT INTO subscriptions (id, account_id, customer, status, period_start, period_end) VALUES (?1, ?2, ?3, 'active', ?4, ?5)
+         ON CONFLICT (id) DO UPDATE SET period_start = MAX(COALESCE(period_start, 0), COALESCE(?4, 0)), period_end = MAX(COALESCE(period_end, 0), COALESCE(?5, 0))`,
+      )
+      .bind(subId, a.id, customer, starts, ends)
+      .run();
+  }
+  const sub = (await subOf(subId))!;
+
+  // Whose news is this? The account's own subscription's, or one that may take over.
+  const own = await subOf(a.paddle_subscription);
+  if (a.paddle_subscription && a.paddle_subscription !== subId) {
+    if (own && isLive(own) && !own.cancels_at) return 'other subscription (the account has its own)';
+    if (!isLive(sub)) return 'other subscription';
+  }
+  if (!isSub && sub.status === 'canceled') return 'paid, subscription cancelled';
+  return follow(env, a, sub, customer, !isSub, now);
+}
+
+/** The account as `sub` says (its own subscription from now on); if `sub`
+ *  has ended, another live subscription of the account carries on, else Free. */
+async function follow(env: Env, a: Account, sub: Subscription, customer: string | null, paid: boolean, now: number): Promise<string> {
+  const db = env.DB;
+  let s = sub;
+  if (!isLive(s)) {
+    const other = await db
+      .prepare(`SELECT * FROM subscriptions WHERE account_id = ? AND id != ? AND status IN ('active', 'trialing', 'past_due') ORDER BY period_end DESC LIMIT 1`)
+      .bind(a.id, s.id)
+      .first<Subscription>();
+    if (other) s = other;
+  }
   // The day's counts: a subscription becoming Pro, or going back to Free.
   const became = (to: 'pro' | 'free') =>
     (to === 'pro') !== (a.plan === 'pro') ? [bumpStatement(env, dayOf(now), to === 'pro' ? 'pro_new' : 'pro_cancelled')] : [];
   const link = db
-    .prepare('UPDATE accounts SET paddle_customer = COALESCE(?, paddle_customer), paddle_subscription = COALESCE(?, paddle_subscription) WHERE id = ?')
-    .bind(customer, subscription, a.id);
+    .prepare('UPDATE accounts SET paddle_subscription = ?, paddle_customer = COALESCE(?, paddle_customer), paddle_status = ?, cancels_at = ? WHERE id = ?')
+    .bind(s.id, customer, s.status, s.cancels_at, a.id);
 
-  if (type === 'transaction.completed') {
-    // A payment arriving after its subscription was cancelled brings nothing back.
-    const cancelled = a.paddle_status === 'canceled' && subscription !== null && subscription === a.paddle_subscription;
-    if (!subscription || starts === null || ends === null || cancelled) {
-      await link.run();
-      return 'paid, no period';
-    }
-    // A paid period: Pro to its end, and a new month of builds once per period.
+  if (!isLive(s)) {
+    // Canceled or paused, and nothing else running: Free now, and Pro's budget left goes.
     await db.batch([
       link,
-      ...became('pro'),
-      db.prepare("UPDATE accounts SET plan = 'pro', pro_until = MAX(COALESCE(pro_until, 0), ?) WHERE id = ?").bind(ends, a.id),
-      db.prepare('UPDATE accounts SET period_start = ?, monthly_micro = MIN(monthly_micro, 0) + ? WHERE id = ? AND (period_start IS NULL OR period_start < ?)').bind(
-        starts,
-        monthlyBudget(env),
-        a.id,
-        starts,
-      ),
+      ...became('free'),
+      db.prepare("UPDATE accounts SET plan = 'free', pro_until = NULL, cancels_at = NULL, monthly_micro = 0, period_start = NULL WHERE id = ?").bind(a.id),
     ]);
-    return 'paid';
+    return `free (${s.status})`;
   }
-
-  const occurred = ms(event.occurred_at) ?? now;
-  if (occurred < a.paddle_seen) return 'stale';
-  const status = str(data.status) ?? '';
-  // One subscription at a time: an active one takes over the account (a new
-  // purchase after cancelling), any other news of an older one changes nothing.
-  const live = status === 'active' || status === 'trialing';
-  if (a.paddle_subscription && subscription !== a.paddle_subscription && !live) return 'other subscription';
-  const cancels = data.scheduled_change?.action === 'cancel' ? ms(data.scheduled_change.effective_at) : null;
-  const seen = db.prepare('UPDATE accounts SET paddle_seen = ?, paddle_status = ? WHERE id = ?').bind(occurred, status, a.id);
-  if (status === 'active' || status === 'trialing') {
-    await db.batch([
-      link,
-      seen,
-      ...became('pro'),
-      db.prepare("UPDATE accounts SET plan = 'pro', pro_until = COALESCE(?, pro_until), cancels_at = ? WHERE id = ?").bind(ends, cancels, a.id),
-    ]);
-    return `pro (${status})`;
-  }
-  if (status === 'past_due') {
-    // The paid period stands; a period not paid for doesn't extend Pro.
-    await db.batch([link, seen, ...became('pro'), db.prepare("UPDATE accounts SET plan = 'pro', cancels_at = ? WHERE id = ?").bind(cancels, a.id)]);
-    return 'pro (past_due)';
-  }
-  // Canceled or paused: Free now, and Pro's builds left go.
-  await db.batch([
-    link,
-    seen,
-    ...became('free'),
-    db.prepare("UPDATE accounts SET plan = 'free', pro_until = NULL, cancels_at = NULL, monthly_micro = 0, period_start = NULL WHERE id = ?").bind(a.id),
-  ]);
-  return `free (${status})`;
+  const steps = [link, ...became('pro')];
+  // Active or trialing: Pro to its period's end. Past due: the paid period
+  // stands, and a period not paid for doesn't extend Pro.
+  // Carrying on with another subscription (this one ended): Pro to that one's end, not the ended one's.
+  if (s !== sub) steps.push(db.prepare("UPDATE accounts SET plan = 'pro', pro_until = ? WHERE id = ?").bind(s.period_end, a.id));
+  else if (s.status !== 'past_due' || paid)
+    steps.push(db.prepare("UPDATE accounts SET plan = 'pro', pro_until = MAX(COALESCE(pro_until, 0), COALESCE(?, 0)) WHERE id = ?").bind(s.period_end, a.id));
+  else steps.push(db.prepare("UPDATE accounts SET plan = 'pro' WHERE id = ?").bind(a.id));
+  // A new paid period (a payment, or the subscription carrying on after
+  // another ended): a new month, less what the last one overspent.
+  if ((paid || s !== sub) && s.period_start !== null)
+    steps.push(
+      db
+        .prepare('UPDATE accounts SET period_start = ?, monthly_micro = MIN(monthly_micro, 0) + ? WHERE id = ? AND (period_start IS NULL OR period_start < ?)')
+        .bind(s.period_start, monthlyBudget(env), a.id, s.period_start),
+    );
+  await db.batch(steps);
+  return paid ? 'paid' : `pro (${s.status})`;
 }

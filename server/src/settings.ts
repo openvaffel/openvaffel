@@ -8,7 +8,7 @@
 import type { Env } from './env';
 import { num } from './util';
 
-export const SETTINGS = {
+const SETTINGS = {
   free_daily_usd: (env: Env) => num(env.DAILY_FREE_USD, 0.2),
 } as const;
 export type Setting = keyof typeof SETTINGS;

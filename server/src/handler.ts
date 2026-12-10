@@ -54,8 +54,8 @@ const SIGN_IN_ERRORS: Record<string, [number, string]> = {
 };
 
 const PROFILE_ERRORS: Record<string, [number, string]> = {
-  bad_name: [400, 'A name is one line of 1 to 35 characters.'],
-  bad_handle: [400, 'A handle is 3 to 20 lowercase letters, digits and _, starting with a letter, and not a reserved word.'],
+  bad_name: [400, "A name is one line of 1 to 35 characters, and can't pass for OpenVaffel."],
+  bad_handle: [400, 'A handle is 3 to 20 lowercase letters, digits and _, starting with a letter, and not a reserved word or one that passes for OpenVaffel.'],
   handle_taken: [409, 'That handle is taken. Choose another.'],
   handle_fixed: [409, "A handle can't be changed once chosen."],
 };
@@ -104,8 +104,14 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     case 'GET /v1/account':
       return json(await summary(env, a, now));
     case 'DELETE /v1/account':
-      // A running subscription would go on charging an account that is gone.
-      if (a.paddle_subscription && a.paddle_status !== 'canceled' && !a.cancels_at)
+      // A running subscription (the one followed, or another paid for
+      // meanwhile) would go on charging an account that is gone.
+      if (
+        (a.paddle_subscription && a.paddle_status !== 'canceled' && !a.cancels_at) ||
+        (await env.DB.prepare("SELECT 1 FROM subscriptions WHERE account_id = ? AND status IN ('active', 'trialing', 'past_due') AND cancels_at IS NULL")
+          .bind(a.id)
+          .first())
+      )
         return fail(409, 'cancel_pro_first', 'Cancel OpenVaffel Pro first, then delete the account.');
       await deleteAccount(env, a, now);
       return json({ ok: true });

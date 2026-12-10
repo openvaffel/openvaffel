@@ -4,7 +4,17 @@
 import { describe, expect, it } from 'vitest';
 import { iconIsInert } from '../src/icon';
 import { listingProblem, powersIn, validId, type Entry } from '../src/listing';
+import { network64 } from '../src/limits';
 import { cleanHandle, cleanName, makerOf } from '../src/profile';
+
+/** Milliseconds `f` takes. The clock in workerd moves only at I/O, so the
+ *  time is read again after a real step out (a timer). */
+async function took(f: () => unknown): Promise<number> {
+  const start = Date.now();
+  f();
+  await new Promise((r) => setTimeout(r, 1));
+  return Date.now() - start - 1;
+}
 
 const entry = (): Entry => ({
   id: 'habit-grid',
@@ -156,6 +166,59 @@ describe('profiles', () => {
     expect(cleanName('  Ada   Lovelace ')).toBe('Ada Lovelace');
     expect(cleanName('a‮b')).toBeNull();
     expect(cleanName('x'.repeat(36))).toBeNull();
+    // Nothing that passes for OpenVaffel.
+    for (const bad of ['openvaffel_team', 'the_vaffel', 'vaffelhq']) expect(cleanHandle(bad), bad).toBeNull();
+    for (const bad of ['OpenVaffel', 'Open Vaffel', 'open-vaffel team']) expect(cleanName(bad), bad).toBeNull();
+    // Nor what looks like it: digits, Cyrillic and Greek letters, wide forms, accents.
+    for (const bad of ['openvaffe1', 'v4ffel', 'vaff3l']) expect(cleanHandle(bad), bad).toBeNull();
+    for (const bad of ['OpenVаffel', 'Open Vaffеl', 'ОpenVaffel Team', 'Open ｖａｆｆｅｌ', 'Open Vàffel', 'Open ναffel']) expect(cleanName(bad), bad).toBeNull();
+    expect(cleanName('Ada Waffle')).toBe('Ada Waffle');
+    expect(cleanHandle('waffles_ada')).toBe('waffles_ada');
     expect(makerOf({ name: 'x'.repeat(35), handle: 'h'.repeat(20) })!.length).toBeLessThanOrEqual(60);
+  });
+});
+
+describe('big inputs', () => {
+  // Each of these took seconds to minutes with the regular expressions before.
+  const spaces = ' '.repeat(60_000);
+  it('checks icon values in time linear in their size', async () => {
+    const big = (v: string) => `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="${v}"/></svg>`;
+    expect(await took(() => iconIsInert(big(`url(#a)${spaces}x`)))).toBeLessThan(500);
+    expect(await took(() => iconIsInert(big('rgb('.repeat(4000))))).toBeLessThan(500);
+    // A value past 16 KiB is refused outright.
+    expect(iconIsInert(big('rgb(1,2,3) '.repeat(2000)))).toBe(false);
+    expect(iconIsInert(big('rgb(1,2,3) '.repeat(1000)))).toBe(true);
+    // Many attributes on one element: refused, and quickly.
+    const many = Array.from({ length: 20_000 }, (_, i) => `x${i}="1"`).join(' ');
+    expect(await took(() => expect(iconIsInert(`<svg xmlns="http://www.w3.org/2000/svg" ${many}/>`)).toBe(false))).toBeLessThan(500);
+    // Many namespaces: refused; a few, with many elements, read in linear time.
+    const prefixes = (n: number) => Array.from({ length: n }, (_, i) => `xmlns:p${i}="u${i}"`).join(' ');
+    const svg = (decl: string, n: number) => `<svg xmlns="http://www.w3.org/2000/svg" ${decl}>${'<g/>'.repeat(n)}</svg>`;
+    expect(iconIsInert(svg(prefixes(9000), 1))).toBe(false);
+    // Spread over many elements, fewer each than the attribute limit: still refused.
+    const spread = Array.from({ length: 300 }, (_, k) => `<g ${Array.from({ length: 50 }, (_, i) => `xmlns:q${k}_${i}="u"`).join(' ')}>`).join('');
+    expect(await took(() => expect(iconIsInert(`<svg xmlns="http://www.w3.org/2000/svg">${spread}${'</g>'.repeat(300)}</svg>`)).toBe(false))).toBeLessThan(500);
+    expect(await took(() => expect(iconIsInert(svg(prefixes(15), 60_000))).toBe(true))).toBeLessThan(500);
+  });
+
+  it('trims and measures long text in time linear in its size', async () => {
+    const long = `a${spaces}b`;
+    expect(await took(() => cleanName(long))).toBeLessThan(500);
+    expect(await took(() => listingProblem({ ...entry(), description: long }))).toBeLessThan(500);
+    expect(await took(() => expect(() => powersIn(`app.permissions.request(["internet" ${spaces} "x"])`)).toThrow())).toBeLessThan(500);
+    expect(await took(() => expect(powersIn(`app.permissions.request([${spaces}"internet"${spaces}])`)).toEqual(['internet']))).toBeLessThan(500);
+    // Many calls, one list: each list is read once.
+    const calls = 'permissions.request(['.repeat(20_000) + ']';
+    expect(await took(() => expect(() => powersIn(calls)).toThrow())).toBeLessThan(500);
+  });
+});
+
+describe('network addresses', () => {
+  it('groups an IPv6 address by its /64', () => {
+    expect(network64('2001:db8:1:2::1')).toBe('2001:db8:1:2::/64');
+    expect(network64('2001:0db8:0001:0002:ffff:0:0:9')).toBe('2001:db8:1:2::/64');
+    expect(network64('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(network64('::1')).toBe('0:0:0:0::/64');
+    expect(network64('fe80::1%en0')).toBe('fe80:0:0:0::/64');
   });
 });

@@ -2,8 +2,13 @@
 // entries, read through the central directory, each checked against its
 // local header and its CRC. Anything unusual is refused rather than guessed
 // at: zip64, encryption, other methods, links, overlapping or duplicated
-// entries, names that leave the folder. Unpacking runs against a byte
+// entries (ignoring case, as the Mac and Windows do), a name that is both a
+// file and a folder, names that leave the folder, and names that aren't
+// plain ASCII unless the zip marks them UTF-8 (unmarked ones are CP437,
+// which the app would read differently). Unpacking runs against a byte
 // budget, so a small file can't unpack into a huge one.
+
+import { strictUtf8 } from './util';
 
 export class ZipError extends Error {}
 
@@ -47,7 +52,10 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
   if (count > maxEntries) bad('too many files');
   if (cdStart + cdSize !== end) bad('a malformed zip');
 
+  // Lowercased: names that differ only by case are one file on most disks.
   const names = new Set<string>();
+  const files: string[] = [];
+  const folders = new Set<string>();
   const spans: [number, number][] = [];
   const out: ZipEntry[] = [];
   let left = budget;
@@ -72,9 +80,11 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
     if (method !== 0 && method !== 8) bad('a zip compressed in an unknown way');
     if (packed === 0xffffffff || size === 0xffffffff || offset === 0xffffffff) bad('zip64 is not supported');
 
+    // Without the UTF-8 flag (bit 11) a name is CP437: only its ASCII part reads the same.
+    if (!(flags & 0x800) && nameBytes.some((b) => b >= 0x80)) bad('a file name that is not marked as UTF-8');
     let name: string;
     try {
-      name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(nameBytes);
+      name = strictUtf8().decode(nameBytes);
     } catch {
       return bad('a file name that is not text');
     }
@@ -82,8 +92,15 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
     const parts = (dir ? name.slice(0, -1) : name).split('/');
     if (name.length === 0 || name.includes('\\') || /\p{Cc}/u.test(name) || parts.some((s) => s === '' || s === '.' || s === '..'))
       bad('a file name that leaves its folder');
-    if (names.has(name)) bad('a file listed twice');
-    names.add(name);
+    // One file on a disk that ignores case and Unicode form (APFS, NTFS).
+    const key = name.normalize('NFC').toLowerCase();
+    if (names.has(key)) bad('a file listed twice');
+    names.add(key);
+    const path = dir ? key.slice(0, -1) : key;
+    if (dir) folders.add(path);
+    else files.push(path);
+    // Every folder above it is a folder.
+    for (let i = path.indexOf('/'); i !== -1; i = path.indexOf('/', i + 1)) folders.add(path.slice(0, i));
     // Unix modes, when the zip records a type: only plain files and folders.
     const kind = (external >>> 16) & S_IFMT;
     if (madeBy === 3 && kind !== 0 && kind !== (dir ? S_IFDIR : S_IFREG)) bad('a link or a special file');
@@ -112,6 +129,7 @@ export async function unzip(zip: Uint8Array, maxEntries: number, budget: number)
     out.push({ name, dir, data: dir ? new Uint8Array() : data });
   }
   if (p !== end) bad('a malformed zip');
+  if (files.some((f) => folders.has(f))) bad('a name that is both a file and a folder');
   spans.sort((a, b) => a[0] - b[0]);
   for (let i = 1; i < spans.length; i++) if (spans[i]![0] < spans[i - 1]![1]) bad('entries that overlap');
   return out;

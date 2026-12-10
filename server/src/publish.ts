@@ -18,7 +18,7 @@ import { allow, DAY } from './limits';
 import { listingProblem, MAX_FILE, MAX_SCREENSHOT, pictureType, POWERS, powersIn, validId, type Entry } from './listing';
 import { makerOf } from './profile';
 import { readVaffel, VaffelError } from './vaffel';
-import { dayOf, fail, json, num, randomHex, sha256 } from './util';
+import { cappedStream, dayOf, fail, json, num, randomHex, sha256, strictUtf8 } from './util';
 
 /** What the maker says about the app; the rest of the entry comes from the file and the server. */
 interface Listing {
@@ -47,6 +47,9 @@ interface Submission {
 }
 
 const pendingKey = (sid: string, name: string) => `pending/${sid}/${name}`;
+
+/** The longest text field a listing form may have (the description is at most 1,000 characters). */
+const MAX_FIELD = 8 * 1024;
 
 const field = (form: FormData, k: string): string => {
   const v = form.get(k);
@@ -90,15 +93,22 @@ export async function submit(env: Env, a: Account, req: Request, now: number): P
   if (!maker) return fail(409, 'profile_needed', 'Choose a name and a handle before publishing.');
   if (!(await allow(env, `submit:${a.id}`, num(env.SUBMITS_PER_DAY, 20), DAY, now)))
     return fail(429, 'too_many', "You've sent a lot of apps today. Try again tomorrow.");
-  // Refused before it is read: the file, the screenshot, the icon and the fields at most.
-  if (Number(req.headers.get('content-length') ?? '0') > MAX_FILE + MAX_SCREENSHOT + MAX_ICON + (1 << 20))
-    return fail(413, 'too_large', 'The app file must be at most 25 MiB.');
+  // The file, the screenshot, the icon and the fields at most: refused as
+  // soon as more arrives, whatever Content-Length says.
+  const max = MAX_FILE + MAX_SCREENSHOT + MAX_ICON + (1 << 20);
+  const tooLarge = () => fail(413, 'too_large', 'The app file must be at most 25 MiB.');
+  if (Number(req.headers.get('content-length') ?? '0') > max) return tooLarge();
   let form: FormData;
+  let over = false;
   try {
-    form = await req.formData();
+    if (!req.body) throw new Error('no body');
+    const body = cappedStream(req.body, max, () => (over = true));
+    form = await new Response(body, { headers: { 'content-type': req.headers.get('content-type') ?? '' } }).formData();
   } catch {
-    return fail(400, 'bad_request', 'Send the app as multipart/form-data.');
+    return over ? tooLarge() : fail(400, 'bad_request', 'Send the app as multipart/form-data.');
   }
+  // Each text field is short; a long one is refused before any work on it.
+  for (const [, v] of form) if (typeof v === 'string' && v.length > MAX_FIELD) return fail(400, 'bad_listing', 'A field of the listing is far too long.');
 
   const appId = field(form, 'id');
   if (!validId(appId)) return fail(400, 'bad_listing', 'The id must be lowercase letters, digits and -, at most 40 characters, not starting with -.');
@@ -127,7 +137,7 @@ export async function submit(env: Env, a: Account, req: Request, now: number): P
   let icon = ownIcon;
   if (sentIcon) {
     try {
-      icon = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(sentIcon);
+      icon = strictUtf8().decode(sentIcon);
     } catch {
       icon = null;
     }
@@ -243,9 +253,20 @@ export async function pendingFile(env: Env, sid: string, which: string): Promise
 
 /** POST /v1/admin/submissions/:id/approve: into the catalog, as the app's next version. */
 export async function approve(env: Env, sid: string, now: number): Promise<Response> {
-  // Claimed first, so two approvals of one sending can't both go on.
-  const claim = await env.DB.prepare("UPDATE submissions SET status = 'approving' WHERE id = ? AND status = 'pending'").bind(sid).run();
-  if (claim.meta.changes !== 1) return fail(409, 'not_pending', 'This submission is not waiting for review.');
+  // Claimed first, so two approvals of one sending can't both go on, nor
+  // two sendings of one app at once (versions and the icon go in order).
+  const claim = await env.DB.prepare(
+    `UPDATE submissions SET status = 'approving' WHERE id = ?1 AND status = 'pending'
+     AND NOT EXISTS (SELECT 1 FROM submissions o WHERE o.app_id = submissions.app_id AND o.status = 'approving')`,
+  )
+    .bind(sid)
+    .run();
+  if (claim.meta.changes !== 1) {
+    const busy = await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ? AND status = 'pending'").bind(sid).first();
+    return busy
+      ? fail(409, 'app_busy', 'Another version of this app is being approved. Try again in a moment.')
+      : fail(409, 'not_pending', 'This submission is not waiting for review.');
+  }
   const back = () => env.DB.prepare("UPDATE submissions SET status = 'pending' WHERE id = ? AND status = 'approving'").bind(sid).run();
   try {
     return await approveClaimed(env, sid, now, back);
@@ -278,37 +299,66 @@ async function approveClaimed(env: Env, sid: string, now: number, back: () => Pr
     await back();
     return fail(409, 'bad_listing', problem);
   }
-  const files = [
+  // This version's own files are new names, unreferenced until the index
+  // lists them: copied first, and deleted again if anything after fails.
+  const versioned = [
     ['app.vaffel', entry.file, 'application/zip'],
     [`shot.${s.shot_ext}`, entry.screenshot, s.shot_ext === 'png' ? 'image/png' : 'image/jpeg'],
-    ['icon.svg', entry.icon, 'image/svg+xml; charset=utf-8'],
   ] as const;
-  // The maker may remove the app meanwhile. Only removing withdraws a
-  // sending being approved, so then this version's files, the icon too, go.
-  const withdrawn = async () => {
-    await env.FILES.delete(files.map(([, to]) => publicKey(to)));
-    return fail(409, 'not_pending', 'The maker withdrew this app while it was being approved.');
+  const copy = async (from: string, to: string, contentType: string) => {
+    const obj = await env.FILES.get(pendingKey(sid, from));
+    if (!obj) throw new Error(`pending file missing: ${from}`);
+    await env.FILES.put(publicKey(to), await obj.arrayBuffer(), { httpMetadata: { contentType } });
   };
+  const dropVersion = () => env.FILES.delete(versioned.map(([, to]) => publicKey(to)));
   const stillApproving = async () =>
     (await env.DB.prepare('SELECT status FROM submissions WHERE id = ?').bind(sid).first<{ status: string }>())?.status === 'approving';
+  // The maker may remove the app meanwhile: only removing (or deleting the
+  // account) withdraws a sending being approved.
+  const withdrawn = () => fail(409, 'not_pending', 'The maker withdrew this app while it was being approved.');
   try {
-    for (const [from, to, contentType] of files) {
-      const obj = await env.FILES.get(pendingKey(sid, from));
-      if (!obj) throw new Error(`pending file missing: ${from}`);
-      await env.FILES.put(publicKey(to), await obj.arrayBuffer(), { httpMetadata: { contentType } });
-    }
+    for (const [from, to, type] of versioned) await copy(from, to, type);
   } catch (e) {
+    await dropVersion();
     if (!(await stillApproving())) return withdrawn();
     throw e;
   }
-  // Listed only if it is still being approved.
+
+  // Listed only if it is still being approved, and the app still its maker's.
+  const before = await env.DB.prepare('SELECT entry FROM catalog WHERE id = ?').bind(entry.id).first<{ entry: string }>();
   const [done] = await env.DB.batch([
     env.DB.prepare("UPDATE submissions SET status = 'approved', decided_at = ? WHERE id = ? AND status = 'approving'").bind(now, sid),
     listStatement(env, entry, sid),
   ]);
-  if (done?.meta.changes !== 1) return withdrawn();
-  // Approved and in the catalog table from here. If writing the index fails,
-  // the next approval or removal writes it whole again.
+  if (done?.meta.changes !== 1) {
+    await dropVersion();
+    return withdrawn();
+  }
+
+  // The icon is the app's, not a version's (one name, the newest shows):
+  // written only now. If that fails, the catalog goes back to what it listed.
+  try {
+    await copy('icon.svg', entry.icon, 'image/svg+xml; charset=utf-8');
+  } catch (e) {
+    await env.DB.batch([
+      before
+        ? env.DB.prepare('UPDATE catalog SET entry = ? WHERE id = ?').bind(before.entry, entry.id)
+        : env.DB.prepare('DELETE FROM catalog WHERE id = ?').bind(entry.id),
+      env.DB.prepare("UPDATE submissions SET status = 'pending', decided_at = NULL WHERE id = ? AND status = 'approved'").bind(sid),
+    ]);
+    // Another change may have written the index with this version meanwhile.
+    await writeIndex(env, now).catch(() => {});
+    await dropVersion();
+    throw e;
+  }
+  // Removed while the icon was being copied: nothing of it stays.
+  const listed = await env.DB.prepare('SELECT entry FROM catalog WHERE id = ?').bind(entry.id).first<{ entry: string }>();
+  if (!listed || (JSON.parse(listed.entry) as Entry).version !== entry.version) {
+    if (!listed) await deletePrefix(env, publicKey(`apps/${entry.id}/`));
+    else await dropVersion();
+    return withdrawn();
+  }
+  // If writing the index fails, the next change to the catalog writes it whole again.
   await writeIndex(env, now);
   await deletePrefix(env, `pending/${sid}/`);
   return json({ app: entry });

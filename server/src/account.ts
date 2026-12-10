@@ -21,12 +21,19 @@ export function aboutBuilds(env: Env, microUsd: number): { low: number; high: nu
 
 const usd = (m: number) => Math.max(0, m) / 1_000_000;
 
+/** A sign-up budget below a cent is as good as used: no call fits in it. */
+const STARTER_USED_BELOW = 10_000;
+
 /** GET /v1/account: who, the plan, and what is left to spend (in dollars of model cost, and about how many builds). */
 export async function summary(env: Env, a: Account, now: number) {
   const pro = isPro(a, now);
-  // Today's budget counts as full until the first call of the day refills it
-  // (less what yesterday overspent).
-  const daily = a.daily_day === dayOf(now) ? a.daily_micro : Math.min(a.daily_micro, 0) + (await dailyBudget(env));
+  // Today's budget (per mailbox) comes once the sign-up budget is used; until
+  // the first call of the day gives it, it counts as full, less what the day
+  // before overspent.
+  const perDay = await dailyBudget(env);
+  const row = await env.DB.prepare('SELECT day, micro FROM daily_free WHERE mailbox = ?').bind(a.mailbox).first<{ day: string; micro: number }>();
+  const starterUsed = a.starter_micro < STARTER_USED_BELOW;
+  const daily = row?.day === dayOf(now) ? row.micro : starterUsed ? Math.min(row?.micro ?? 0, 0) + perDay : 0;
   const left = { month: pro ? Math.max(0, a.monthly_micro) : 0, today: Math.max(0, daily), starter: Math.max(0, a.starter_micro) };
   const total = left.month + left.today + left.starter;
   return {
@@ -40,6 +47,8 @@ export async function summary(env: Env, a: Account, now: number) {
     cancels_at: pro ? a.cancels_at : null,
     past_due: pro && a.paddle_status === 'past_due',
     left: { usd: { month: usd(left.month), today: usd(left.today), starter: usd(left.starter), total: usd(total) }, builds: aboutBuilds(env, total) },
+    // The free budget each day once the sign-up budget is used, in dollars.
+    daily_usd: usd(perDay),
   };
 }
 
@@ -51,15 +60,23 @@ export async function summary(env: Env, a: Account, now: number) {
 export async function deleteAccount(env: Env, a: Account, now: number): Promise<void> {
   const db = env.DB;
   const { results: apps } = await db.prepare('SELECT id FROM apps WHERE account_id = ?').bind(a.id).all<{ id: string }>();
-  for (const { id } of apps) await unlist(env, id, now);
-  const { results: subs } = await db.prepare("SELECT id FROM submissions WHERE account_id = ? AND status = 'pending'").bind(a.id).all<{ id: string }>();
-  for (const { id } of subs) await deletePrefix(env, `pending/${id}/`);
+  const { results: subs } = await db.prepare("SELECT id FROM submissions WHERE account_id = ? AND status IN ('pending', 'approving')").bind(a.id).all<{ id: string }>();
+  // First the apps stop being the account's and its sendings go, so an
+  // approval running now can't list one (catalog.ts listStatement); then
+  // what is listed comes down.
   await db.batch([
     db.prepare('UPDATE apps SET account_id = NULL WHERE account_id = ?').bind(a.id),
     db.prepare('DELETE FROM submissions WHERE account_id = ?').bind(a.id),
+  ]);
+  for (const { id } of apps) await unlist(env, id, now);
+  for (const { id } of subs) await deletePrefix(env, `pending/${id}/`);
+  await db.batch([
     db.prepare('DELETE FROM gets WHERE account_id = ?').bind(a.id),
     db.prepare('DELETE FROM reports WHERE account_id = ?').bind(a.id),
     db.prepare('DELETE FROM sessions WHERE account_id = ?').bind(a.id),
+    db.prepare('DELETE FROM calls WHERE account_id = ?').bind(a.id),
+    // Kept without anything tying it to anyone, so a late event for it is known to be for an account that is gone.
+    db.prepare('UPDATE subscriptions SET account_id = NULL, customer = NULL WHERE account_id = ?').bind(a.id),
     db.prepare('DELETE FROM login_codes WHERE email = ?').bind(a.email),
     db.prepare('DELETE FROM accounts WHERE id = ?').bind(a.id),
     ...(a.handle ? [db.prepare('INSERT INTO retired_handles (handle) VALUES (?) ON CONFLICT DO NOTHING').bind(a.handle)] : []),

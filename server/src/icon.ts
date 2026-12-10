@@ -7,16 +7,25 @@
 // a subset of XML (anything it doesn't fully understand is refused), so it
 // may refuse an icon the app's check would take, never the other way round.
 
+import { trimSpace } from './util';
+
 /** The largest icon, in bytes. */
 export const MAX_ICON = 256 * 1024;
 
-export const ICON_ELEMENTS: ReadonlySet<string> = new Set([
+/** The longest attribute value, in UTF-16 units (an `image`'s embedded
+ *  picture excepted: it is checked by a single linear pattern). */
+const MAX_VALUE = 16 * 1024;
+/** Namespace declarations in a whole icon, and attributes on one element: far more than any drawing needs. */
+const MAX_DECLARATIONS = 16;
+const MAX_ATTRIBUTES = 64;
+
+const ICON_ELEMENTS: ReadonlySet<string> = new Set([
   'svg', 'g', 'defs', 'title', 'desc', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
   'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'pattern', 'filter', 'feGaussianBlur',
   'feDropShadow', 'feOffset', 'feFlood', 'feMerge', 'feMergeNode', 'feBlend', 'feComposite', 'feColorMatrix', 'image',
 ]);
 
-export const ICON_ATTRIBUTES: ReadonlySet<string> = new Set([
+const ICON_ATTRIBUTES: ReadonlySet<string> = new Set([
   'id', 'class', 'version', 'viewBox', 'preserveAspectRatio', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
   'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'fr', 'd', 'points', 'pathLength', 'transform', 'opacity', 'fill',
   'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap', 'stroke-linejoin',
@@ -70,7 +79,9 @@ function elementIsInert(n: Element): boolean {
   const isHref = (a: Element['attrs'][number]) => a.local === 'href' && (a.ns === null || a.ns === XLINK_NS);
   if (image && n.attrs.filter(isHref).length !== 1) return false;
   return n.attrs.every((a) =>
-    image && isHref(a) ? embeddedPicture(a.value) : a.ns === null && ICON_ATTRIBUTES.has(a.local) && plainValue(a.value),
+    image && isHref(a)
+      ? embeddedPicture(a.value)
+      : a.ns === null && ICON_ATTRIBUTES.has(a.local) && a.value.length <= MAX_VALUE && plainValue(a.value),
   );
 }
 
@@ -81,19 +92,31 @@ function embeddedPicture(href: string): boolean {
 }
 
 /** The functions an attribute value may call: a reference inside the icon, colours, transforms. */
-export const ICON_FUNCTIONS: ReadonlySet<string> = new Set(['url', 'rgb', 'rgba', 'hsl', 'hsla', 'translate', 'rotate', 'scale', 'matrix', 'skewx', 'skewy']);
+const ICON_FUNCTIONS: ReadonlySet<string> = new Set(['url', 'rgb', 'rgba', 'hsl', 'hsla', 'translate', 'rotate', 'scale', 'matrix', 'skewx', 'skewy']);
 
-/** Whether a value is plain: no `\` (no CSS escapes), only `ICON_FUNCTIONS`
- *  (the letters and `-` just before each `(`, ignoring case), and `url(`
- *  only as exactly `url(#name)` (core `plain_value`). */
+/**
+ * Whether a value is plain (core `plain_value`): no `\` (no CSS escapes),
+ * only `ICON_FUNCTIONS` (the ASCII letters and `-` just before each `(`,
+ * ignoring case), and `url(` only as exactly `url(#name)`. Scanned by hand:
+ * each `(` looks back only over the letters before it, so this is linear.
+ */
 function plainValue(value: string): boolean {
   if (value.includes('\\')) return false;
-  const lower = value.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  for (let i = lower.indexOf('('); i !== -1; i = lower.indexOf('(', i + 1)) {
-    if (!ICON_FUNCTIONS.has(/[a-z-]*$/.exec(lower.slice(0, i))![0])) return false;
+  let url = false;
+  for (let i = value.indexOf('('); i !== -1; i = value.indexOf('(', i + 1)) {
+    let j = i;
+    while (j > 0 && isFunctionChar(value.charCodeAt(j - 1))) j--;
+    const name = value.slice(j, i).toLowerCase();
+    if (!ICON_FUNCTIONS.has(name)) return false;
+    if (name === 'url') url = true;
   }
-  return !lower.includes('url(') || /^url\(#[A-Za-z0-9_.-]+\)$/.test(value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''));
+  if (!url) return true;
+  const t = trimSpace(value);
+  return t.startsWith('url(#') && t.endsWith(')') && /^[A-Za-z0-9_.-]+$/.test(t.slice(5, -1));
 }
+
+/** ASCII letters and `-`: what makes a function's name. */
+const isFunctionChar = (c: number): boolean => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x2d;
 
 /** Anything outside XML 1.0's `Char` (control characters, lone surrogates, U+FFFE/FFFF). */
 const NOT_XML_CHAR = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
@@ -111,6 +134,7 @@ function parse(src: string): Element[] | null {
   const out: Element[] = [];
   const open: { qname: string; scope: Map<string, string> }[] = [];
   let scope = new Map<string, string>([['xml', XML_NS]]);
+  let declarations = 0;
   let rootDone = false;
   const skipSpace = () => {
     const m = SPACE.exec(s);
@@ -157,6 +181,7 @@ function parse(src: string): Element[] | null {
       const qname = m[0];
       s = s.slice(qname.length);
       const raw: { qname: string; value: string }[] = [];
+      const seen = new Set<string>();
       for (;;) {
         const hadSpace = SPACE.test(s);
         skipSpace();
@@ -174,15 +199,25 @@ function parse(src: string): Element[] | null {
         if (end === -1) return null;
         const value = s.slice(1, end);
         if (value.includes('<')) return null;
-        if (raw.some((r) => r.qname === a[0])) return null;
+        if (seen.has(a[0]) || seen.size >= MAX_ATTRIBUTES) return null;
+        seen.add(a[0]);
         raw.push({ qname: a[0], value: decode(value) });
         s = s.slice(end + 1);
       }
       const selfClosing = s.startsWith('/>');
       s = s.slice(selfClosing ? 2 : 1);
-      // Namespace declarations first, then the names they bind.
-      const inner = new Map(scope);
+      // Namespace declarations first, then the names they bind. The scope is
+      // copied only by an element that declares one, and a drawing needs a
+      // few: copying a big scope for every element would be quadratic.
+      let inner = scope;
+      const declares = raw.filter((r) => r.qname === 'xmlns' || r.qname.startsWith('xmlns:')).length;
+      if (declares) {
+        declarations += declares;
+        if (declarations > MAX_DECLARATIONS) return null;
+        inner = new Map(scope);
+      }
       const attrs: Element['attrs'] = [];
+      const resolved = new Set<string>();
       for (const r of raw) {
         if (r.qname === 'xmlns') inner.set('', r.value);
         else if (r.qname.startsWith('xmlns:')) {
@@ -194,13 +229,13 @@ function parse(src: string): Element[] | null {
       for (const r of raw) {
         if (r.qname === 'xmlns' || r.qname.startsWith('xmlns:')) continue;
         const [prefix, local] = split(r.qname);
-        if (prefix === null) attrs.push({ local, ns: null, value: r.value });
-        else {
-          const ns = inner.get(prefix);
-          if (ns === undefined) return null;
-          if (attrs.some((x) => x.local === local && x.ns === ns)) return null;
-          attrs.push({ local, ns, value: r.value });
-        }
+        const ns = prefix === null ? null : inner.get(prefix);
+        if (ns === undefined) return null;
+        // The same name in the same namespace twice, through two prefixes.
+        const key = `${ns ?? ''} ${local}`;
+        if (resolved.has(key)) return null;
+        resolved.add(key);
+        attrs.push({ local, ns, value: r.value });
       }
       const [prefix, local] = split(qname);
       const ns = inner.get(prefix ?? '');

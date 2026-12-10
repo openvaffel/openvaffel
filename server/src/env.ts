@@ -54,6 +54,8 @@ export interface Env {
   OVERDRAFT_USD: string;
   /** How long after its first call a build counts as going, in minutes. */
   BUILD_MINUTES: string;
+  /** Calls to the model one account may have running at once. */
+  CALLS_AT_ONCE: string;
   /** What free use may cost everyone together a UTC day, in dollars. */
   FREE_CAP_USD: string;
 

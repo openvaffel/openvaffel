@@ -5,6 +5,9 @@
 CREATE TABLE accounts (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
+  -- A keyed hash of the mailbox the email reaches (no +tag, no Gmail dots):
+  -- the sign-up and daily free budgets are per mailbox, not per account.
+  mailbox TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   -- Chosen once; lowercase a-z, 0-9 and _ (profile.ts). NULL until chosen.
   handle TEXT UNIQUE,
@@ -12,11 +15,9 @@ CREATE TABLE accounts (
   -- What is left to spend on OpenVaffel's model, in millionths of a dollar
   -- of model cost (credits.ts). Each may go a little below zero after a call,
   -- or by the overdraft that lets a started build finish.
-  -- Given once at sign-up, kept until used.
+  -- Given once per mailbox at sign-up, kept until used. (Today's free
+  -- budget is per mailbox too: daily_free.)
   starter_micro INTEGER NOT NULL DEFAULT 0,
-  -- Today's: refilled on the first call of a UTC day (daily_day).
-  daily_micro INTEGER NOT NULL DEFAULT 0,
-  daily_day TEXT,
   -- Pro's for the paid period starting at period_start (ms).
   monthly_micro INTEGER NOT NULL DEFAULT 0,
   period_start INTEGER,
@@ -52,12 +53,31 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_account ON sessions (account_id);
 
--- Emails that have had the starter builds, as a keyed hash of the address
--- with +tags (and Gmail's dots) taken out. Kept after an account is deleted,
--- so deleting and coming back doesn't give them again.
+-- Mailboxes (accounts.mailbox) that have had the sign-up budget. Kept after
+-- an account is deleted, so deleting and coming back doesn't give it again.
 CREATE TABLE starter_given (
-  email_key TEXT PRIMARY KEY
+  mailbox TEXT PRIMARY KEY
 );
+
+-- Today's free budget, per mailbox (accounts.mailbox), in millionths of a
+-- dollar: given on the first call of a UTC day once the sign-up budget is
+-- used, the rest of the day before gone, what it overspent carried. A row
+-- is deleted a day after its day unless it still owes (below zero).
+CREATE TABLE daily_free (
+  mailbox TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  micro INTEGER NOT NULL
+);
+
+-- Calls to the model still running, per account, for the limit on calls at
+-- once. A row is deleted when its call ends; one older than a call can run
+-- doesn't count and is swept.
+CREATE TABLE calls (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  started_at INTEGER NOT NULL
+);
+CREATE INDEX calls_account ON calls (account_id, started_at);
 
 -- Handles of deleted accounts: never given to anyone again (one may be an
 -- admin's, and makers are known by them).
@@ -65,12 +85,17 @@ CREATE TABLE retired_handles (
   handle TEXT PRIMARY KEY
 );
 
--- One live code per email, kept as a keyed hash, gone once used or expired.
+-- One live code per email. The code is made from a random seed and
+-- HASH_SECRET, so asking again mails the same code (no one can replace a
+-- code someone else is about to type); only the seed is kept, which is no
+-- use without the secret. `fails` counts the tries at it. Deleted once
+-- used, spent, or expired (on the next sign-in for the email, or by the
+-- daily sweep).
 CREATE TABLE login_codes (
   email TEXT PRIMARY KEY,
-  code_hash TEXT NOT NULL,
+  seed TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
-  tries INTEGER NOT NULL DEFAULT 0
+  fails INTEGER NOT NULL DEFAULT 0
 );
 
 -- Counters for the rate limits, one per key and window. Keys that name a
@@ -99,8 +124,31 @@ CREATE TABLE paddle_events (
   id TEXT PRIMARY KEY,
   at INTEGER NOT NULL
 );
+-- Every Pro subscription seen, per account: its status and paid period, so
+-- one can't take over or end another (paddle.ts).
+CREATE TABLE subscriptions (
+  id TEXT PRIMARY KEY,
+  -- NULL (and customer too) once the account is deleted: kept so a late
+  -- event for it is answered 200, not retried for days.
+  account_id TEXT,
+  customer TEXT,
+  status TEXT NOT NULL,
+  period_start INTEGER,
+  period_end INTEGER,
+  cancels_at INTEGER,
+  -- The newest event applied for it (ms): an older one changes nothing.
+  seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX subscriptions_account ON subscriptions (account_id);
 CREATE INDEX accounts_customer ON accounts (paddle_customer);
 CREATE INDEX accounts_subscription ON accounts (paddle_subscription);
+
+-- Counters the server keeps for itself: `index` is bumped on every write
+-- of index.json, so a writer can tell a newer one has started (catalog.ts).
+CREATE TABLE counters (
+  name TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
 
 -- Settings changed without a deploy (settings.ts); a missing row means the
 -- value in wrangler.toml.

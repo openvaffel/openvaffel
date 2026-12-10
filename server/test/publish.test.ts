@@ -17,6 +17,19 @@ async function listed(w: World, ada: string, boss: string, id: string, file?: Ui
 
 const index = async (w: World) => body(await w.call('GET', '/explore/index.json'));
 
+/** A zip whose second entry's data lies inside the first's: the first is
+ *  stored, and its bytes are the second's whole local entry. */
+async function overlapping(): Promise<Uint8Array> {
+  const inner = await zip({ 'app/b.js': 'b' }, { stored: true });
+  const innerLocal = inner.subarray(0, 30 + 'app/b.js'.length + 1);
+  const z = await zip([['app/index.html', innerLocal], ['app/b.js', 'b']], { stored: true });
+  const v = new DataView(z.buffer, z.byteOffset, z.byteLength);
+  const cd = v.getUint32(z.length - 22 + 16, true);
+  // The second central entry points into the first's data.
+  v.setUint32(cd + 46 + 'app/index.html'.length + 42, 30 + 'app/index.html'.length, true);
+  return z;
+}
+
 describe('app files', () => {
   it('reads a good file and refuses a bad one', async () => {
     const good = await readVaffel(await app());
@@ -36,10 +49,34 @@ describe('app files', () => {
       await expect(readVaffel(await zip(files as Record<string, string>, o)), why).rejects.toThrow();
     }
     await expect(readVaffel(new TextEncoder().encode('not a zip'))).rejects.toThrow();
-    // A file listed twice.
-    const one = await zip({ 'app/index.html': 'x' }, { stored: true });
-    await expect(readVaffel(await zip({ 'app/index.html': 'a', 'app/./index.html': 'b' }))).rejects.toThrow();
-    expect(one.length).toBeGreaterThan(0);
+    // A path through `.`.
+    await expect(readVaffel(await zip({ 'app/index.html': 'a', 'app/./x.js': 'b' }))).rejects.toThrow(/leaves its folder/);
+  });
+
+  it("refuses zips it can't read safely", async () => {
+    const page = { 'app/index.html': 'x'.repeat(100) };
+    expect((await readVaffel(await zip(page))).code).toHaveLength(1);
+    const both = (f: (v: DataView, at: number) => void) => (c: DataView, l: DataView) => {
+      // The same field is at a different place in the central and the local header.
+      f(c, 0);
+      f(l, -2);
+    };
+    const flags = (bit: number) => both((v, d) => v.setUint16(8 + d, v.getUint16(8 + d, true) | bit, true));
+    const cases: [string, Uint8Array, RegExp][] = [
+      ['encrypted', await zip(page, { patch: flags(1) }), /encrypted/],
+      ['zip64', await zip(page, { patch: (c) => c.setUint32(24, 0xffffffff, true) }), /zip64/],
+      ['another method', await zip(page, { patch: both((v, d) => v.setUint16(10 + d, 12, true)) }), /unknown way/],
+      ['a CRC that is wrong', await zip(page, { patch: both((v, d) => v.setUint32(16 + d, v.getUint32(16 + d, true) ^ 1, true)) }), /damaged/],
+      ['a file listed twice', await zip([['app/index.html', 'a'], ['app/index.html', 'b']]), /twice/],
+      ['a file listed twice, but for case', await zip({ 'app/index.html': 'a', 'app/INDEX.html': 'b' }), /twice/],
+      ['a file listed twice, but for Unicode form', await zip({ 'app/index.html': 'a', 'app/caf\u00e9.js': 'b', 'app/cafe\u0301.js': 'c' }, { flags: 0x800 }), /twice/],
+      ['a name both a file and a folder', await zip({ 'app/index.html': 'a', 'app/x': 'b', 'app/x/y.js': 'c' }), /both a file and a folder/],
+      ['a non-ASCII name not marked UTF-8', await zip({ 'app/index.html': 'a', 'app/\u00e9.js': 'b' }), /UTF-8/],
+      ['entries that overlap', await overlapping(), /overlap/],
+    ];
+    for (const [why, z, err] of cases) await expect(readVaffel(z), why).rejects.toThrow(err);
+    // Marked UTF-8, the same name is fine.
+    expect((await readVaffel(await zip({ 'app/index.html': 'a', 'app/\u00e9.js': 'b' }, { flags: 0x800 }))).code).toHaveLength(2);
   });
 
   it('caps what a file unpacks to', async () => {
@@ -97,6 +134,23 @@ describe('publishing', () => {
     expect((await body(await publish(w, ada, await form()))).error.code).toBe('bad_hash');
     expect((await body(await publish(w, ada, await form()))).error.code).toBe('bad_hash');
     expect((await body(await publish(w, ada, await form()))).error.code).toBe('too_many');
+  });
+
+  it('refuses a body over the limit as it arrives, with no Content-Length', async () => {
+    const w = world();
+    const ada = await w.maker('ada');
+    let sent = 0;
+    const chunk = new Uint8Array(1 << 20);
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) {
+        sent += chunk.length;
+        c.enqueue(chunk);
+      },
+    });
+    const res = await w.call('POST', '/v1/apps', { token: ada, raw: endless, headers: { 'content-type': 'multipart/form-data; boundary=x' } });
+    expect(res.status).toBe(413);
+    // Given up just past the limit, not read to the end.
+    expect(sent).toBeLessThan(40 << 20);
   });
 
   it('refuses a file over 25 MiB', async () => {
@@ -157,7 +211,7 @@ describe('publishing', () => {
     expect((await w.call('GET', '/explore/apps/tide%2F..%2F..%2Fpending%2Fx')).status).toBe(404);
   });
 
-  it('never lists an app its maker removed while it was being approved', async () => {
+  it('withdraws a sending being approved when its maker removes the app, and the catalog then refuses to list it', async () => {
     const w = world();
     const ada = await w.maker('ada');
     const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
@@ -212,6 +266,107 @@ describe('publishing', () => {
     await expect(w.call('POST', `/v1/admin/submissions/${submission}/approve`, { token: boss })).rejects.toThrow('pending file missing');
     expect((await w.env.DB.prepare('SELECT status FROM submissions WHERE id = ?').bind(submission).first<{ status: string }>())!.status).toBe('pending');
     expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM catalog').first('n')).toBe(0);
+    // Nothing of it was left public, and the version listed before stays.
+    expect((await w.env.FILES.list({ prefix: 'explore/apps/' })).objects).toHaveLength(0);
+    const v1 = await listed(w, ada, boss, 'moon');
+    const { submission: again } = await body(await publish(w, ada, await publishForm('moon', await app({ 'app/x.js': 'v2' }))));
+    await w.env.FILES.delete(`pending/${again}/icon.svg`);
+    await expect(w.call('POST', `/v1/admin/submissions/${again}/approve`, { token: boss })).rejects.toThrow('pending file missing');
+    expect((await index(w)).apps).toEqual([v1]);
+    expect((await w.env.FILES.list({ prefix: 'explore/apps/moon/' })).objects.map((o) => o.key).sort()).toEqual(
+      ['explore/apps/moon/1.png', 'explore/apps/moon/1.vaffel', 'explore/apps/moon/icon.svg'],
+    );
+  });
+
+  it('approves one version of an app at a time', async () => {
+    const w = world();
+    const ada = await w.maker('ada');
+    const boss = await w.maker('boss');
+    const { submission: first } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    await w.env.DB.prepare("UPDATE submissions SET status = 'approving' WHERE id = ?").bind(first).run();
+    const { submission: second } = await body(await publish(w, ada, await publishForm('tide', await app({ 'app/x.js': 'v2' }))));
+    const res = await w.call('POST', `/v1/admin/submissions/${second}/approve`, { token: boss });
+    expect((await body(res)).error.code).toBe('app_busy');
+    expect((await w.env.DB.prepare('SELECT status FROM submissions WHERE id = ?').bind(second).first<{ status: string }>())!.status).toBe('pending');
+  });
+
+  it('keeps every app in index.json when several are approved at once', async () => {
+    const w = world();
+    const ada = await w.maker('ada');
+    const boss = await w.maker('boss');
+    const ids = ['tide', 'moon', 'sun', 'star'];
+    const subs: string[] = [];
+    for (const id of ids) subs.push((await body(await publish(w, ada, await publishForm(id, await app({ [`app/${id}.js`]: id }))))).submission);
+    const rs = await Promise.all(subs.map((s) => w.call('POST', `/v1/admin/submissions/${s}/approve`, { token: boss })));
+    for (const r of rs) expect(r.status).toBe(200);
+    expect((await index(w)).apps.map((a: any) => a.id).sort()).toEqual([...ids].sort());
+  });
+
+  it('writes index.json again when the catalog changed while it was being written', async () => {
+    const w = world();
+    const { writeIndex, listStatement } = await import('../src/catalog');
+    const entry = (id: string) => ({ id, name: id }) as any;
+    await listStatement(w.env, entry('tide')).run();
+    // While the first write is on its way, another change lists 'moon' and writes the index first.
+    let raced = false;
+    const files = new Proxy(w.env.FILES, {
+      get(target, k) {
+        if (k === 'put')
+          return async (...args: Parameters<R2Bucket['put']>) => {
+            if (!raced) {
+              raced = true;
+              await listStatement(w.env, entry('moon')).run();
+              await writeIndex(w.env, w.t.now);
+            }
+            return target.put(...args);
+          };
+        const v = Reflect.get(target, k);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    await writeIndex({ ...w.env, FILES: files }, w.t.now);
+    expect((await index(w)).apps.map((a: any) => a.id)).toEqual(['tide', 'moon']);
+  });
+
+  it("never lists a sending whose app no longer belongs to its maker", async () => {
+    const w = world();
+    const ada = await w.maker('ada');
+    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { listStatement } = await import('../src/catalog');
+    await w.env.DB.prepare("UPDATE submissions SET status = 'approved' WHERE id = ?").bind(submission).run();
+    await w.env.DB.prepare("UPDATE apps SET account_id = NULL WHERE id = 'tide'").run();
+    await listStatement(w.env, { id: 'tide' } as any, submission).run();
+    expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM catalog').first('n')).toBe(0);
+  });
+
+  it("lists nothing of an account deleted while one of its apps is being approved", async () => {
+    const w = world();
+    const ada = await w.maker('ada');
+    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { approve } = await import('../src/publish');
+    const { deleteAccount } = await import('../src/account');
+    const maker = (await w.env.DB.prepare("SELECT * FROM accounts WHERE handle = 'ada'").first<any>())!;
+    // The account is deleted while the files are being copied.
+    let deleted = false;
+    const files = new Proxy(w.env.FILES, {
+      get(target, k) {
+        if (k === 'put')
+          return async (...args: Parameters<R2Bucket['put']>) => {
+            const out = await target.put(...args);
+            if (!deleted) {
+              deleted = true;
+              await deleteAccount(w.env, maker, w.t.now);
+            }
+            return out;
+          };
+        const v = Reflect.get(target, k);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    const res = await approve({ ...w.env, FILES: files }, submission, w.t.now);
+    expect(res.status).toBe(409);
+    expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM catalog').first('n')).toBe(0);
+    expect((await w.env.FILES.list({ prefix: 'explore/apps/' })).objects).toHaveLength(0);
   });
 
   it('records a remix as remixed_from', async () => {

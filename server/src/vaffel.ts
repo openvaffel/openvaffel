@@ -4,6 +4,7 @@
 // `app/index.html`, at most 2,000 files and 60 MiB unpacked, no links and
 // nothing outside its folder.
 
+import { strictUtf8 } from './util';
 import { unzip, ZipError } from './zip';
 
 /** Files and unpacked bytes a shared app may hold (core `share::MAX_FILES`, `MAX_BYTES * 2`). */
@@ -49,10 +50,13 @@ export async function readVaffel(bytes: Uint8Array): Promise<Vaffel> {
     if (!fits) throw new VaffelError('This app file has an unexpected layout.');
   }
   if (!files.some((e) => e.name === 'app/index.html')) throw new VaffelError('This app has no page to show (app/index.html).');
-  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
-  const asText = (d: Uint8Array): string | null => {
+  /** Text, or null if it isn't UTF-8. With `most`, only its first `most`
+   *  characters are decoded (a character is at most 4 bytes), so a big file
+   *  is never turned whole into a string. */
+  const asText = (d: Uint8Array, most?: number): string | null => {
     try {
-      return utf8.decode(d);
+      if (most === undefined) return strictUtf8().decode(d);
+      return firstChars(strictUtf8().decode(d.subarray(0, most * 4), { stream: true }), most);
     } catch {
       return null;
     }
@@ -60,9 +64,8 @@ export async function readVaffel(bytes: Uint8Array): Promise<Vaffel> {
   const code = files
     .filter((e) => e.name.startsWith('app/'))
     .sort((a, b) => (a.name < b.name ? -1 : 1))
-    .map((e) => asText(e.data))
-    .filter((t): t is string => t !== null)
-    .map((t) => firstChars(t, MAX_CODE_CHARS));
+    .map((e) => asText(e.data, MAX_CODE_CHARS))
+    .filter((t): t is string => t !== null);
   const iconEntry = files.find((e) => e.name === 'icon.svg');
   const icon = iconEntry ? asText(iconEntry.data) : null;
   return { code, icon: icon !== null && icon.includes('<svg') ? icon : null };

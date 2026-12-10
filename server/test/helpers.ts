@@ -33,6 +33,7 @@ export const ENV: Env = {
   PRO_MONTHLY_USD: '8',
   OVERDRAFT_USD: '0.3',
   BUILD_MINUTES: '60',
+  CALLS_AT_ONCE: '2',
   FREE_CAP_USD: '50',
 };
 
@@ -45,6 +46,10 @@ export interface Reply {
   events?: unknown[];
   /** The stream breaks off after its events. */
   breaks?: boolean;
+  /** The provider answers only once this settles. */
+  gate?: Promise<unknown>;
+  /** Each stream event comes this many milliseconds after the one before (the clock moves). */
+  stepMs?: number;
 }
 
 export function world(over: Partial<Env> = {}) {
@@ -68,16 +73,24 @@ export function world(over: Partial<Env> = {}) {
     }
     if (url === 'https://paddle.test/transactions') return Response.json({ data: { id: 'txn_1', checkout: { url: 'https://pay.test/?_ptxn=txn_1' } } }, { status: 201 });
     if (url === 'https://provider.test/v1/chat/completions') {
+      const now = reply;
+      if (now.gate) await now.gate;
       if (reply.status && reply.status !== 200) return new Response('{"error":"provider secret detail sk-xyz"}', { status: reply.status });
       if (reply.events) {
         const enc = new TextEncoder();
         const events = reply.events;
         const breaks = reply.breaks;
+        const step = reply.stepMs ?? 0;
         // One event per pull, so a caller can leave half-way.
         let i = 0;
         const stream = new ReadableStream<Uint8Array>({
           pull(c) {
-            if (i < events.length) c.enqueue(enc.encode(`data: ${JSON.stringify(events[i++])}\n\n`));
+            t.now += step;
+            if (i < events.length) {
+              const e = events[i++];
+              // A string is sent as it is (raw lines); anything else as a data event.
+              c.enqueue(enc.encode(typeof e === 'string' ? e : `data: ${JSON.stringify(e)}\n\n`));
+            }
             else if (breaks) c.error(new Error('cut'));
             else {
               c.enqueue(enc.encode('data: [DONE]\n\n'));
@@ -145,13 +158,25 @@ export function world(over: Partial<Env> = {}) {
 
 export type World = ReturnType<typeof world>;
 
-/** A zip of `files` (name to bytes; a name ending in / is a folder), deflated. */
-export async function zip(files: Record<string, string | Uint8Array>, o: { stored?: boolean; mode?: number; sizeLie?: number } = {}): Promise<Uint8Array> {
+export interface ZipOptions {
+  stored?: boolean;
+  mode?: number;
+  sizeLie?: number;
+  /** General-purpose flags for every entry (bit 11: names are UTF-8). */
+  flags?: number;
+  /** Changes to an entry's headers after they are written: (central, local, index). */
+  patch?: (central: DataView, local: DataView, i: number) => void;
+}
+
+/** A zip of `files` (name to bytes, or a list of pairs, so a name can come
+ *  twice; a name ending in / is a folder), deflated. */
+export async function zip(files: Record<string, string | Uint8Array> | [string, string | Uint8Array][], o: ZipOptions = {}): Promise<Uint8Array> {
   const enc = new TextEncoder();
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];
   let offset = 0;
-  for (const [name, content] of Object.entries(files)) {
+  let i = 0;
+  for (const [name, content] of Array.isArray(files) ? files : Object.entries(files)) {
     const data = typeof content === 'string' ? enc.encode(content) : content;
     const nameBytes = enc.encode(name);
     const method = o.stored || name.endsWith('/') ? 0 : 8;
@@ -161,6 +186,7 @@ export async function zip(files: Record<string, string | Uint8Array>, o: { store
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);
     local.setUint16(4, 20, true);
+    local.setUint16(6, o.flags ?? 0, true);
     local.setUint16(8, method, true);
     local.setUint32(14, crc, true);
     local.setUint32(18, packed.length, true);
@@ -170,6 +196,7 @@ export async function zip(files: Record<string, string | Uint8Array>, o: { store
     central.setUint32(0, 0x02014b50, true);
     central.setUint16(4, (3 << 8) | 20, true);
     central.setUint16(6, 20, true);
+    central.setUint16(8, o.flags ?? 0, true);
     central.setUint16(10, method, true);
     central.setUint32(16, crc, true);
     central.setUint32(20, packed.length, true);
@@ -178,6 +205,7 @@ export async function zip(files: Record<string, string | Uint8Array>, o: { store
     const mode = o.mode ?? (name.endsWith('/') ? 0o40755 : 0o100644);
     central.setUint32(38, (mode << 16) >>> 0, true);
     central.setUint32(42, offset, true);
+    o.patch?.(central, local, i++);
     const l = concat([new Uint8Array(local.buffer), nameBytes, packed]);
     locals.push(l);
     centrals.push(concat([new Uint8Array(central.buffer), nameBytes]));

@@ -3,6 +3,8 @@
 // `powers_in`, `picture_type`). OpenVaffel skips any listing that breaks
 // them, so the server refuses such a listing before it is ever published.
 
+import { trimSpace, trimStart } from './util';
+
 /** The newest catalog format. */
 export const FORMAT = 1;
 
@@ -40,18 +42,25 @@ export interface Entry {
 /** Text limits, in characters. */
 export const LIMITS = { name: 60, tagline: 100, description: 1000, category: 30, maker: 60, licence: 40, published: 40 } as const;
 
-const WHITE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 const CONTROL = /\p{Cc}/u;
 
-/** Rust's `str::trim`: Unicode white space at either end. */
-export const trimSpace = (s: string): string => s.replace(WHITE, '');
-
 /** Characters, as Rust counts them (code points). */
-export const chars = (s: string): number => [...s].length;
+function chars(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++, n++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+  }
+  return n;
+}
 
-/** One line of plain text: not blank, at most `max` characters, no control characters. */
+/** One line of plain text: not blank, at most `max` characters, no control
+ *  characters. The length is checked first, so a huge value costs nothing. */
 export const text = (s: unknown, max: number): s is string =>
-  typeof s === 'string' && trimSpace(s) !== '' && chars(s) <= max && !CONTROL.test(s);
+  typeof s === 'string' && s.length <= 2 * max && chars(s) <= max && trimSpace(s) !== '' && !CONTROL.test(s);
 
 /** A listing id: lowercase letters, digits and `-`, at most 40, not starting with `-`. */
 export const validId = (id: unknown): id is string =>
@@ -93,7 +102,6 @@ export function pictureType(b: Uint8Array): 'png' | 'jpg' | null {
 }
 
 const QUOTES = ['"', "'", '`'];
-const trimStart = (s: string) => s.replace(/^\p{White_Space}+/u, '');
 
 /**
  * The permissions an app's code asks for, in the order of `POWERS`: the names
@@ -105,7 +113,9 @@ const trimStart = (s: string) => s.replace(/^\p{White_Space}+/u, '');
 export function powersIn(code: string): string[] {
   const asked = new Set<string>();
   const needle = 'permissions.request';
-  for (let i = code.indexOf(needle); i !== -1; i = code.indexOf(needle, i + needle.length)) {
+  // Each search starts after the last list read, so no text is read twice.
+  // (A list can't hold another call: its items would be refused anyway.)
+  for (let i = code.indexOf(needle); i !== -1; ) {
     const after = trimStart(code.slice(i + needle.length));
     let args: string | null = null;
     if (after.startsWith('(')) args = after.slice(1);
@@ -114,7 +124,10 @@ export function powersIn(code: string): string[] {
       const rest = q === undefined ? null : trimStart(after.slice(1));
       if (rest !== null && rest.startsWith(',')) args = rest.slice(1);
     }
-    if (args === null) continue; // a mention, not an ask
+    if (args === null) {
+      i = code.indexOf(needle, i + needle.length); // a mention, not an ask
+      continue;
+    }
     const r = trimStart(args);
     const end = r.indexOf(']');
     if (!r.startsWith('[') || end === -1)
@@ -129,6 +142,7 @@ export function powersIn(code: string): string[] {
       if (!isPower(name)) throw new Error(`The code asks for an unknown permission "${name}".`);
       asked.add(name);
     }
+    i = code.indexOf(needle, code.length - r.length + end);
   }
   return POWERS.filter((p) => asked.has(p));
 }

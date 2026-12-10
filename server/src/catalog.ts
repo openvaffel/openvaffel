@@ -9,21 +9,37 @@ import { dayOf } from './util';
 export const INDEX_KEY = 'explore/index.json';
 export const publicKey = (rel: string) => `explore/${rel}`;
 
-/** Writes index.json from the table: the catalog owner's order, new apps last. */
+/**
+ * Writes index.json from the table: the catalog owner's order, new apps
+ * last. Two writers at once could each read the table before the other's
+ * change and finish in either order, so each takes a number first (the
+ * `index` counter); one that sees a newer number when it is done writes
+ * again, so the last write always holds every change before it.
+ */
 export async function writeIndex(env: Env, now: number): Promise<void> {
-  const { results } = await env.DB.prepare('SELECT entry FROM catalog ORDER BY position').all<{ entry: string }>();
-  const index = { format: FORMAT, updated: dayOf(now), apps: results.map((r) => JSON.parse(r.entry) as Entry) };
-  await env.FILES.put(INDEX_KEY, JSON.stringify(index, null, 2), {
-    httpMetadata: { contentType: 'application/json; charset=utf-8', cacheControl: 'public, max-age=60' },
-  });
+  const turn = () =>
+    env.DB.prepare("INSERT INTO counters (name, value) VALUES ('index', 1) ON CONFLICT (name) DO UPDATE SET value = value + 1 RETURNING value").first<{ value: number }>();
+  for (let tries = 0; tries < 5; tries++) {
+    const mine = (await turn())!.value;
+    const { results } = await env.DB.prepare('SELECT entry FROM catalog ORDER BY position').all<{ entry: string }>();
+    const index = { format: FORMAT, updated: dayOf(now), apps: results.map((r) => JSON.parse(r.entry) as Entry) };
+    await env.FILES.put(INDEX_KEY, JSON.stringify(index, null, 2), {
+      httpMetadata: { contentType: 'application/json; charset=utf-8', cacheControl: 'public, max-age=60' },
+    });
+    const latest = await env.DB.prepare("SELECT value FROM counters WHERE name = 'index'").first<{ value: number }>();
+    if (latest?.value === mine) return;
+  }
+  throw new Error('index.json kept changing while it was written');
 }
 
 /** Lists `entry`: in its old place if it was listed, else last. With
- *  `approved`, only if that submission is approved by then. */
+ *  `approved`, only if that submission is approved by then and the app
+ *  still belongs to its maker (not removed, nor the account deleted). */
 export function listStatement(env: Env, entry: Entry, approved = ''): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO catalog (id, position, entry) SELECT ?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM catalog), ?2
-     WHERE ?3 = '' OR EXISTS (SELECT 1 FROM submissions WHERE id = ?3 AND status = 'approved')
+     WHERE ?3 = '' OR EXISTS (
+       SELECT 1 FROM submissions s JOIN apps p ON p.id = s.app_id AND p.account_id = s.account_id WHERE s.id = ?3 AND s.status = 'approved')
      ON CONFLICT (id) DO UPDATE SET entry = excluded.entry`,
   ).bind(entry.id, JSON.stringify(entry), approved);
 }

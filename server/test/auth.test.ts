@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { CODE_LIFE_MS } from '../src/auth';
+import { CODE_LIFE_MS, CODE_TRIES, NEW_CODES_PER_DAY, TRIES_PER_NETWORK } from '../src/auth';
 import { world } from './helpers';
 
 const body = async (r: Response) => (await r.json()) as any;
 
 describe('signing in', () => {
-  it('mails a code, and the code gives a session to a new account with its starter builds', async () => {
+  it('mails a code, and the code gives a session to a new account with its sign-up budget', async () => {
     const w = world();
     const start = await w.call('POST', '/v1/auth/start', { body: { email: ' Ada@Example.com ' } });
     expect(start.status).toBe(200);
@@ -20,20 +20,20 @@ describe('signing in', () => {
     const b = await body(res);
     expect(b.created).toBe(true);
     expect(b.session).toMatch(/^[0-9a-f]{64}$/);
-    expect(b.account).toMatchObject({ email: 'ada@example.com', plan: 'free', handle: null, left: { usd: { starter: 0.6, today: 0.2, month: 0, total: 0.8 } } });
+    expect(b.account).toMatchObject({ email: 'ada@example.com', plan: 'free', handle: null, left: { usd: { starter: 0.6, today: 0, month: 0, total: 0.6 } } });
 
     const me = await w.call('GET', '/v1/account', { token: b.session });
     expect(me.status).toBe(200);
     expect((await body(me)).email).toBe('ada@example.com');
   });
 
-  it('keeps codes and sessions only as hashes', async () => {
+  it('keeps no code and no session, only what is no use without the secret', async () => {
     const w = world();
     await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' } });
     const code = w.mail[0]!.code;
-    const row = await w.env.DB.prepare('SELECT code_hash FROM login_codes').first<{ code_hash: string }>();
-    expect(row!.code_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(row!.code_hash).not.toContain(code);
+    const row = await w.env.DB.prepare('SELECT * FROM login_codes').first<Record<string, unknown>>();
+    expect(row!.seed).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.stringify(row)).not.toContain(code);
     const token = await w.signIn('bob@example.com');
     const dump = JSON.stringify((await w.env.DB.prepare('SELECT * FROM sessions').all()).results);
     expect(dump).not.toContain(token);
@@ -43,12 +43,12 @@ describe('signing in', () => {
     expect(hits).not.toContain('example.com');
   });
 
-  it('takes a code once, for ten minutes, and five tries', async () => {
+  it('takes a code once, for ten minutes, and thirty tries, at most three from one network', async () => {
     const w = world();
     await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' } });
     const code = w.mail[0]!.code;
     const wrong = code === '000000' ? '111111' : '000000';
-    const verify = (c: string) => w.call('POST', '/v1/auth/verify', { body: { email: 'ada@example.com', code: c } });
+    const verify = (c: string, ip = '192.0.2.1') => w.call('POST', '/v1/auth/verify', { body: { email: 'ada@example.com', code: c }, ip });
     expect((await body(await verify(wrong))).error.code).toBe('wrong_code');
     expect((await verify(code)).status).toBe(200);
     // Used once.
@@ -59,13 +59,65 @@ describe('signing in', () => {
     w.t.now += CODE_LIFE_MS + 1;
     expect((await body(await verify(w.mail[1]!.code))).error.code).toBe('expired_code');
 
-    // The fifth wrong try spends it: the right code no longer works.
+    // Three wrong tries from one network, then that network waits; the thirtieth try in all spends the code.
     await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' } });
     const fresh = w.mail[2]!.code;
     const other = fresh === '000000' ? '111111' : '000000';
-    for (let i = 0; i < 4; i++) expect((await body(await verify(other))).error.code).toBe('wrong_code');
-    expect((await body(await verify(other))).error.code).toBe('expired_code');
-    expect((await body(await verify(fresh))).error.code).toBe('expired_code');
+    for (let i = 0; i < TRIES_PER_NETWORK; i++) expect((await body(await verify(other, '198.51.100.1'))).error.code).toBe('wrong_code');
+    expect((await body(await verify(other, '198.51.100.1'))).error.code).toBe('too_many');
+    // The rest from other networks, three each: the last of them spends it.
+    for (let n = TRIES_PER_NETWORK + 1; n <= CODE_TRIES; n++) {
+      const net = `198.51.${100 + Math.ceil(n / TRIES_PER_NETWORK)}.1`;
+      expect((await body(await verify(other, net))).error.code, `try ${n}`).toBe(n < CODE_TRIES ? 'wrong_code' : 'expired_code');
+    }
+    expect((await body(await verify(fresh, '203.0.113.50'))).error.code).toBe('expired_code');
+    // A new one can be asked for.
+    await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' } });
+    expect((await verify(w.mail[3]!.code, '198.51.100.3')).status).toBe(200);
+  });
+
+  it("can't be used to lock someone out, or to replace the code they're about to type", async () => {
+    const w = world();
+    const verify = (code: string, ip: string) => w.call('POST', '/v1/auth/verify', { body: { email: 'victim@example.com', code }, ip });
+    // Guesses before there is a code count for nothing.
+    for (let i = 0; i < 20; i++) expect((await body(await verify('000000', `198.51.100.${i}`))).error.code).toBe('expired_code');
+    await w.call('POST', '/v1/auth/start', { body: { email: 'victim@example.com' }, ip: '203.0.113.9' });
+    const code = w.mail.at(-1)!.code;
+    // Someone asks again: the same code is mailed, nothing replaced.
+    await w.call('POST', '/v1/auth/start', { body: { email: 'victim@example.com' }, ip: '198.51.100.50' });
+    expect(w.mail.at(-1)!.code).toBe(code);
+    // One network guessing can't spend it.
+    const wrong = code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++) await verify(wrong, '198.51.100.60');
+    // Nor two, nor a few.
+    for (let i = 0; i < 3; i++) await verify(wrong, '198.51.100.61');
+    for (let i = 0; i < 3; i++) await verify(wrong, '2001:db8:9::1');
+    expect((await verify(code, '203.0.113.9')).status).toBe(200);
+  });
+
+  it('makes an email at most a few new codes a day', async () => {
+    const w = world({ CODES_PER_EMAIL_HOUR: '100' });
+    const verify = (code: string) => w.call('POST', '/v1/auth/verify', { body: { email: 'ada@example.com', code } });
+    for (let i = 0; i < NEW_CODES_PER_DAY; i++) {
+      expect((await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' }, ip: `198.51.100.${i}` })).status).toBe(200);
+      w.t.now += CODE_LIFE_MS + 1;
+    }
+    expect((await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' }, ip: '198.51.100.99' })).status).toBe(429);
+    w.t.now += 86_400_000;
+    await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' }, ip: '198.51.100.98' });
+    expect((await verify(w.mail.at(-1)!.code)).status).toBe(200);
+  });
+
+  it('limits code requests from one IPv6 network as from one address', async () => {
+    const w = world();
+    let sent = 0;
+    for (let i = 0; i < 40; i++) {
+      const r = await w.call('POST', '/v1/auth/start', { body: { email: `u${i}@example.com` }, ip: `2001:db8:1:2::${(i + 1).toString(16)}` });
+      if (r.status === 200) sent++;
+    }
+    expect(sent).toBe(20);
+    // Another network is another place.
+    expect((await w.call('POST', '/v1/auth/start', { body: { email: 'z@example.com' }, ip: '2001:db8:1:3::1' })).status).toBe(200);
   });
 
   it('limits codes per email and per network address, and checks per address', async () => {
@@ -89,11 +141,28 @@ describe('signing in', () => {
   });
 
   it('refuses addresses that are not ones, or are throwaway ones', async () => {
-    const w = world();
-    for (const email of ['nope', 'a@b', 'a b@example.com', 42]) expect((await body(await w.call('POST', '/v1/auth/start', { body: { email } }))).error.code).toBe('bad_email');
-    for (const email of ['x@mailinator.com', 'x@eu.mailinator.com', 'x@YOPMAIL.com'])
+    const w = world({ CODES_PER_IP_DAY: '100' });
+    for (const email of ['nope', 'a@b', 'a b@example.com', 42, `${'a'.repeat(400)}@example.com`])
+      expect((await body(await w.call('POST', '/v1/auth/start', { body: { email } }))).error.code).toBe('bad_email');
+    for (const email of ['x@mailinator.com', 'x@eu.mailinator.com', 'x@YOPMAIL.com', 'x@guerrillamail.com', 'x@10minutemail.com'])
       expect((await body(await w.call('POST', '/v1/auth/start', { body: { email } }))).error.code).toBe('disposable_email');
     expect(w.mail).toHaveLength(0);
+    // The everyday providers are not on the list.
+    for (const email of ['x@gmail.com', 'x@outlook.com', 'x@hotmail.com', 'x@icloud.com', 'x@proton.me', 'x@protonmail.com', 'x@yahoo.com', 'x@fastmail.com'])
+      expect((await w.call('POST', '/v1/auth/start', { body: { email } })).status, email).toBe(200);
+  });
+
+  it('reads at most a small body, as it arrives', async () => {
+    const w = world();
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) {
+        sent += 16_384;
+        c.enqueue(new Uint8Array(16_384).fill(32));
+      },
+    });
+    expect((await w.call('POST', '/v1/auth/start', { raw: endless, headers: { 'content-type': 'application/json' } })).status).toBe(400);
+    expect(sent).toBeLessThan(200_000);
   });
 
   it('says so when the mail could not be sent, and keeps no code', async () => {
@@ -125,10 +194,11 @@ describe('signing in', () => {
     expect((await w.call('GET', '/v1/account', { token })).status).toBe(200);
     w.t.now += 31 * 86_400_000;
     expect((await w.call('GET', '/v1/account', { token })).status).toBe(401);
+    expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM sessions').first('n')).toBe(0);
   });
 });
 
-describe('starter budgets and guessing', () => {
+describe('sign-up budgets', () => {
   it('gives the sign-up budget once per mailbox, even after deleting the account', async () => {
     const w = world();
     const first = await w.signIn('ada.l+one@gmail.com');
@@ -143,18 +213,6 @@ describe('starter budgets and guessing', () => {
     expect((await body(await w.call('GET', '/v1/account', { token: other }))).left.usd.starter).toBe(0.6);
     // Only a keyed hash is kept.
     expect(JSON.stringify((await w.env.DB.prepare('SELECT * FROM starter_given').all()).results)).not.toContain('ada');
-  });
-
-  it('caps code checks per email a day, whatever the codes and addresses', async () => {
-    const w = world({ CODES_PER_EMAIL_HOUR: '100', CODES_PER_IP_DAY: '100' });
-    let ip = 0;
-    for (let i = 0; i < 15; i++) {
-      if (i % 5 === 0) await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' }, ip: `198.51.100.${++ip}` });
-      await w.call('POST', '/v1/auth/verify', { body: { email: 'ada@example.com', code: '000000' }, ip: `198.51.100.${++ip}` });
-    }
-    await w.call('POST', '/v1/auth/start', { body: { email: 'ada@example.com' }, ip: '203.0.113.9' });
-    const res = await w.call('POST', '/v1/auth/verify', { body: { email: 'ada@example.com', code: w.mail.at(-1)!.code }, ip: '203.0.113.10' });
-    expect((await body(res)).error.code).toBe('too_many');
   });
 });
 

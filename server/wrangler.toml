@@ -37,10 +37,16 @@ SESSION_IDLE_DAYS = "365"
 
 # The model. PLACEHOLDER: provider, model ids and prices are not chosen yet.
 # Any OpenAI-compatible provider; prices in dollars per million tokens.
+# Per tier besides the prices: image_tokens, the most tokens one picture can
+# be; reasoning_tokens, the thinking a call may do beyond its output cap
+# (0 when the cap includes it); tokens_per_second, how fast it writes (for
+# a stream cut off before its usage report). See credits.ts.
 PROVIDER_BASE_URL = "https://api.example.com/v1"
 MODELS = '''{
-  "openvaffel":      { "model": "CHOOSE-standard-model", "input": 0.1, "cached_input": 0.01, "output": 0.4, "pro": false },
-  "openvaffel-best": { "model": "CHOOSE-best-model",     "input": 0.5, "cached_input": 0.05, "output": 2.0, "pro": true }
+  "openvaffel":      { "model": "CHOOSE-standard-model", "input": 0.1, "cached_input": 0.01, "output": 0.4, "pro": false,
+                       "image_tokens": 3000, "reasoning_tokens": 16000, "tokens_per_second": 100 },
+  "openvaffel-best": { "model": "CHOOSE-best-model",     "input": 0.5, "cached_input": 0.05, "output": 2.0, "pro": true,
+                       "image_tokens": 3000, "reasoning_tokens": 16000, "tokens_per_second": 60 }
 }'''
 DEFAULT_TIER = "openvaffel"
 # What a typical build costs on the standard model, only to show budgets as
@@ -57,6 +63,9 @@ PRO_MONTHLY_USD = "8"
 OVERDRAFT_USD = "0.3"
 # ...for this long after the build's first call, in minutes.
 BUILD_MINUTES = "60"
+# Calls to the model one account may have running at once (a build makes
+# one at a time; two lets two builds run side by side).
+CALLS_AT_ONCE = "2"
 # What free use may cost everyone together a UTC day.
 FREE_CAP_USD = "50"
 
