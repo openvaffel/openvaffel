@@ -6,7 +6,7 @@ can't reach, and where the limits are.
 ## What an app can do
 
 Every app is a copy of one window program (the Runner) showing the app's own
-folder of HTML, CSS and JavaScript in the system's WebKit. It has three levels:
+folder of HTML, CSS and JavaScript in the system's web view (WebKit on macOS, WebView2 on Windows). It has three levels:
 
 1. **An offline web page (the default).** The camera, microphone and screen
    (macOS asks first), and files the person picks or drops in. The app's files
@@ -77,10 +77,12 @@ already running as your user, which could do anything you can.
 ## Keys, data and spending
 
 Provider keys are kept in the macOS Keychain and sent only to the provider you
-chose. Nothing goes to a server of ours; there isn't one. OpenVaffel stores keys
+chose; they never go to a server of ours. (Our AI and the Gallery use our account
+server, which keeps only what [server/PRIVACY.md](server/PRIVACY.md) lists; its
+session is kept in the Keychain like a key.) OpenVaffel stores keys
 through Apple's `security` tool, so any program running as you, including an
-app you gave full access, can read them without a prompt. While a key is being
-saved it is briefly visible in the process list.
+app you gave full access, can read them without a prompt. A key being saved goes
+to `security` on its input, never in its arguments.
 
 On Windows keys are kept in Credential Manager, one item per provider, which
 likewise any program running as you can read.
@@ -95,7 +97,10 @@ same content security policy as the real app. It is offline unless the app
 being changed had the internet or its code asks for it (in a check, the person
 says yes).
 
-Each build has a spending limit per app and in total.
+With your own key, building stops at your monthly limit, and one build pauses at
+$10 and asks before going on. Apps from the Gallery are held to the permissions
+their listing shows. Updates are signed and checked before they install
+([docs/updates.md](docs/updates.md)).
 
 ## Reporting a problem
 

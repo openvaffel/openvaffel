@@ -69,6 +69,7 @@ PC.test("robust", "settings that can't be read at the start: Try again", W => PC
   t.ok("home, not a blank window", t.vis("home"));
   const again = t.$("s").querySelector(".link");
   t.ok("with Try again", again && again.textContent === "Try again");
+  t.ok("Try again said once", t.text("s") === "OpenVaffel couldn't get ready. If this keeps happening, quit and reopen it. Try again", t.text("s"));
   t.key(again, "Enter");
   await t.until("Try again from the keyboard reads them", () => t.page("S") !== null);
   await t.until("the chip is drawn", () => t.text("pillText") === "Free · 3 builds to start, then 1 a day");

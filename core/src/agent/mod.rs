@@ -36,7 +36,7 @@ impl std::fmt::Display for LimitReached {
 impl std::error::Error for LimitReached {}
 
 impl LimitReached {
-    const RAISE: &'static str = "Raise it in OpenVaffel's settings, under Advanced, then Spending.";
+    const RAISE: &'static str = "Raise it in OpenVaffel's Settings (click the model name under the text box), at the bottom.";
 
     /// This month's spending, across every app, reached its limit.
     pub fn month(spent: f64, cap: f64) -> Self {

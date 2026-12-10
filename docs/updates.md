@@ -73,7 +73,7 @@ No network, a GitHub error, or a release without update files: nothing
 happens, and it's tried again in an hour. A good check waits 20 hours.
 The check sends nothing about the person or their apps: a plain HTTPS
 request with `User-Agent: OpenVaffel/<version>`. It can be turned off in
-OpenVaffel's settings (**Advanced**, **Updates**), kept in
+OpenVaffel's Settings (**Updates**, at the bottom), kept in
 `<root>/updates.json` (not `settings.json`, whose presence means a model
 was chosen). **Check now** beside it (`update_check`) asks at once, on or
 off, and downloads as the daily check does.

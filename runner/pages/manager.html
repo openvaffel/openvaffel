@@ -308,6 +308,8 @@ svg.av{border-radius:0}
 .svfoot{display:grid;gap:8px;margin-top:22px;font-size:13px;color:var(--mute)}
 .svfoot .act{font-size:13px;color:var(--fg)}
 .svfoot .act.q{color:var(--faint)}
+/* A pointing hand on everything that can be pressed (not while it can't). */
+:is(button,a[href],[role=button],[role=radio],[role=menuitem],[role=menuitemradio],.app,.slide,.idea,.plan,.opt):not(:disabled):not([aria-disabled=true]){cursor:pointer}
 </style></head><body>
 <div class="topbar" data-tauri-drag-region><span class="back" id="pBack" role="button" tabindex="0" aria-label="Back" title="Back" hidden><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 1.75L3 5l3.25 3.25"/></svg></span></div>
 <main id="setup" hidden>
@@ -451,6 +453,8 @@ const run = req => new Promise(res => {
 });
 // A message that can't go further on its own: what happened, and Try again.
 function sayRetry(el, text, again) {
+  // The link is the Try again: the words don't say it twice.
+  text = String(text).replace(/Try again in a moment, or (\w)/, (m, c) => "If this keeps happening, " + c);
   el.className = "msg bad"; el.textContent = text + " ";
   const b = document.createElement("span"); b.className = "link"; b.textContent = "Try again"; b.setAttribute("role", "button"); b.tabIndex = 0;
   b.onclick = () => { el.textContent = ""; again(); };
@@ -565,7 +569,8 @@ function buildsLeft() {
   return b;
 }
 // Pro: "12 of 30 builds left this month".
-const proLeft = b => (b.of !== null ? b.high + " of " + b.of + " builds" : builds(count(b))) + " left this month";
+// The same number the chip shows (`count`).
+const proLeft = b => (b.of !== null ? count(b) + " of " + b.of + " builds" : builds(count(b))) + " left this month";
 // The day a Pro period's builds come back, if known.
 const proBack = b => b.ends && b.ends > Date.now() ? new Date(b.ends).toLocaleDateString([], { month: "long", day: "numeric" }) : "";
 // One number, never a range: the builds sure to be left (the server may allow one more).
