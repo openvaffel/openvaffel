@@ -546,7 +546,10 @@ function drawShelf(drafts) {
   // Not under an open menu: the redraw waits until it closes.
   if (tileFor) { heldDrafts = drafts; return; }
   shelfSig = JSON.stringify(drafts.map(m => [m.id, m.phase, m.part, m.name]));
-  const L = $("list"); L.innerHTML = "";
+  // A tile with focus keeps it when the shelf is drawn again.
+  const L = $("list"), had = L.contains(document.activeElement) ? document.activeElement.closest("[data-app]") : null;
+  const keep = had && had.dataset.app;
+  L.innerHTML = "";
   for (const m of drafts) {
     const working = WORKING.includes(m.phase);
     const d = document.createElement("div"); d.className = "app"; d.title = m.request;
@@ -577,6 +580,7 @@ function drawShelf(drafts) {
   $("shelf").hidden = !n; $("ideas").hidden = !!n;
   $("all").hidden = n <= 5;
   $("all").textContent = L.classList.contains("one") ? "Show all " + n : "Show less";
+  if (keep && document.activeElement === document.body) { const t = tileOf(keep); if (t) t.focus(); }
 }
 // A tile is a button: Enter or Space does `go`; with `menu`, Shift+F10 or
 // the menu key opens its menu.

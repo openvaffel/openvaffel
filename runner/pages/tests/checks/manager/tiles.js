@@ -415,3 +415,11 @@ PC.test("tiles", "on Windows Delete says Recycle Bin", W => { window.PAGECHECK_W
   await t.until("asked", delSheet);
   t.eq("in Windows' words", t.text("dlSub"), DELETE_SUB("Recycle Bin"));
 });
+
+PC.test("tiles", "a tile with focus keeps it when the shelf is drawn again", withApps, async t => {
+  await tiles(t);
+  tile("tea-timer").focus();
+  t.W.apps.push({ id: "new", name: "New one", created: 400, installed: "/Applications/New one.app", icon: null });
+  await t.until("drawn again", () => !!tile("new"));
+  t.eq("focus still on Tea Timer", document.activeElement, tile("tea-timer"));
+});
