@@ -59,6 +59,7 @@ textarea::placeholder{color:var(--faint)}
 .upd .go{min-height:30px;padding:0 14px;border-radius:9px;font-size:13px;flex:none}
 .upd a{color:var(--fg);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line)}
 .upd .back{flex:none;padding-right:8px}
+body.updbar main{padding-bottom:var(--updh,84px)}
 .pill{cursor:default}.pill:hover{color:var(--fg)}
 .cost{color:var(--faint);font-size:12.5px;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
@@ -261,7 +262,8 @@ svg.av{border-radius:0}
         <button class="go" id="limSave">Save</button>
       </div>
       <div class="hint" id="spHint"></div>
-      <div class="line" id="updSec" hidden><b>Updates</b><span class="val" id="updNow"></span><span class="link" id="updToggle" role="button" tabindex="0"></span></div>
+      <div class="line" id="updSec" hidden><b>Updates</b><span class="val" id="updNow"></span><span class="link" id="updCheck" role="button" tabindex="0">Check now</span><span class="link" id="updToggle" role="button" tabindex="0"></span></div>
+      <div class="hint" id="updHint" hidden>Sends nothing about you or your apps to GitHub.</div>
     </details>
   </div>
 </div>
@@ -1312,35 +1314,54 @@ $("pBack").onclick = () => {
 $("pdClose").onclick = () => { held = null; menu(false); parkFrom($("pdSign")); $("exploreVeil").hidden = true; };
 $("exploreVeil").onclick = e => { if (e.target === $("exploreVeil")) $("pdClose").onclick(); };
 // ---- Updates to OpenVaffel itself (docs/updates.md) -------------------------------
-let U = null, updLater = false, updBusy = false;
+let U = null, updLater = false, updBusy = false, updChecking = false;
 function drawUpdate() {
   const u = U || {};
-  $("updSec").hidden = !u.updates;
+  $("updSec").hidden = $("updHint").hidden = !u.updates;
   $("updNow").textContent = u.auto ? "Checks once a day" : "Off";
   $("updToggle").textContent = u.auto ? "Turn off" : "Turn on";
   let text = "", restart = false, link = false;
   if (u.ready) { text = u.why ? "The update didn't install last time. Restart to try again." : "A new version is ready. Restart to update."; restart = true; }
-  else if (u.failed) { text = "The update didn't install. Get the new version from "; link = true; }
+  else if (u.failed) text = "The update didn't install. Get the new version from openvaffel.com.";
   else if (u.blocked) text = "A new version is out. " + u.blocked;
-  $("updText").textContent = text;
+  else if (u.setup_failed) text = "OpenVaffel was updated, but setting up its window failed. Run Setup again from openvaffel.com.";
+  // openvaffel.com in the text is a link to the download, whichever state says it.
+  const parts = text.split("openvaffel.com");
+  $("updText").textContent = parts[0];
+  for (const rest of parts.slice(1)) $("updText").append(Object.assign(document.createElement("a"), { href: u.page, target: "_blank", textContent: "openvaffel.com" }), rest);
   // The reason the last try failed, on hover.
-  $("updText").title = u.why || "";
-  if (link) { const a = Object.assign(document.createElement("a"), { href: u.page, target: "_blank", textContent: "openvaffel.com" }); $("updText").append(a, "."); }
+  $("updText").title = u.why || u.setup_failed || "";
   $("updGo").hidden = !restart; $("updGo").disabled = updBusy;
   $("upd").hidden = !text || updLater;
+  updRoom();
 }
+// Room under the page for the bar (its height at this width), so it covers nothing.
+function updRoom() {
+  document.body.classList.toggle("updbar", !$("upd").hidden);
+  if (!$("upd").hidden) document.body.style.setProperty("--updh", $("upd").offsetHeight + 30 + "px");
+}
+addEventListener("resize", updRoom);
 async function loadUpdate() {
   const r = await run({ op: "update_status" });
   if (!r.error) { U = r.ok; drawUpdate(); }
 }
 $("updLater").onclick = () => { updLater = true; drawUpdate(); };
+$("updCheck").onclick = async () => {
+  if (updChecking) return;
+  updChecking = true; $("updNow").textContent = "Checking...";
+  const r = await run({ op: "update_check" });
+  updChecking = false;
+  if (r.error) { drawUpdate(); $("updNow").textContent = r.error; return; }
+  U = r.ok; updLater = false; drawUpdate();
+  if (!U.ready && !U.failed && !U.blocked) $("updNow").textContent = "Up to date";
+};
 $("updToggle").onclick = async () => {
   const r = await run({ op: "updates_set", auto: !(U && U.auto) });
   if (!r.error) { U = r.ok; drawUpdate(); }
 };
 $("updGo").onclick = async () => {
   // What installs the update ends OpenVaffel's work, so not while an app is made.
-  if (WORKING.some(p => shelfSig.includes('"' + p + '"'))) { $("updText").textContent = "An app is being made. Restart when it's done."; return; }
+  if (JSON.parse(shelfSig || "[]").some(d => WORKING.includes(d[1]))) { $("updText").textContent = "An app is being made. Restart when it's done."; return; }
   updBusy = true; drawUpdate(); $("updText").textContent = "Restarting...";
   const r = await run({ op: "update_install" });
   if (r.error) { updBusy = false; drawUpdate(); $("updText").textContent = r.error; return; }
@@ -1350,5 +1371,5 @@ $("updGo").onclick = async () => {
 function start() { if (siProviders === null) loadProviders(); return loadSettings().then(() => { if (S && S.signed_in && source() === OV) loadAccount(); }).then(load); }
 start().then(window.__shared).then(loadUpdate); setInterval(load, 5000);
 // A download started when the Helper did shows up within minutes.
-setInterval(() => { if (!updBusy) loadUpdate(); }, 120000);
+setInterval(() => { if (!updBusy && !updChecking) loadUpdate(); }, 120000);
 </script></body></html>

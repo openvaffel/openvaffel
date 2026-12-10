@@ -59,8 +59,11 @@ Nothing of it is in the Runner, so no made app carries update code.
 5. The file is downloaded into `updates/<version>/` (in the data folder on
    a Mac, in `%LOCALAPPDATA%\OpenVaffel` on Windows; this user's own;
    `.part` until its size and SHA-256 match the manifest), next to the
-   manifest and its signature. A download that doesn't match is not tried
-   again for that manifest.
+   manifest and its signature. A download with the right size but other
+   bytes, or more bytes than signed, is not tried again for that manifest;
+   one cut short is tried again at the next check.
+6. A staged version newer than GitHub's latest release (one that was
+   pulled) is removed at the check, so it's never installed.
 
 Checking, tidying, downloading and installing each hold one lock file in
 the updates folder. The download is not work the Helper waits for: if it
@@ -70,8 +73,10 @@ No network, a GitHub error, or a release without update files: nothing
 happens, and it's tried again in an hour. A good check waits 20 hours.
 The check sends nothing about the person or their apps: a plain HTTPS
 request with `User-Agent: OpenVaffel/<version>`. It can be turned off in
-OpenVaffel's settings (**Updates**), kept in `<root>/updates.json` (not
-`settings.json`, whose presence means a model was chosen).
+OpenVaffel's settings (**Advanced**, **Updates**), kept in
+`<root>/updates.json` (not `settings.json`, whose presence means a model
+was chosen). **Check now** beside it (`update_check`) asks at once, on or
+off, and downloads as the daily check does.
 
 ## Installing
 
@@ -152,7 +157,8 @@ as the contents of its secret key file in `OPENVAFFEL_UPDATE_KEY`.
   `OpenVaffel-mac.json`, and checks the signature with the Helper it just
   built (`openvaffel update-verify`), so a release signed with a key the
   app doesn't have can't go out. The files land in `dist/update-<version>/`;
-  upload them with the dmg. It makes them only for a signed release.
+  upload them with the dmg, `dist/v<version>/OpenVaffel-mac.dmg` (the name
+  the website's download link asks for; the script prints the upload line). It makes them only for a signed release.
 - **Windows**: the release workflow fails a tag whose version isn't the one
   in Cargo.toml (or the app would update to itself forever). Its `release`
   job (on Ubuntu, only for tags) writes `OpenVaffel-windows.json`, signs

@@ -218,6 +218,16 @@ pub fn check_payload(file: &mut dyn Read, m: &Manifest) -> Result<()> {
     Ok(())
 }
 
+/// The version of the release GitHub calls the latest, if its answer reads
+/// as one (never a draft or a prerelease).
+fn latest_tag(json: &[u8]) -> Option<Version> {
+    let r: ApiRelease = serde_json::from_slice(json).ok()?;
+    if r.draft || r.prerelease {
+        return None;
+    }
+    release_version(&r.tag_name)
+}
+
 /// The files of a newer release, as the releases API lists them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -343,18 +353,23 @@ impl Http for Web {
     }
 
     fn save(&self, url: &str, to: &mut dyn Write, max: u64) -> Result<u64> {
-        let n = std::io::copy(
-            &mut Web::call(&self.long, url)?
-                .body_mut()
-                .as_reader()
-                .take(max + 1),
+        copy_capped(
+            &mut Web::call(&self.long, url)?.body_mut().as_reader(),
             to,
-        )?;
-        if n > max {
-            bail!("the download is bigger than expected");
-        }
-        Ok(n)
+            max,
+        )
     }
+}
+
+/// Copies at most `max` bytes from `from` to `to`; returns how many. More
+/// than `max` is a download that isn't the signed one (a `Mismatch`); fewer
+/// is for the caller to judge (cut off, tried again later).
+fn copy_capped(from: &mut dyn Read, to: &mut dyn Write, max: u64) -> Result<u64> {
+    let n = std::io::copy(&mut from.take(max + 1), to)?;
+    if n > max {
+        return Err(Mismatch("the download is bigger than the signed update".into()).into());
+    }
+    Ok(n)
 }
 
 /// A staged update whose files were just checked.
@@ -400,6 +415,16 @@ pub struct State {
     /// OpenVaffel is still older a while later, Setup didn't finish.
     #[serde(default)]
     pub installing: Option<Installing>,
+    /// `openvaffel setup` failed after Setup put this version in place
+    /// (Windows, where Setup runs silently and can't say so itself).
+    #[serde(default)]
+    pub setup_failed: Option<SetupFailed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupFailed {
+    pub version: String,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -504,6 +529,11 @@ impl Updater {
     /// holds `lock`.
     pub fn check(&self, http: &dyn Http, download: bool) -> Result<Option<Version>> {
         let answer = http.get(LATEST, MAX_API)?;
+        // A release that was pulled (the latest is older again) isn't
+        // installed even if it was downloaded already.
+        if let Some(latest) = latest_tag(&answer) {
+            self.drop_newer_than(&latest);
+        }
         let Some(found) = read_release(&answer, self.platform, &self.current)? else {
             return Ok(None);
         };
@@ -540,6 +570,25 @@ impl Updater {
         Ok(Some(version))
     }
 
+    /// `check`, noting when it was tried (`at`) and, if GitHub answered,
+    /// when and what it found. The caller holds `lock`.
+    pub fn check_and_note(
+        &self,
+        http: &dyn Http,
+        download: bool,
+        at: u64,
+    ) -> Result<Option<Version>> {
+        let mut state = self.state();
+        state.tried = at;
+        let _ = self.save_state(&state);
+        let newest = self.check(http, download)?;
+        let mut state = self.state();
+        state.checked = at;
+        state.newest = newest.as_ref().map(|v| v.to_string());
+        let _ = self.save_state(&state);
+        Ok(newest)
+    }
+
     /// Downloads the update `m` describes into its version's folder, where
     /// it's kept only once its size and hash are right.
     fn stage(
@@ -562,8 +611,13 @@ impl Updater {
         let part = folder.join(format!("{}.part", m.file));
         let got = (|| -> Result<()> {
             let mut out = File::create(&part)?;
-            http.save(url, &mut out, m.size)?;
+            let n = http.save(url, &mut out, m.size)?;
             out.sync_all()?;
+            // Cut off without an error (a connection closed early): not the
+            // release's fault, so it's fetched again at the next check.
+            if n < m.size {
+                bail!("the download ended early ({n} of {} bytes)", m.size);
+            }
             check_payload(&mut File::open(&part)?, m)
                 .map_err(|e| anyhow::Error::new(Mismatch(e.to_string())))
         })();
@@ -622,6 +676,24 @@ impl Updater {
         })
     }
 
+    /// Removes the staged versions newer than `latest`, GitHub's latest
+    /// release. The caller holds the lock.
+    fn drop_newer_than(&self, latest: &Version) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let newer = e
+                .file_name()
+                .to_str()
+                .and_then(release_version)
+                .is_some_and(|v| v > *latest);
+            if newer && e.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
     /// Removes every version's folder that isn't a good newer update (an
     /// older one, one installed already, one cut off), and the restarts
     /// counted for versions no longer newer. Skipped while another process
@@ -676,16 +748,56 @@ impl Updater {
                 fail(&mut state, &i.version, SETUP_DIDNT_FINISH);
             }
         }
+        // A failed setup is told only while that version runs.
+        if state
+            .setup_failed
+            .as_ref()
+            .is_some_and(|f| release_version(&f.version) != Some(self.current.clone()))
+        {
+            state.setup_failed = None;
+        }
         if state != before {
             let _ = self.save_state(&state);
         }
     }
 
-    /// Counts a failed install of `version`, and why.
+    /// How `openvaffel setup` went for this version: a failure is kept to
+    /// be told (`setup_failed`), a success forgets it.
+    pub fn record_setup(&self, failed: Option<&str>) {
+        let mut state = self.state();
+        let before = state.setup_failed.clone();
+        state.setup_failed = failed.map(|why| SetupFailed {
+            version: self.current.to_string(),
+            why: why.to_string(),
+        });
+        if state.setup_failed != before {
+            let _ = self.save_state(&state);
+        }
+    }
+
+    /// Why setting up this version failed, if it did.
+    pub fn setup_failed(&self) -> Option<String> {
+        self.state()
+            .setup_failed
+            .filter(|f| release_version(&f.version) == Some(self.current.clone()))
+            .map(|f| f.why)
+    }
+
+    /// Counts a failed install of `version`, and why. Setup didn't start,
+    /// so it isn't waited for (and counted) again.
     pub fn record_failure(&self, version: &str, why: &str) {
         let mut state = self.state();
+        state.installing = None;
         fail(&mut state, version, why);
         let _ = self.save_state(&state);
+    }
+
+    /// Forgets that Setup was started: it wasn't, after all.
+    pub fn clear_installing(&self) {
+        let mut state = self.state();
+        if state.installing.take().is_some() {
+            let _ = self.save_state(&state);
+        }
     }
 
     /// Notes that Setup was started for `version` (Windows).
@@ -1122,11 +1234,7 @@ mod tests {
         }
         fn save(&self, url: &str, to: &mut dyn Write, max: u64) -> Result<u64> {
             let b = self.get(url, u64::MAX)?;
-            if b.len() as u64 > max {
-                bail!("too big");
-            }
-            to.write_all(&b)?;
-            Ok(b.len() as u64)
+            copy_capped(&mut b.as_slice(), to, max)
         }
     }
 
@@ -1214,6 +1322,136 @@ mod tests {
         let fixed = github(&key, "0.2.0", b"good app", b"good app");
         u.check(&fixed, true).unwrap();
         assert!(u.staged().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn zip_fetches(gh: &FakeGitHub) -> usize {
+        gh.fetched
+            .borrow()
+            .iter()
+            .filter(|f| f.ends_with(".zip"))
+            .count()
+    }
+
+    #[test]
+    fn a_download_cut_short_is_fetched_again_at_the_next_check() {
+        let key = TestKey::new();
+        let dir = temp("short");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+        let gh = github(&key, "0.2.0", b"new app", b"new");
+        assert!(u.check(&gh, true).is_err());
+        assert_eq!(u.state().bad, None);
+        assert!(!dir.join("0.2.0").exists());
+        let whole = github(&key, "0.2.0", b"new app", b"new app");
+        u.check(&whole, true).unwrap();
+        assert_eq!(zip_fetches(&whole), 1);
+        assert!(u.staged().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_bigger_than_signed_is_never_fetched_again() {
+        let key = TestKey::new();
+        let dir = temp("big");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+        let gh = github(&key, "0.2.0", b"new app", b"new app and more");
+        assert!(u.check(&gh, true).is_err());
+        assert!(u.state().bad.is_some());
+        gh.fetched.borrow_mut().clear();
+        assert_eq!(u.check(&gh, true).unwrap(), Some(v("0.2.0")));
+        assert_eq!(zip_fetches(&gh), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pulled_release_that_was_staged_is_dropped() {
+        let key = TestKey::new();
+        for (tag, latest) in [("back", "0.1.5"), ("current", "0.1.0")] {
+            let dir = temp(&format!("pulled-{tag}"));
+            let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+            u.check(&github(&key, "0.2.0", b"new app", b"new app"), true)
+                .unwrap();
+            assert!(u.staged().is_some());
+            // The latest release is older again: 0.2.0 was pulled.
+            let older = github(&key, latest, b"older app", b"older app");
+            let _ = u.check(&older, false);
+            assert_eq!(u.staged(), None, "{tag}");
+            assert!(!dir.join("0.2.0").exists(), "{tag}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_failed_answer_keeps_what_is_staged() {
+        let key = TestKey::new();
+        let dir = temp("noanswer");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+        u.check(&github(&key, "0.2.0", b"new app", b"new app"), true)
+            .unwrap();
+        let mut broken = github(&key, "0.2.0", b"new app", b"new app");
+        broken.files.insert(LATEST.to_string(), b"<html>".to_vec());
+        assert!(u.check(&broken, true).is_err());
+        broken.files.remove(LATEST);
+        assert!(u.check(&broken, true).is_err());
+        assert!(u.staged().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setup_that_failed_to_start_is_counted_once_with_its_reason() {
+        let key = TestKey::new();
+        let dir = temp("setupfail");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Windows);
+        u.record_installing("0.2.0").unwrap();
+        u.record_failure("0.2.0", "starting Setup: access denied");
+        assert_eq!(u.state().installing, None);
+        // Setup's time running out later doesn't count it again.
+        u.tidy();
+        let state = u.state();
+        assert_eq!(state.attempts["0.2.0"].count, 1);
+        assert_eq!(state.attempts["0.2.0"].why, "starting Setup: access denied");
+        u.record_installing("0.2.0").unwrap();
+        u.clear_installing();
+        assert_eq!(u.state().installing, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_notes_when_it_was_tried_and_what_it_found() {
+        let key = TestKey::new();
+        let dir = temp("note");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+        let mut gh = github(&key, "0.2.0", b"new app", b"new app");
+        gh.files.remove(LATEST);
+        assert!(u.check_and_note(&gh, true, 100).is_err());
+        let s = u.state();
+        assert_eq!((s.tried, s.checked, s.newest), (100, 0, None));
+        let gh = github(&key, "0.2.0", b"new app", b"new app");
+        assert_eq!(u.check_and_note(&gh, true, 200).unwrap(), Some(v("0.2.0")));
+        let s = u.state();
+        assert_eq!((s.tried, s.checked), (200, 200));
+        assert_eq!(s.newest.as_deref(), Some("0.2.0"));
+        assert!(u.staged().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_setup_is_told_while_its_version_runs() {
+        let key = TestKey::new();
+        let dir = temp("setupwin");
+        let u = Updater::new(dir.clone(), &key.public, v("0.2.0"), Platform::Windows);
+        u.record_setup(Some("the window is in use"));
+        u.tidy();
+        assert_eq!(u.setup_failed().as_deref(), Some("the window is in use"));
+        // The next version: forgotten.
+        let next = Updater::new(dir.clone(), &key.public, v("0.3.0"), Platform::Windows);
+        assert_eq!(next.setup_failed(), None);
+        next.tidy();
+        assert_eq!(u.state().setup_failed, None);
+        // A setup that works forgets it too.
+        u.record_setup(Some("x"));
+        u.record_setup(None);
+        assert_eq!(u.setup_failed(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

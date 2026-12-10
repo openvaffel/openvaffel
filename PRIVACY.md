@@ -17,8 +17,10 @@ these:
   and downloads it when there is. The request says only that it comes from
   OpenVaffel and which version; it carries nothing about you or your apps.
   GitHub sees your network address, as for any download from it. Turn it
-  off in OpenVaffel: click the model name under the text box, then
-  **Updates**, **Turn off**. How updates work: [docs/updates.md](docs/updates.md).
+  off in OpenVaffel: click the model name under the text box, open
+  **Advanced**, then **Turn off** beside **Updates**. **Check now** there
+  asks GitHub once, at that moment, even while it's off. How updates
+  work: [docs/updates.md](docs/updates.md).
 - **Your apps**, once you let them: an app that has the internet
   permission reaches the addresses it asks for.
 

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds OpenVaffel for download: dist/OpenVaffel-<version>.dmg, holding the
+# Builds OpenVaffel for download: dist/v<version>/OpenVaffel-mac.dmg (the name
+# the website links, releases/latest/download/OpenVaffel-mac.dmg), holding the
 # one app people drag to Applications (no Rust, git or Xcode tools needed).
 #
 #   OpenVaffel.app/Contents/MacOS/OpenVaffel     the OpenVaffel window
@@ -34,7 +35,9 @@ identity="${SIGN_IDENTITY:--}"
 dist="$root/dist"
 stage="$dist/stage"
 app="$stage/OpenVaffel.app"
-dmg="$dist/OpenVaffel-$version.dmg"
+# Named as the website links it: any other name is a 404 once this is the
+# latest release.
+dmg="$dist/v$version/OpenVaffel-mac.dmg"
 triples=(aarch64-apple-darwin x86_64-apple-darwin)
 
 fail() { echo "$*" >&2; exit 1; }
@@ -201,7 +204,7 @@ if [ "$identity" != - ]; then
 fi
 
 rm -rf "$stage/dmg" "$dmg"
-mkdir -p "$stage/dmg"
+mkdir -p "$stage/dmg" "$(dirname "$dmg")"
 /usr/bin/ditto "$app" "$stage/dmg/OpenVaffel.app"
 ln -s /Applications "$stage/dmg/Applications"
 hdiutil create -volname OpenVaffel -srcfolder "$stage/dmg" -format UDZO -ov "$dmg" >/dev/null
@@ -238,5 +241,7 @@ rm -rf "$stage"
 echo "$dmg"
 if [ -n "$updates" ]; then
   echo "$updates"
-  echo "Upload with the dmg (as OpenVaffel-mac.dmg): gh release upload v$version $updates/*" >&2
+  echo "Upload: gh release upload v$version \"$dmg\" $updates/*" >&2
+else
+  echo "Upload: gh release upload v$version \"$dmg\"" >&2
 fi

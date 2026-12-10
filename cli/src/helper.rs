@@ -326,6 +326,8 @@ pub enum Request {
     UpdatesSet {
         auto: bool,
     },
+    /// Check for an update now (the "Check now" link).
+    UpdateCheck,
     /// Restart pressed: install the staged update once the window closes.
     /// Answered in `connection`, which knows the window's process.
     UpdateInstall,
@@ -369,6 +371,7 @@ impl Request {
             Request::ProCheckout => "pro_checkout",
             Request::UpdateStatus => "update_status",
             Request::UpdatesSet { .. } => "updates_set",
+            Request::UpdateCheck => "update_check",
             Request::UpdateInstall => "update_install",
         }
     }
@@ -767,6 +770,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::UpdateStatus => Ok(crate::update::status()),
         Request::UpdatesSet { auto } => crate::update::set_auto(auto),
+        Request::UpdateCheck => crate::update::check_now(),
         Request::UpdateInstall => bail!("update_install is answered by the Helper itself"),
     }
 }
@@ -869,7 +873,7 @@ fn restart_for_update(helper: &Arc<Shared>, caller: &Caller, stream: &Conn) -> R
     }
     // No new work from here on. This connection is one; the window's own
     // quick requests (the list, every few seconds) get a moment to finish.
-    helper.updating.store(true, Ordering::SeqCst);
+    begin_update(&helper.updating)?;
     let answer = (|| {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while helper.busy.load(Ordering::SeqCst) > 1 {
@@ -883,6 +887,15 @@ fn restart_for_update(helper: &Arc<Shared>, caller: &Caller, stream: &Conn) -> R
     .inspect_err(|_| helper.updating.store(false, Ordering::SeqCst))?;
     helper.step_aside();
     Ok(answer)
+}
+
+/// Raises the updating flag, or fails if a Restart raised it already: the
+/// second one leaves the flag (and the first one's install) be.
+fn begin_update(updating: &AtomicBool) -> Result<()> {
+    if updating.swap(true, Ordering::SeqCst) {
+        bail!("OpenVaffel is restarting to update already.");
+    }
+    Ok(())
 }
 
 /// Whether `exe` is the Helper the installed OpenVaffel window names.
@@ -1287,6 +1300,7 @@ mod tests {
             json!({ "op": "sign_out" }),
             json!({ "op": "account_summary" }),
             json!({ "op": "pro_checkout" }),
+            json!({ "op": "update_check" }),
             json!({ "op": "explore_install", "id": "plants", "shown": { "version": 1, "sha256": "ab", "powers": [] } }),
         ];
         let app = Caller::App("plants".into());
@@ -1300,5 +1314,13 @@ mod tests {
             let e = handle(&app, &req, &make::Events::lines(&say)).unwrap_err();
             assert_eq!(e.to_string(), format!("not allowed: {}", r.op()));
         }
+    }
+
+    #[test]
+    fn a_second_restart_is_refused_and_keeps_the_first_ones_flag() {
+        let updating = AtomicBool::new(false);
+        begin_update(&updating).unwrap();
+        assert!(begin_update(&updating).is_err());
+        assert!(updating.load(Ordering::SeqCst));
     }
 }

@@ -48,23 +48,40 @@ pub fn tick() {
     if !update::auto_checks(&paths::root()) {
         return;
     }
-    let mut state = u.state();
-    let at = update::now();
-    if !state.due(at) {
+    if !u.state().due(update::now()) {
         return;
     }
-    state.tried = at;
-    let _ = u.save_state(&state);
-    let download = matches!(place(), Place::Here(_));
-    match u.check(&update::Web::default(), download) {
-        Ok(newest) => {
-            let mut state = u.state();
-            state.checked = at;
-            state.newest = newest.map(|v| v.to_string());
-            let _ = u.save_state(&state);
-        }
-        Err(e) => eprintln!("checking for an update: {e}"),
+    if let Err(e) = check_locked(&u) {
+        eprintln!("checking for an update: {e}");
     }
+}
+
+/// Asks GitHub now, with the lock held, and notes when and what it found;
+/// downloads the update when it can be installed here.
+fn check_locked(u: &Updater) -> Result<()> {
+    let download = matches!(place(), Place::Here(_));
+    u.check_and_note(&update::Web::default(), download, update::now())
+        .map(drop)
+}
+
+/// "Check now", from OpenVaffel's window: asks GitHub at once, whether or
+/// not the daily check is on, and answers as `status` does.
+pub fn check_now() -> Result<Value> {
+    let u = updater().ok_or_else(|| anyhow!("This OpenVaffel doesn't update itself."))?;
+    let lock = u
+        .lock()?
+        .ok_or_else(|| anyhow!("OpenVaffel is checking already. Try again in a moment."))?;
+    if let Place::Here(here) = place() {
+        install::tidy(here);
+    }
+    u.tidy_locked();
+    let checked = check_locked(&u);
+    drop(lock);
+    if let Err(e) = checked {
+        eprintln!("checking for an update: {e:#}");
+        bail!("OpenVaffel couldn't check for updates. Try again later.");
+    }
+    Ok(status())
 }
 
 /// What OpenVaffel's window shows about updates:
@@ -72,17 +89,22 @@ pub fn tick() {
 /// - `auto`: whether it checks by itself;
 /// - `ready`: a version that's downloaded and checked, for Restart;
 /// - `failed` / `why`: a version that didn't install `MAX_ATTEMPTS` times;
-/// - `blocked`: a newer version, and why it can't be installed here.
+/// - `blocked`: a newer version, and why it can't be installed here;
+/// - `setup_failed`: Setup put this version in place, but setting up its
+///   window failed (Windows), and why.
 pub fn status() -> Value {
     let auto = update::auto_checks(&paths::root());
     let Some(u) = updater() else {
         return json!({ "updates": false, "auto": auto });
     };
     let mut out = json!({ "updates": true, "auto": auto, "page": DOWNLOAD_PAGE });
+    if let Some(why) = u.setup_failed() {
+        out["setup_failed"] = json!(why);
+    }
     let state = u.state();
     match place() {
         Place::Here(_) => {
-            if let Some(s) = u.staged() {
+            if let Some(s) = staged_for_status(&u) {
                 let version = s.version.to_string();
                 let tried = state.attempts.get(&version).cloned().unwrap_or_default();
                 if tried.count >= MAX_ATTEMPTS {
@@ -108,6 +130,56 @@ pub fn status() -> Value {
         }
         Place::NotUpdated => {}
     }
+    out
+}
+
+/// `u.staged()` for `status`, which the window asks every two minutes:
+/// checked again (signature and the whole file's hash) only when a file in
+/// the version folders changed (name, size, time or inode). Restart and
+/// installing always check afresh.
+fn staged_for_status(u: &Updater) -> Option<update::Staged> {
+    type Seen = (Vec<(String, u64, i128, u64)>, Option<update::Staged>);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let now = files_of(&u.dir);
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((files, staged)) = seen.as_ref() {
+        if *files == now {
+            return staged.clone();
+        }
+    }
+    let staged = u.staged();
+    *seen = Some((now, staged.clone()));
+    staged
+}
+
+/// Every file one level inside `dir`'s folders: its path, size, change time
+/// and inode.
+fn files_of(dir: &Path) -> Vec<(String, u64, i128, u64)> {
+    let mut out = Vec::new();
+    for folder in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(folder.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(m) = std::fs::symlink_metadata(f.path()) else {
+                continue;
+            };
+            let changed = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(-1, |d| d.as_nanos() as i128);
+            #[cfg(unix)]
+            let ino = std::os::unix::fs::MetadataExt::ino(&m);
+            #[cfg(not(unix))]
+            let ino = 0;
+            out.push((f.path().display().to_string(), m.len(), changed, ino));
+        }
+    }
+    out.sort();
     out
 }
 
@@ -138,10 +210,9 @@ pub fn restart(window: Option<u32>) -> Result<Value> {
     {
         bail!("The update didn't install. Get the new version from openvaffel.com.");
     }
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
-    cmd.arg("update-apply");
+    let mut args = vec!["update-apply".to_string()];
     if let Some(pid) = window {
-        cmd.arg(pid.to_string());
+        args.push(pid.to_string());
     }
     // Its own log, beside the update (the Helper's is nowhere), kept short.
     let log_path = u.dir.join("apply.log");
@@ -153,8 +224,8 @@ pub fn restart(window: Option<u32>) -> Result<Value> {
         .truncate(long)
         .open(&log_path)
         .map_err(|_| anyhow!("OpenVaffel couldn't start the update."))?;
-    cmd.stdout(log.try_clone()?).stderr(log);
-    install::spawn_detached(&mut cmd)
+    // Responsible for itself on a Mac, not the app that started the Helper.
+    install::spawn_installer(&std::env::current_exe()?, &args, log)
         .map_err(|_| anyhow!("OpenVaffel couldn't start the update."))?;
     Ok(json!({ "restarting": true, "version": version, "app": here }))
 }
@@ -203,6 +274,11 @@ fn apply_locked(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
     {
         bail!("it failed {MAX_ATTEMPTS} times already");
     }
+    // A second Restart that waited for the lock: the first installed it.
+    if install::installed_version(here).as_deref() == Some(version.as_str()) {
+        eprintln!("{version} is installed already");
+        return Ok(());
+    }
     let manifest = staged.manifest.clone();
     if cfg!(windows) {
         // Setup outlives this process: whether it finished is seen later.
@@ -213,8 +289,10 @@ fn apply_locked(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
     });
     match &result {
         // Not a failed install: tried again at the next Restart.
-        Err(e) if e.to_string() == install::STILL_OPEN => {}
-        Err(e) => u.record_failure(&version, &e.to_string()),
+        Err(e) if e.to_string() == install::STILL_OPEN => u.clear_installing(),
+        // With its cause ("putting the new OpenVaffel in place: Operation
+        // not permitted"), not only the step.
+        Err(e) => u.record_failure(&version, &format!("{e:#}")),
         Ok(()) => {}
     }
     result
@@ -248,4 +326,26 @@ pub fn verify_release(manifest: &Path, signature: &Path, file: &Path) -> Result<
     update::check_payload(&mut std::fs::File::open(file)?, &m)?;
     eprintln!("{} {} is signed with the update key.", m.file, m.version);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::files_of;
+
+    #[test]
+    fn a_changed_or_new_file_in_a_version_folder_is_seen() {
+        let dir = std::env::temp_dir().join(format!("ov-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("0.2.0")).unwrap();
+        std::fs::write(dir.join("0.2.0/OpenVaffel-mac.zip"), b"app").unwrap();
+        let first = files_of(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(files_of(&dir), first);
+        std::fs::write(dir.join("0.2.0/OpenVaffel-mac.zip"), b"other app").unwrap();
+        assert_ne!(files_of(&dir), first);
+        let second = files_of(&dir);
+        std::fs::write(dir.join("0.2.0/manifest.json"), b"{}").unwrap();
+        assert_ne!(files_of(&dir), second);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

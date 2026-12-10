@@ -180,6 +180,25 @@ fn setup_shipped(shipped: &openvaffel_platform::Shipped) -> Result<()> {
     Ok(())
 }
 
+/// `setup`, noted for updates on Windows: Setup runs it silently after an
+/// update, so a failure is kept for OpenVaffel's window to tell.
+fn setup_noted(force: bool) -> Result<()> {
+    let result = setup(force);
+    // Only an install made by Setup (place() runs codesign on a Mac).
+    let installed = cfg!(windows)
+        && matches!(
+            openvaffel_platform::update::place(),
+            openvaffel_platform::update::Place::Here(_)
+        );
+    if installed {
+        if let Some(u) = openvaffel_core::update::Updater::for_this() {
+            let why = result.as_ref().err().map(|e| format!("{e:#}"));
+            u.record_setup(why.as_deref());
+        }
+    }
+    result
+}
+
 /// Installs "OpenVaffel" itself: a Runner copy marked as the manager, recorded
 /// so the Helper trusts exactly this copy to make apps. The running window
 /// and Helper are the old code, so the window is quit and the Helper steps
@@ -440,8 +459,8 @@ summary: {}", f.summary);
                 }
             }
         }
-        ["setup"] => setup(false)?,
-        ["setup", "--force"] => setup(true)?,
+        ["setup"] => setup_noted(false)?,
+        ["setup", "--force"] => setup_noted(true)?,
         ["serve"] => helper::serve()?,
 
         ["mcp"] => mcp::serve()?,
