@@ -1,0 +1,412 @@
+//! One streamed model call, shared by claude.rs and oai.rs. The call is sent
+//! and read on a thread of its own, and the builder waits for its lines a
+//! moment at a time, so Stop is seen within a quarter second even while the
+//! model is silent. A server that sends nothing for `idle` ends the call
+//! (and its connection, so it no longer counts as a call going). A refusal
+//! that may pass (busy, rate-limited, a problem on the server's side, no
+//! connection) comes back as `Retry`, for the builder to try again.
+
+use std::io::{BufRead, BufReader};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+
+/// How long a model's server may send nothing before the call is given up.
+/// A model on this computer may take far longer to read a long conversation
+/// before it writes its first word.
+pub(crate) const IDLE: Duration = Duration::from_secs(120);
+pub(crate) const IDLE_LOCAL: Duration = Duration::from_secs(600);
+/// How often a waiting call looks at Stop.
+const TICK: Duration = Duration::from_millis(250);
+
+/// An agent for streamed model calls: no read may wait longer than `idle`.
+pub(crate) fn agent(idle: Duration, https_only: bool, redirects: u32) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(1800)))
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(idle))
+        .http_status_as_error(false)
+        .https_only(https_only)
+        .max_redirects(redirects)
+        .build()
+        .into()
+}
+
+/// A call that didn't get through but may on another try: the same request
+/// sent again. `words` say what happened; `after` is how long the server
+/// asked to wait (Retry-After); `tries` how many more tries it is worth.
+#[derive(Debug)]
+pub struct Retry {
+    pub words: String,
+    pub after: Option<Duration>,
+    pub tries: u32,
+}
+
+impl std::fmt::Display for Retry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for Retry {}
+
+impl Retry {
+    /// A refusal or failure that usually passes in seconds.
+    pub fn soon(words: String, after: Option<Duration>) -> Self {
+        Retry {
+            words,
+            after,
+            tries: 3,
+        }
+    }
+}
+
+/// What the worker thread sends: the answer's status (with its body when it
+/// isn't 200), then the lines of a 200 answer, then nothing (the end).
+enum Msg {
+    Status {
+        status: u16,
+        retry_after: Option<Duration>,
+        body: String,
+    },
+    Line(String),
+    /// The connection failed or went silent (`silent`).
+    Failed {
+        error: String,
+        silent: bool,
+    },
+}
+
+/// The answer to a call: its status, and for a 200 its lines as they come.
+pub(crate) struct Answer {
+    rx: mpsc::Receiver<Msg>,
+    pub status: u16,
+    pub retry_after: Option<Duration>,
+    /// The body of an answer that isn't 200.
+    pub body: String,
+    /// Some line has come (a cut-off reply can be told from no reply).
+    pub any: bool,
+}
+
+/// What reading the answer's lines came to, when it isn't a line.
+pub(crate) enum End {
+    /// The server closed the answer.
+    Done,
+    /// The connection dropped, or went silent, part way.
+    Cut { silent: bool },
+}
+
+impl Answer {
+    /// The next line, or how the answer ended. Stop ends it at once.
+    pub fn line(&mut self, stopped: &dyn Fn() -> bool) -> Result<std::result::Result<String, End>> {
+        match recv(&self.rx, stopped)? {
+            Some(Msg::Line(l)) => {
+                self.any = true;
+                Ok(Ok(l))
+            }
+            Some(Msg::Failed { silent, .. }) => Ok(Err(End::Cut { silent })),
+            Some(Msg::Status { .. }) | None => Ok(Err(End::Done)),
+        }
+    }
+}
+
+/// Waits for the worker's next message, looking at Stop between.
+fn recv(rx: &mpsc::Receiver<Msg>, stopped: &dyn Fn() -> bool) -> Result<Option<Msg>> {
+    loop {
+        if stopped() {
+            bail!("Stopped.");
+        }
+        match rx.recv_timeout(TICK) {
+            Ok(m) => return Ok(Some(m)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+/// Whether a failed read or call is the server going silent.
+fn is_timeout(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::Timeout(_)) || matches!(e, ureq::Error::Io(io) if io_timeout(io))
+}
+
+/// Whether a failed read is the server going silent (ureq wraps its own
+/// timeout in the reader's error).
+fn io_timeout(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::TimedOut
+        || e.get_ref()
+            .and_then(|x| x.downcast_ref::<ureq::Error>())
+            .is_some_and(is_timeout)
+}
+
+/// Sends `body` (JSON) and waits for the answer's status. A call that never
+/// got an answer (no connection, or none in `idle`) is a `Retry`; Stop ends
+/// the wait at once. The call goes on in the background until its
+/// connection closes, which it does by itself when the answer is dropped.
+pub(crate) fn send(
+    req: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    body: Vec<u8>,
+    who: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Answer> {
+    // A few lines' room: a fast stream waits for the reader, never piles up.
+    let (tx, rx) = mpsc::sync_channel(256);
+    std::thread::spawn(move || {
+        let resp = req
+            .header("content-type", "application/json")
+            .send(&body[..]);
+        let mut resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                let silent = is_timeout(&e);
+                let _ = tx.send(Msg::Failed {
+                    error: e.to_string(),
+                    silent,
+                });
+                return;
+            }
+        };
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        if status != 200 {
+            let body = resp.body_mut().read_to_string().unwrap_or_default();
+            let _ = tx.send(Msg::Status {
+                status,
+                retry_after,
+                body,
+            });
+            return;
+        }
+        let open = Msg::Status {
+            status,
+            retry_after,
+            body: String::new(),
+        };
+        if tx.send(open).is_err() {
+            return;
+        }
+        for line in BufReader::new(resp.body_mut().as_reader()).lines() {
+            let m = match line {
+                Ok(l) => Msg::Line(l),
+                Err(e) => Msg::Failed {
+                    silent: io_timeout(&e),
+                    error: e.to_string(),
+                },
+            };
+            let last = matches!(m, Msg::Failed { .. });
+            // The reader is gone (stopped, or done with it): so is the call.
+            if tx.send(m).is_err() || last {
+                return;
+            }
+        }
+    });
+    match recv(&rx, stopped)? {
+        Some(Msg::Status {
+            status,
+            retry_after,
+            body,
+        }) => Ok(Answer {
+            rx,
+            status,
+            retry_after,
+            body,
+            any: false,
+        }),
+        Some(Msg::Failed { silent: true, .. }) => Err(Retry {
+            words: format!("{who} didn't answer. Try again."),
+            after: None,
+            tries: 1,
+        }
+        .into()),
+        Some(Msg::Failed { error, .. }) => Err(Retry::soon(
+            format!("Couldn't reach {who} ({error}). Check the connection and try again."),
+            None,
+        )
+        .into()),
+        Some(Msg::Line(_)) | None => {
+            Err(Retry::soon(format!("Couldn't reach {who}."), None).into())
+        }
+    }
+}
+
+/// What a call that was cut off part way says.
+pub(crate) fn cut_words(silent: bool, idle: Duration) -> String {
+    if silent {
+        let s = idle.as_secs();
+        let long = match s {
+            0..=59 => format!("{s} seconds"),
+            60..=119 => "a minute".into(),
+            _ => format!("{} minutes", s / 60),
+        };
+        format!("The model stopped answering (nothing for {long}). Try again.")
+    } else {
+        "The connection to the model dropped before its answer was complete. Try again.".into()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// A server that answers one call with `head`, then each of `parts`
+    /// after its wait, then holds the connection open for `hold`.
+    pub(crate) fn serve_slowly(
+        head: &'static str,
+        parts: Vec<(Duration, String)>,
+        hold: Duration,
+    ) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = l.accept() else { return };
+            let mut buf = [0u8; 65536];
+            let mut got = Vec::new();
+            // The request: headers, then content-length bytes.
+            loop {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let t = String::from_utf8_lossy(&got).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len = t[..i]
+                        .lines()
+                        .find_map(|h| {
+                            h.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if got.len() >= i + 4 + len {
+                        break;
+                    }
+                }
+            }
+            if !head.is_empty() {
+                let _ = s.write_all(head.as_bytes());
+            }
+            for (wait, p) in parts {
+                std::thread::sleep(wait);
+                if s.write_all(p.as_bytes()).is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(hold);
+        });
+        base
+    }
+
+    const SSE: &str =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+
+    fn call(base: &str, idle: Duration) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        agent(idle, false, 0).post(&format!("{base}/x"))
+    }
+
+    #[test]
+    fn stop_ends_a_silent_call_at_once() {
+        // Headers and one line, then nothing.
+        let base = serve_slowly(
+            SSE,
+            vec![(Duration::ZERO, "data: {}\n".into())],
+            Duration::from_secs(30),
+        );
+        let t0 = Instant::now();
+        let stop_at = t0 + Duration::from_millis(600);
+        let stopped = || Instant::now() > stop_at;
+        let mut a = send(call(&base, IDLE), b"{}".to_vec(), "x", &stopped).unwrap();
+        assert!(a.line(&stopped).unwrap().is_ok());
+        let e = a.line(&stopped).err().unwrap();
+        assert_eq!(e.to_string(), "Stopped.");
+        assert!(t0.elapsed() < Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn stop_ends_a_call_with_no_answer_at_all() {
+        let base = serve_slowly("", vec![], Duration::from_secs(30));
+        let t0 = Instant::now();
+        let stopped = || t0.elapsed() > Duration::from_millis(500);
+        let e = send(call(&base, IDLE), b"{}".to_vec(), "x", &stopped)
+            .err()
+            .unwrap();
+        assert_eq!(e.to_string(), "Stopped.");
+        assert!(t0.elapsed() < Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn a_silent_server_ends_the_call_and_one_that_trickles_does_not() {
+        let idle = Duration::from_millis(700);
+        let never = || false;
+        // Silent after its first line: cut, as silent.
+        let base = serve_slowly(
+            SSE,
+            vec![(Duration::ZERO, "data: {}\n".into())],
+            Duration::from_secs(30),
+        );
+        let t0 = Instant::now();
+        let mut a = send(call(&base, idle), b"{}".to_vec(), "x", &never).unwrap();
+        assert!(a.line(&never).unwrap().is_ok());
+        assert!(matches!(
+            a.line(&never).unwrap(),
+            Err(End::Cut { silent: true })
+        ));
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        // No answer at all: worth one more try.
+        let base = serve_slowly("", vec![], Duration::from_secs(30));
+        let e = send(call(&base, idle), b"{}".to_vec(), "x", &never)
+            .err()
+            .unwrap();
+        assert_eq!(e.downcast_ref::<Retry>().map(|r| r.tries), Some(1));
+        // A line every half the limit, for three times the limit: all of it.
+        let parts = (0..6).map(|i| (idle / 2, format!("data: {i}\n"))).collect();
+        let base = serve_slowly(SSE, parts, Duration::ZERO);
+        let mut a = send(call(&base, idle), b"{}".to_vec(), "x", &never).unwrap();
+        let mut got = 0;
+        while let Ok(l) = a.line(&never).unwrap() {
+            assert!(l.starts_with("data: "));
+            got += 1;
+        }
+        assert_eq!(got, 6);
+    }
+
+    #[test]
+    fn no_connection_is_worth_another_try() {
+        // A port nothing listens on.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        drop(l);
+        let e = send(call(&base, IDLE), b"{}".to_vec(), "The model", &|| false)
+            .err()
+            .unwrap();
+        let r = e.downcast_ref::<Retry>().unwrap();
+        assert!(
+            r.words.starts_with("Couldn't reach The model"),
+            "{}",
+            r.words
+        );
+        assert_eq!(r.tries, 3);
+    }
+
+    #[test]
+    fn a_refusal_comes_back_with_its_body_and_retry_after() {
+        let base = serve_slowly(
+            "HTTP/1.1 429 Too Many Requests\r\nretry-after: 7\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            vec![],
+            Duration::ZERO,
+        );
+        let a = send(call(&base, IDLE), b"{}".to_vec(), "x", &|| false).unwrap();
+        assert_eq!(
+            (a.status, a.retry_after, a.body.as_str()),
+            (429, Some(Duration::from_secs(7)), "{}")
+        );
+    }
+}

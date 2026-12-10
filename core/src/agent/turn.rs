@@ -135,10 +135,15 @@ impl Backend {
             m,
         )))
     }
-    fn turn(&self, body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<claude::Turn> {
+    fn turn(
+        &self,
+        body: &Value,
+        on: &mut dyn FnMut(Ev) -> Result<()>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<claude::Turn> {
         match self {
-            Backend::Claude(c) => c.turn(body, on),
-            Backend::Open(o) => o.turn(body, on),
+            Backend::Claude(c) => c.turn_until(body, on, stopped),
+            Backend::Open(o) => o.turn_until(body, on, stopped),
         }
     }
     fn cost(&self, m: &str, u: &Value) -> f64 {
@@ -233,61 +238,104 @@ pub(super) fn run_live(
         let mut last_say = std::time::Instant::now() - std::time::Duration::from_secs(5);
         let doing_re = &*DOING_RE;
         let mut said = String::new();
-        let t = client.turn(body, &mut |e| {
-            let at = std::time::Instant::now();
-            match e {
-                Ev::Thinking(_) => think.thinking(at),
-                _ => think.other(at),
-            }
-            match e {
-                Ev::Thinking(t) => {
-                    thought.push_str(t);
-                    let tail: String = thought
-                        .chars()
-                        .rev()
-                        .take(1500)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect();
-                    (ev.thought)(
-                        &tail
-                            .chars()
-                            .rev()
-                            .take(400)
-                            .collect::<String>()
-                            .chars()
-                            .rev()
-                            .collect::<String>(),
-                    );
-                    live.set("think_ms", json!(think.ms(at)));
-                    live.set("thinking", json!(tail));
-                }
-                Ev::Text(t) => {
-                    said.push_str(t);
-                    live.set("said", json!(said));
-                }
-                Ev::Tool(n) => {
-                    (ev.say)(&format!("Step {turn}: {n}"));
-                    live.set_now("tool", json!(n));
-                    live.set("kb", json!(0));
-                }
-                Ev::Writing(n, head) => {
-                    if let Some(c) = doing_re.captures(head) {
-                        live.set("doing", json!(c[1].replace("\\\"", "\"")));
+        let mut tries = 0;
+        let t = loop {
+            let got = client.turn(
+                &body,
+                &mut |e| {
+                    let at = std::time::Instant::now();
+                    match e {
+                        Ev::Thinking(_) => think.thinking(at),
+                        _ => think.other(at),
                     }
-                    live.set("kb", json!(n / 1024));
-                    if last_say.elapsed().as_millis() > 1500 {
-                        (ev.say)(&format!("Step {turn}: writing… {} KB", n / 1024));
-                        last_say = std::time::Instant::now();
+                    match e {
+                        Ev::Thinking(t) => {
+                            thought.push_str(t);
+                            let tail: String = thought
+                                .chars()
+                                .rev()
+                                .take(1500)
+                                .collect::<String>()
+                                .chars()
+                                .rev()
+                                .collect();
+                            (ev.thought)(
+                                &tail
+                                    .chars()
+                                    .rev()
+                                    .take(400)
+                                    .collect::<String>()
+                                    .chars()
+                                    .rev()
+                                    .collect::<String>(),
+                            );
+                            live.set("think_ms", json!(think.ms(at)));
+                            live.set("thinking", json!(tail));
+                        }
+                        Ev::Text(t) => {
+                            said.push_str(t);
+                            live.set("said", json!(said));
+                        }
+                        Ev::Tool(n) => {
+                            (ev.say)(&format!("Step {turn}: {n}"));
+                            live.set_now("tool", json!(n));
+                            live.set("kb", json!(0));
+                        }
+                        Ev::Writing(n, head) => {
+                            if let Some(c) = doing_re.captures(head) {
+                                live.set("doing", json!(c[1].replace("\\\"", "\"")));
+                            }
+                            live.set("kb", json!(n / 1024));
+                            if last_say.elapsed().as_millis() > 1500 {
+                                (ev.say)(&format!("Step {turn}: writing… {} KB", n / 1024));
+                                last_say = std::time::Instant::now();
+                            }
+                        }
                     }
+                    if stopped() {
+                        bail!("Stopped.");
+                    }
+                    Ok(())
+                },
+                &stopped,
+            );
+            // A call refused for a moment (busy, rate-limited, no connection)
+            // goes again, the same request, after a wait. Nothing of it was
+            // shown or counted yet.
+            let retry = match &got {
+                Err(e) => e.downcast_ref::<crate::stream::Retry>(),
+                Ok(_) => None,
+            };
+            let Some(r) = retry.filter(|r| tries < r.tries) else {
+                break got?;
+            };
+            tries += 1;
+            let wait = r
+                .after
+                .unwrap_or(std::time::Duration::from_secs(2 << tries.min(4)))
+                .min(std::time::Duration::from_secs(60));
+            // What happened, without the advice to try again: it does.
+            let what = r
+                .words
+                .split_inclusive(". ")
+                .next()
+                .unwrap_or(&r.words)
+                .trim();
+            (ev.say)(&format!(
+                "Step {turn}: {what} Trying again in {} s.",
+                wait.as_secs()
+            ));
+            live.set_now("waiting", json!(r.words));
+            log(&json!({ "retry": r.words, "turn": turn, "wait_s": wait.as_secs() }));
+            let until = std::time::Instant::now() + wait;
+            while std::time::Instant::now() < until {
+                if stopped() {
+                    bail!("Stopped.");
                 }
+                std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            if stopped() {
-                bail!("Stopped.");
-            }
-            Ok(())
-        })?;
+            live.set("waiting", Value::Null);
+        };
         let at = std::time::Instant::now();
         think.other(at);
         live.set("think_ms", json!(think.ms(at)));
