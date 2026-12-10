@@ -406,13 +406,14 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
         };
         // The draft becomes the app's folder: the mark doesn't go with it.
         let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
+        save_failed(ws, None);
         match make::install_draft(ws, &chosen) {
             Ok(info) => break info,
             // Nothing moved: the draft waits, as it was, for another try,
             // and the window says what went wrong.
             Err(e) if !auto && ws.join("app").is_dir() => {
                 let _ = std::fs::write(ws.join(TAKES_CHANGES), "");
-                save_failed(ws, &e.to_string());
+                save_failed(ws, Some(&e.to_string()));
                 eprintln!("{e}");
             }
             Err(e) => return Err(e),
@@ -432,14 +433,24 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
 }
 
 /// Tells the making window that Save as App didn't work, and why
-/// (`save_error` in making.json, with the time it happened).
-fn save_failed(ws: &Path, why: &str) {
+/// (`save_error` in making.json, with the time it happened), or with None
+/// that a new try has started.
+fn save_failed(ws: &Path, why: Option<&str>) {
     let path = ws.join("making.json");
-    let mut m: Value = std::fs::read_to_string(&path)
+    let Some(mut m) = std::fs::read_to_string(&path)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| json!({}));
-    m["save_error"] = json!({ "text": why, "t": now() });
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+    else {
+        return;
+    };
+    match why {
+        Some(why) => m["save_error"] = json!({ "text": why, "t": now() }),
+        None if m.get("save_error").is_none() => return,
+        None => {
+            m.as_object_mut().map(|o| o.remove("save_error"));
+        }
+    }
     // The window reads making.json as it changes: swap it in whole.
     let tmp = ws.join(".making.tmp");
     if std::fs::write(&tmp, m.to_string()).is_ok() {
@@ -516,7 +527,8 @@ pub fn start_make(request: &str, openvaffel: &Path, window: bool) -> Result<Path
 #[cfg(test)]
 mod choice_tests {
     use super::{
-        change_draft, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE, TAKES_CHANGES,
+        change_draft, save_failed, wait_for_choice, Choice, TakesChanges, BEFORE, CONTINUE,
+        TAKES_CHANGES,
     };
 
     /// A folder of its own for each test (the clock alone can repeat when
@@ -557,6 +569,27 @@ mod choice_tests {
             assert!(mark.exists());
         }
         assert!(!mark.exists());
+        std::fs::remove_dir_all(&ws).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_is_told_to_the_window_until_the_next_try() {
+        let ws = draft();
+        std::fs::write(ws.join("making.json"), r#"{"phase":"done","name":"Clock"}"#).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(ws.join("making.json")).unwrap()).unwrap()
+        };
+        save_failed(&ws, Some("Couldn't add the app"));
+        let m = read();
+        assert_eq!(m["save_error"]["text"], "Couldn't add the app");
+        assert!(m["save_error"]["t"].as_u64().is_some());
+        assert_eq!(
+            (m["phase"].as_str(), m["name"].as_str()),
+            (Some("done"), Some("Clock"))
+        );
+        save_failed(&ws, None);
+        assert!(read().get("save_error").is_none());
+        assert_eq!(read()["phase"], "done");
         std::fs::remove_dir_all(&ws).unwrap();
     }
 
