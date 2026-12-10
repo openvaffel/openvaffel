@@ -688,6 +688,28 @@ mod tests {
         assert_eq!(app_says("Tea", &"a".repeat(500)).chars().count(), 200 + 12);
     }
 
+    /// Reads stop at the limit, whatever a file says its size is; pipes and
+    /// devices aren't read at all.
+    #[test]
+    #[cfg(unix)]
+    fn reads_are_capped_and_only_files() {
+        let d = tmp("reads");
+        let r = d.join("root");
+        assert!(file_op(&r, "readText", &json!({ "path": "a.txt" })).is_ok());
+        assert_eq!(read_capped(&r.join("a.txt"), 0, "big").unwrap_err(), "big");
+        let fifo = r.join("pipe");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let t = std::time::Instant::now();
+        let e = file_op(&r, "readText", &json!({ "path": "pipe" })).unwrap_err();
+        assert_eq!(e, "that isn't a file");
+        assert!(t.elapsed().as_secs() < 2);
+        assert!(read_capped(Path::new("/dev/zero"), 10, "big").is_err());
+    }
+
     /// A modifier named twice is one modifier: "Command+Command+C" is ⌘C.
     #[test]
     fn a_repeated_modifier_counts_once() {
