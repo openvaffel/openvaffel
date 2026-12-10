@@ -165,6 +165,9 @@ pub(crate) fn respond(bytes: Vec<u8>, mime: &str, csp: &str) -> Reply {
         .header("Content-Type", mime)
         .header("Cache-Control", "no-store")
         .header("Content-Security-Policy", csp)
+        // No lookups of names a page only mentions (an offline page could
+        // spell data into them).
+        .header("X-DNS-Prefetch-Control", "off")
         .body(Cow::Owned(bytes))
         .unwrap()
 }

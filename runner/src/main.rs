@@ -444,8 +444,11 @@ fn main() {
                 let ab = if making { ab } else { ab.initialization_script(GUARD) };
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
                 let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));
+                // On Windows both pages are http://app.localhost: the column
+                // keeps a profile of its own (it stores nothing), so nothing
+                // the app's page leaves there (a service worker) reaches it.
                 #[cfg(windows)]
-                let tb = tb.additional_browser_args(&crate::powers::browser_args());
+                let tb = tb.additional_browser_args(&crate::powers::browser_args()).incognito(true);
                 win.add_child(tb, tauri::LogicalPosition::new(start_w, 0.0), tauri::LogicalSize::new(TALK_W, start_h))?;
                 app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk), prefill: Mutex::default() });
                 win
@@ -745,6 +748,8 @@ mod tests {
         assert_eq!(serve_dir(&d, "b%C3%B8lge.js", "").status(), 200);
         assert_eq!(serve_dir(&d, "%2e%2e/etc", "").status(), 404);
         assert_eq!(serve::mime(Path::new("a.html")), "text/html; charset=utf-8");
+        let r = respond(vec![], "text/html", &policy(false));
+        assert_eq!(r.headers()["X-DNS-Prefetch-Control"], "off");
         let _ = std::fs::remove_dir_all(&d);
     }
 
