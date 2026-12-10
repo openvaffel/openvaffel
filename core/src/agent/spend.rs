@@ -90,13 +90,14 @@ pub fn spent_this_month() -> f64 {
         .sum()
 }
 
-/// The limits in force: the person's settings, unless the environment
-/// overrides them (tests and comparisons do).
+/// The limits in force: the person's monthly limit, and the fixed safety
+/// limit for one build, unless the environment overrides them (tests and
+/// comparisons do).
 pub fn limits() -> (f64, f64) {
     let s = crate::model::settings();
     (
         env_f("SPEND_CAP", s.monthly_limit),
-        env_f("APP_CAP", s.app_limit),
+        env_f("BUILD_CAP", BUILD_SAFETY),
     )
 }
 
