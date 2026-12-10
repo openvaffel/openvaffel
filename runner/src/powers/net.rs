@@ -176,10 +176,11 @@ pub(crate) fn browser_args() -> String {
     )
 }
 
-/// Sends a data store's network through the gate. Needs macOS 14 (before
-/// it, the content policy is all there is).
+/// Sends a data store's network through the gate, unless it already goes
+/// there; true if it was set now. Needs macOS 14 (before it, the content
+/// policy and the loopback rules are all there is).
 #[cfg(target_os = "macos")]
-unsafe fn use_gate(store: &objc2::runtime::AnyObject) {
+unsafe fn use_gate(store: &objc2::runtime::AnyObject) -> bool {
     use objc2::{class, msg_send, runtime::AnyObject, sel};
     use std::ffi::{c_char, c_int, c_void, CString};
     extern "C" {
@@ -190,21 +191,28 @@ unsafe fn use_gate(store: &objc2::runtime::AnyObject) {
     type Connect = unsafe extern "C" fn(*mut AnyObject, *mut c_void) -> *mut AnyObject;
     let can: bool = msg_send![store, respondsToSelector: sel!(setProxyConfigurations:)];
     if !can {
-        return;
+        return false;
+    }
+    let now: *mut AnyObject = msg_send![store, proxyConfigurations];
+    if !now.is_null() {
+        let n: usize = msg_send![now, count];
+        if n > 0 {
+            return false;
+        }
     }
     let net = dlopen(
         c"/System/Library/Frameworks/Network.framework/Network".as_ptr(),
         1,
     );
     if net.is_null() {
-        return;
+        return false;
     }
     let (host, connect) = (
         dlsym(net, c"nw_endpoint_create_host".as_ptr()),
         dlsym(net, c"nw_proxy_config_create_http_connect".as_ptr()),
     );
     if host.is_null() || connect.is_null() {
-        return;
+        return false;
     }
     let host = std::mem::transmute::<*mut c_void, Host>(host);
     let connect = std::mem::transmute::<*mut c_void, Connect>(connect);
@@ -215,30 +223,45 @@ unsafe fn use_gate(store: &objc2::runtime::AnyObject) {
     );
     let endpoint = host(ip.as_ptr(), port.as_ptr());
     if endpoint.is_null() {
-        return;
+        return false;
     }
     let proxy = connect(endpoint, std::ptr::null_mut());
     if proxy.is_null() {
-        return;
+        return false;
     }
     let list: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: proxy];
     let _: () = msg_send![store, setProxyConfigurations: list];
+    true
 }
 
-/// What a Mac sends past any proxy: this computer's own addresses, by name
-/// or number (names that only resolve to them do go through the gate).
-/// Blocked for the page's own https and wss, as written after the URL is
-/// read (127.1 is 127.0.0.1 by then); `app:` pages are never matched.
+/// What a Mac sends past any proxy: this computer's own addresses (by name
+/// or number) and its own local network's, written as numbers; names that
+/// only resolve to them do go through the gate. Blocked for the page's own
+/// https and wss, as written after the URL is read (127.1 is 127.0.0.1 by
+/// then), with or without a user name before the host: loopback, the
+/// private and link-local ranges, shared address space (100.64/10) and
+/// IPv6's unique-local and link-local. `app:` pages are never matched.
 #[cfg(target_os = "macos")]
 const LOOPBACK_RULES: &str = r#"[
- {"trigger":{"url-filter":"^[hw][a-z]*://localhost\\.?[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://[^/:]*\\.localhost\\.?[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://127\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://0\\.0\\.0\\.0[:/]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://\\[::1?\\]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://\\[::ffff:7f"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://\\[::ffff:0:0\\]"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^[hw][a-z]*://\\[::7f"},"action":{"type":"block"}}
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?localhost\\.?[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?[^/:]*\\.localhost\\.?[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?127\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?0\\.0\\.0\\.0[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::1?\\]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::ffff:"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[::7f"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?10\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?192\\.168\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.1[6-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.2[0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?172\\.3[01]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?169\\.254\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.6[4-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.[7-9][0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.1[01][0-9]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?100\\.12[0-7]\\.[0-9]+\\.[0-9]+[:/]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[f[cd]"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^[hw][a-z]*://([^/@]*@)?\\[fe[89ab]"},"action":{"type":"block"}}
 ]"#;
 
 /// `LOOPBACK_RULES`, compiled once (waiting for WebKit, on the main thread,
@@ -288,6 +311,19 @@ unsafe fn loopback_rules() -> Option<*mut objc2::runtime::AnyObject> {
     (p != 0).then_some(p as *mut AnyObject)
 }
 
+/// Adds the loopback rules to a configuration's pages (once).
+#[cfg(target_os = "macos")]
+unsafe fn use_loopback_rules(cfg: &objc2::runtime::AnyObject) {
+    use objc2::{msg_send, runtime::AnyObject};
+    if let Some(rules) = loopback_rules() {
+        let ucc: *mut AnyObject = msg_send![cfg, userContentController];
+        if !ucc.is_null() {
+            let _: () = msg_send![ucc, removeContentRuleList: rules];
+            let _: () = msg_send![ucc, addContentRuleList: rules];
+        }
+    }
+}
+
 /// A configuration whose first page starts with the extras set for the
 /// app's answer (`web_extras`), so it loads once. None off the main thread
 /// (the page's start then sets them, reloading once).
@@ -307,11 +343,7 @@ pub(crate) fn no_peers_config(
             ));
         }
         use_gate(&cfg.websiteDataStore());
-        if let Some(rules) = loopback_rules() {
-            use objc2::{msg_send, runtime::AnyObject};
-            let ucc: *mut AnyObject = msg_send![&*cfg, userContentController];
-            let _: () = msg_send![ucc, addContentRuleList: rules];
-        }
+        use_loopback_rules(&cfg);
         Some(cfg)
     }
 }
@@ -352,7 +384,18 @@ pub(crate) fn peer_connections(w: &impl PageView, on: bool) {
             msg_send![cfg, preferences]
         };
         if let Some(prefs) = prefs.as_ref() {
-            if web_extras(prefs, on) {
+            let mut changed = web_extras(prefs, on);
+            // A page made without our configuration (off the main thread,
+            // `no_peers_config`): the gate and the rules now, and a fresh
+            // page under them.
+            let store: *mut AnyObject = msg_send![cfg, websiteDataStore];
+            if let Some(store) = store.as_ref() {
+                if use_gate(store) {
+                    use_loopback_rules(&*cfg);
+                    changed = true;
+                }
+            }
+            if changed {
                 let _: () = msg_send![view, reload];
             }
         }
@@ -489,6 +532,22 @@ pub(crate) const LINE: &str = "Connect to the internet";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_loopback_rules_are_a_rule_list() {
+        let v: Value = serde_json::from_str(LOOPBACK_RULES).unwrap();
+        let rules = v.as_array().unwrap();
+        assert_eq!(rules.len(), 19);
+        for r in rules {
+            let f = r["trigger"]["url-filter"].as_str().unwrap();
+            // Only the page's own web requests, never its app: pages; and
+            // no alternation, which WebKit's rule lists can't read.
+            assert!(f.starts_with("^[hw][a-z]*://([^/@]*@)?"), "{f}");
+            assert!(!f.contains('|'), "{f}");
+            assert_eq!(r["action"]["type"], "block");
+        }
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oa-net-{name}-{}", std::process::id()));
