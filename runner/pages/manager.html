@@ -370,7 +370,10 @@ window.__home = note => {
 let shelfApps = [], shelfSig = "";
 async function load() {
   const r = await run({ op: "list" });
-  if (r.error) return sayRetry($("s"), r.error, load);
+  // Settings never came either (the helper was down at the start): Try again gets both.
+  if (r.error) return sayRetry($("s"), r.error, S ? load : start);
+  // The helper answers again: an old "Try again" goes.
+  if ($("s").querySelector(".link")) say($("s"), "");
   shelfApps = ((r.ok && r.ok.apps) || []).sort((a, b) => (b.created || 0) - (a.created || 0));
   drawShelf(await oa.drafts().catch(() => []));
 }
@@ -816,7 +819,7 @@ async function getPro(link, msg) {
 }
 async function loadSettings() {
   const r = await run({ op: "settings" });
-  if (r.error) { $("home").hidden = false; return sayRetry($("s"), r.error, () => loadSettings().then(load)); }
+  if (r.error) { $("home").hidden = false; return sayRetry($("s"), r.error, start); }
   S = r.ok;
   drawChip();
   if ($("setup").hidden && $("explore").hidden) $("home").hidden = false;
@@ -1066,7 +1069,8 @@ function detail(e) {
   $("pdAv").replaceChildren(avatar(e.maker)); $("pdBy").textContent = e.maker;
   $("pdName").textContent = e.name; $("pdTag").textContent = e.tagline || ""; $("pdTag").hidden = !e.tagline;
   if (held && held.id !== e.id) held = null;
-  say($("pdMsg"), held ? (held.prompt ? "From a link. It opens with these words in its change box, unsent: “" + held.prompt + "”" : "From a link.") : ""); drawGet();
+  // A link's words need no note: they're in the change box once the app opens.
+  say($("pdMsg"), ""); drawGet();
   $("exploreVeil").hidden = false;
 }
 // Words a link brought for the app in the sheet, until it's got or closed.
@@ -1118,7 +1122,7 @@ async function getApp(words) {
   if (!shown || shown.id !== e.id) return;
   drawGet();
   say($("pdMsg"), r.error ? plain(r.error) : r.ok.opened
-    ? r.ok.name + " is in your Applications. It's opening now." + (prompt ? " The link's words will be in its change box." : "")
+    ? r.ok.name + " is in your Applications. It's opening now."
     : r.ok.name + " is in your Applications, but it couldn't be opened. Open it from your apps.", !!r.error);
 }
 $("pdGet").onclick = () => getApp(true);
@@ -1161,7 +1165,7 @@ async function nextLink() {
   const el = $("explore").hidden ? $("s") : $("pMsg");
   const r = await run({ op: "explore_link", link });
   if (r.error) say(el, plain(r.error), true);
-  else if (r.ok.opened) { say(el, r.ok.name + " is open." + (r.ok.words ? " The link's words are in its change box: send them when you're ready." : "")); load(); }
+  else if (r.ok.opened) { say(el, r.ok.name + " is open."); load(); }
   else if (r.ok.listing) { held = { id: r.ok.listing.id, prompt: r.ok.prompt }; detail(r.ok.listing); }
   handled.set(id, Date.now());
   linking = false; nextLink();
@@ -1173,5 +1177,7 @@ $("pBack").onclick = () => {
 };
 $("pdClose").onclick = () => { held = null; menu(false); parkFrom($("pdSign")); $("exploreVeil").hidden = true; };
 $("exploreVeil").onclick = e => { if (e.target === $("exploreVeil")) $("pdClose").onclick(); };
-loadSettings().then(() => { if (S && S.signed_in && source() === OV) loadAccount(); }).then(load).then(window.__shared); setInterval(load, 5000);
+// The settings, the account if it builds, then the shelf (at the start, and Try again).
+function start() { return loadSettings().then(() => { if (S && S.signed_in && source() === OV) loadAccount(); }).then(load); }
+start().then(window.__shared); setInterval(load, 5000);
 </script></body></html>
