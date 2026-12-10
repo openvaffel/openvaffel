@@ -49,6 +49,9 @@ fi
 key_in_app=0
 grep -q '^RW' "$root/core/update-key.pub" && key_in_app=1
 if [ -n "$update_key" ]; then
+  # Signed update files for an app only this Mac signed would be offered to
+  # everyone, and refused by every Mac.
+  [ "$identity" != - ] || fail "OPENVAFFEL_UPDATE_KEY needs SIGN_IDENTITY: update files are only made for a signed release."
   [ "$key_in_app" = 1 ] || fail "OPENVAFFEL_UPDATE_KEY is set, but the app has no update key yet (core/update-key.pub)."
   command -v minisign >/dev/null || fail "Signing the update needs minisign: brew install minisign"
 elif [ "$key_in_app" = 1 ] && [ "$identity" != - ]; then

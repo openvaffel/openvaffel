@@ -723,6 +723,8 @@ function drawUpdate() {
   else if (u.failed) { text = "The update didn't install. Get the new version from "; link = true; }
   else if (u.blocked) text = "A new version is out. " + u.blocked;
   $("updText").textContent = text;
+  // The reason the last try failed, on hover.
+  $("updText").title = u.why || "";
   if (link) { const a = Object.assign(document.createElement("a"), { href: u.page, target: "_blank", textContent: "openvaffel.com" }); $("updText").append(a, "."); }
   $("updGo").hidden = !restart; $("updGo").disabled = updBusy;
   $("upd").hidden = !text || updLater;

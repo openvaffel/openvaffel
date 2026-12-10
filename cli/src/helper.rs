@@ -709,6 +709,9 @@ struct Shared {
     /// the Helper can't exit between accepting a caller and counting it.
     busy: AtomicUsize,
     retiring: AtomicBool,
+    /// Restart was pressed: what installs the update ends this Helper, so
+    /// it starts no more changes.
+    updating: AtomicBool,
     /// One change at a time per app.
     locks: Mutex<HashSet<String>>,
 }
@@ -781,11 +784,20 @@ fn restart_for_update(helper: &Arc<Shared>, caller: &Caller, stream: &Conn) -> R
     if !matches!(caller, Caller::Manager | Caller::Owner) {
         bail!("not allowed: update_install");
     }
-    // This connection is one.
-    if helper.busy.load(Ordering::SeqCst) > 1 {
-        bail!("OpenVaffel is busy. Try again in a moment.");
-    }
-    let answer = crate::update::restart(stream.peer_pid())?;
+    // No new work from here on. This connection is one; the window's own
+    // quick requests (the list, every few seconds) get a moment to finish.
+    helper.updating.store(true, Ordering::SeqCst);
+    let answer = (|| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while helper.busy.load(Ordering::SeqCst) > 1 {
+            if std::time::Instant::now() >= deadline {
+                bail!("OpenVaffel is busy. Try again in a moment.");
+            }
+            std::thread::sleep(DRAIN_POLL);
+        }
+        crate::update::restart(stream.peer_pid())
+    })()
+    .inspect_err(|_| helper.updating.store(false, Ordering::SeqCst))?;
     helper.step_aside();
     Ok(answer)
 }
@@ -848,6 +860,7 @@ pub fn serve() -> Result<()> {
         last: AtomicU64::new(now()),
         busy: AtomicUsize::new(0),
         retiring: AtomicBool::new(false),
+        updating: AtomicBool::new(false),
         locks: Mutex::default(),
     });
     // Aside, so `hello` is answered at once. Then, while it runs, saved apps
@@ -865,9 +878,11 @@ pub fn serve() -> Result<()> {
                 {
                     let _working = OwnWork::new(&helper);
                     make::refresh_all();
-                    // Updates to OpenVaffel itself: at most about once a day.
-                    crate::update::tick();
                 }
+                // Updates to OpenVaffel itself, at most about once a day.
+                // Not work the Helper waits for: a download cut off by its
+                // exit is tidied away next time.
+                crate::update::tick();
                 std::thread::sleep(REFRESH_EVERY);
             }
         });
@@ -950,6 +965,14 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
+        let starts_work = writes
+            || matches!(
+                req.get("op").and_then(Value::as_str),
+                Some("make" | "change" | "save_change" | "explore_install" | "share_install")
+            );
+        if starts_work && helper.updating.load(Ordering::SeqCst) {
+            bail!("OpenVaffel is restarting to update. Try again in a moment.");
+        }
         if writes && !locks().insert(key.clone()) {
             bail!("this app is already being changed");
         }

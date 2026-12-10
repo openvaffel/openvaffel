@@ -44,10 +44,17 @@ Nothing of it is in the Runner, so no made app carries update code.
          "file": "OpenVaffel-mac.zip", "size": 24000000, "sha256": "…" }
 
    The platform must be this one, the version newer than the running one
-   (no downgrades, no prereleases), the file the expected name.
-5. The file is downloaded into `<root>/updates/<version>/` (this user's
-   own; `.part` until its size and SHA-256 match the manifest), next to the
-   manifest and its signature.
+   (no downgrades, no prereleases) and the same as the release's tag, the
+   file the expected name.
+5. The file is downloaded into `updates/<version>/` (in the data folder on
+   a Mac, in `%LOCALAPPDATA%\OpenVaffel` on Windows; this user's own;
+   `.part` until its size and SHA-256 match the manifest), next to the
+   manifest and its signature. A download that doesn't match is not tried
+   again for that manifest.
+
+Checking, tidying, downloading and installing each hold one lock file in
+the updates folder. The download is not work the Helper waits for: if it
+exits midway, the cut-off folder is removed next time.
 
 No network, a GitHub error, or a release without update files: nothing
 happens, and it's tried again in an hour. A good check waits 20 hours.
@@ -58,10 +65,18 @@ OpenVaffel's settings (**Updates**), kept in `<root>/updates.json` (not
 
 ## Installing
 
-Pressing **Restart**: the window asks the Helper (`update_install`), which
-refuses while it is busy, checks the staged update (signature, version,
+Pressing **Restart** (not while an app is being made): the window asks the
+Helper (`update_install`), which starts no new work from then on, waits up
+to 3 s for what it is doing, checks the staged update (signature, version,
 size, hash: never a stored "checked" flag), starts `update-apply` with the
-window's process id, and answers. The window then quits.
+window's process id, steps aside, and answers. The window then quits.
+
+`update-apply` waits up to a minute for the lock, checks the update again
+and installs it. Whatever happens, OpenVaffel opens again: the new one, or
+the old one if anything failed (on Windows, Setup opens the new one).
+A failure is counted with its reason (shown on the notice); after three
+for one version the notice points to the website instead of Restart. A
+window that wouldn't quit isn't counted.
 
 ### Mac
 
@@ -72,24 +87,24 @@ window's process id, and answers. The window then quits.
    person is told to move it to Applications), and its folder writable by
    this user with the app their own (else: get the new version from
    openvaffel.com). These are checked before downloading too.
-2. Waits up to 20 s for the window to close, then asks any other copy of
-   it to quit.
-3. Unpacks the zip with `ditto` into `.OpenVaffel.app.update` beside the
-   app (the same volume, so the swap is one rename).
-4. Checks the unpacked app: `codesign --verify --deep --strict` against a
+2. Unpacks the zip with `ditto` into `.OpenVaffel.app.unpack` beside the
+   app (the same volume, so the swap is one rename); it must hold exactly
+   one app.
+3. Checks the unpacked app: `codesign --verify --deep --strict` against a
    Developer ID requirement for team `27TN756V8D`, for the app, its Helper
    and its Runner.app; the same bundle id; `CFBundleShortVersionString`
-   equal to the manifest's version.
+   equal to the manifest's version. Then moves it to
+   `.OpenVaffel.app.update`.
+4. Waits up to 20 s for the window to close, then asks any other copy of
+   it to quit.
 5. Swaps the two folders in one step (`renamex_np` with `RENAME_SWAP`): at
    every moment there is a whole OpenVaffel.app at its path, old or new.
    The old one, now at `.OpenVaffel.app.update`, is removed.
 6. Opens OpenVaffel again.
 
-Any failure before the swap leaves the old app as it was, removes what was
-unpacked, records the failure (shown in the window; after three failures
-for a version the notice points to the website instead of Restart) and
-opens the old app. A leftover `.OpenVaffel.app.update` from a crash is
-removed the next time the Helper starts.
+Any failure before the swap leaves the old app as it was and removes what
+was unpacked. Leftovers from a crash are removed the next time the Helper
+starts.
 
 After the swap the existing handover does the rest: the new window finds
 the running Helper's file changed (`handover::ensure`) and replaces it; the
@@ -109,7 +124,11 @@ from that handle, and starts it detached:
 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL`. Setup closes the
 Helper (`CloseApplications=force`), replaces the files (rolling back if it
 fails), and runs `openvaffel setup`, which makes the window again, brings
-the apps up to date and opens it. Attempts are counted as on the Mac.
+the apps up to date and opens it. Setup outlives `update-apply`, so whether
+it finished is seen later: if OpenVaffel is still the old version ten
+minutes after Setup started, that is a failed install ("Setup didn't
+finish"; Setup's own log is `setup.log` beside the download). If Setup
+fails, the window doesn't open by itself: the person opens it from Start.
 
 ## Releasing
 
@@ -122,7 +141,7 @@ as the contents of its secret key file in `OPENVAFFEL_UPDATE_KEY`.
   `OpenVaffel-mac.json`, and checks the signature with the Helper it just
   built (`openvaffel update-verify`), so a release signed with a key the
   app doesn't have can't go out. The files land in `dist/update-<version>/`;
-  upload them with the dmg.
+  upload them with the dmg. It makes them only for a signed release.
 - **Windows**: the release workflow fails a tag whose version isn't the one
   in Cargo.toml (or the app would update to itself forever). Its `release`
   job (on Ubuntu, only for tags) writes `OpenVaffel-windows.json`, signs
@@ -143,8 +162,11 @@ password manager, never in the repository.
    minisign wrote it), commit, and release that. Versions before it can't
    update themselves (0.1.0 has no updater); from then on every release
    needs the update files (both release paths refuse to go without them).
-2. GitHub: Settings, Secrets and variables, Actions: a secret
-   `OPENVAFFEL_UPDATE_KEY` holding the whole of `openvaffel-update.key`.
+2. GitHub: Settings, Environments: the environment `update-signing` (the
+   release job names it), with required reviewers and deployments allowed
+   only from `v*` tags; in it, the secret `OPENVAFFEL_UPDATE_KEY` holding
+   the whole of `openvaffel-update.key`. Not a repository secret: those
+   every workflow run can read. Protect `v*` tags too (Settings, Rules).
 3. On the Mac that builds releases:
    `OPENVAFFEL_UPDATE_KEY="$(cat openvaffel-update.key)" SIGN_IDENTITY=… NOTARY_PROFILE=… scripts/release_mac.sh`
    (or read it from the Keychain with `security find-generic-password -w`).
@@ -160,5 +182,12 @@ hand; a leaked key means the same, plus a word on the website.
   manifest must be newer than the running one.
 - Mac: a release signed with the update key but not built by OpenVaffel's
   developer: the Developer ID check.
+- Windows: the update key is the only check. The releases aren't
+  Authenticode-signed yet; once they are, `update-apply` should also check
+  Setup's signature and signer (WinVerifyTrust). Until then, anyone who can
+  run the `update-signing` job (push a `v*` tag past its reviewers) can
+  ship code to every Windows install.
 - Not: malware running as the same user (it could change the app directly),
   or a leaked update key together with the developer's signing identity.
+- A GitHub that withholds releases can keep people on an older version;
+  it can't give them anything not signed.

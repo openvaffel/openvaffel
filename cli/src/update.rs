@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
 use openvaffel_core::paths;
@@ -14,13 +13,6 @@ use serde_json::{json, Value};
 
 /// Where the website offers the download, for when updating doesn't work.
 pub const DOWNLOAD_PAGE: &str = "https://openvaffel.com";
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 /// Where this OpenVaffel is, for updates. Found once per process: it runs
 /// codesign on a Mac, and a Helper doesn't move.
@@ -45,17 +37,19 @@ pub fn tick() {
     let Some(u) = updater() else {
         return;
     };
+    // Everything under the lock: another Helper, or an install, waits.
+    let Ok(Some(_lock)) = u.lock() else {
+        return;
+    };
     if let Place::Here(here) = place() {
-        if let Ok(Some(_lock)) = u.lock() {
-            install::tidy(here);
-        }
+        install::tidy(here);
     }
-    u.tidy();
+    u.tidy_locked();
     if !update::auto_checks(&paths::root()) {
         return;
     }
     let mut state = u.state();
-    let at = now();
+    let at = update::now();
     if !state.due(at) {
         return;
     }
@@ -127,13 +121,15 @@ pub fn set_auto(on: bool) -> Result<Value> {
 /// update and starts `update-apply`, which installs it once the window has
 /// closed. The window quits when this answers.
 pub fn restart(window: Option<u32>) -> Result<Value> {
-    let u = updater().ok_or_else(|| anyhow!("this OpenVaffel doesn't update itself"))?;
+    let u = updater().ok_or_else(|| anyhow!("This OpenVaffel doesn't update itself."))?;
     let here = match place() {
         Place::Here(here) => here,
         Place::Blocked(why) => bail!("{why}"),
-        Place::NotUpdated => bail!("this OpenVaffel doesn't update itself"),
+        Place::NotUpdated => bail!("This OpenVaffel doesn't update itself."),
     };
-    let staged = u.staged().ok_or_else(|| anyhow!("no update is ready"))?;
+    let staged = u
+        .staged()
+        .ok_or_else(|| anyhow!("The update isn't ready yet. Try again later."))?;
     let version = staged.version.to_string();
     if u.state()
         .attempts
@@ -147,51 +143,79 @@ pub fn restart(window: Option<u32>) -> Result<Value> {
     if let Some(pid) = window {
         cmd.arg(pid.to_string());
     }
-    // Its own log, beside the update (the Helper's is nowhere).
+    // Its own log, beside the update (the Helper's is nowhere), kept short.
+    let log_path = u.dir.join("apply.log");
+    let long = std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1 << 20);
     let log = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
-        .open(u.dir.join("apply.log"))?;
+        .write(true)
+        .append(!long)
+        .truncate(long)
+        .open(&log_path)
+        .map_err(|_| anyhow!("OpenVaffel couldn't start the update."))?;
     cmd.stdout(log.try_clone()?).stderr(log);
-    install::spawn_detached(&mut cmd)?;
+    install::spawn_detached(&mut cmd)
+        .map_err(|_| anyhow!("OpenVaffel couldn't start the update."))?;
     Ok(json!({ "restarting": true, "version": version, "app": here }))
 }
 
 /// `openvaffel update-apply [<window pid>]`: installs the staged update,
 /// then opens OpenVaffel (the new one, or the old one if it failed).
 pub fn apply(window: Option<u32>) -> Result<()> {
-    let u = updater().ok_or_else(|| anyhow!("this OpenVaffel doesn't update itself"))?;
+    // Where it is, found again by this process (the app may have moved).
     let Place::Here(here) = place().clone() else {
         bail!("this OpenVaffel can't be updated where it is");
     };
-    let Some(_lock) = u.lock()? else {
-        bail!("an update is being fetched or installed already");
-    };
-    let result = apply_held(&u, &here, window);
+    let result = updater()
+        .ok_or_else(|| anyhow!("this OpenVaffel doesn't update itself"))
+        .and_then(|u| apply_locked(&u, &here, window));
     if let Err(e) = &result {
         eprintln!("the update didn't install: {e:#}");
     }
-    // On Windows Setup opens it again when it's done.
+    // The window has quit: it opens again, new or old, whatever happened.
+    // On Windows Setup opens it once it's done.
     if cfg!(target_os = "macos") || result.is_err() {
-        if let Err(e) = openvaffel_platform::launch(&here, false) {
+        if let Err(e) = openvaffel_platform::launch(&install::window_of(&here), false) {
             eprintln!("couldn't open OpenVaffel again: {e}");
         }
     }
     result
 }
 
-fn apply_held(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
+fn apply_locked(u: &Updater, here: &Path, window: Option<u32>) -> Result<()> {
+    // A check or a tidy holds the lock for a moment; a download longer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let _lock = loop {
+        if let Some(lock) = u.lock()? {
+            break lock;
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("an update is being fetched or installed already");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
     let staged = u.staged().ok_or_else(|| anyhow!("no update is ready"))?;
     let version = staged.version.to_string();
-    if u.count_attempt(&version)? > MAX_ATTEMPTS {
+    if u.state()
+        .attempts
+        .get(&version)
+        .is_some_and(|a| a.count >= MAX_ATTEMPTS)
+    {
         bail!("it failed {MAX_ATTEMPTS} times already");
     }
     let manifest = staged.manifest.clone();
+    if cfg!(windows) {
+        // Setup outlives this process: whether it finished is seen later.
+        u.record_installing(&version)?;
+    }
     let result = install::install(here, &staged.payload, &version, window, &|f| {
         update::check_payload(f, &manifest)
     });
-    if let Err(e) = &result {
-        u.record_failure(&version, &e.to_string());
+    match &result {
+        // Not a failed install: tried again at the next Restart.
+        Err(e) if e.to_string() == install::STILL_OPEN => {}
+        Err(e) => u.record_failure(&version, &e.to_string()),
+        Ok(()) => {}
     }
     result
 }

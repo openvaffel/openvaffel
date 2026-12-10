@@ -21,6 +21,10 @@ pub const TEAM: &str = "27TN756V8D";
 pub const CANT_UPDATE_HERE: &str =
     "OpenVaffel can't update itself in this folder. Get the new version from openvaffel.com.";
 
+/// What installing says when OpenVaffel's window wouldn't quit (not a failed
+/// install: Restart tries again).
+pub const STILL_OPEN: &str = "OpenVaffel is still open. Quit it, then try again.";
+
 /// How long the window has to close after Restart.
 const WINDOW_WAIT: Duration = Duration::from_secs(20);
 
@@ -56,6 +60,16 @@ pub fn install(
     check: &dyn Fn(&mut File) -> Result<()>,
 ) -> Result<()> {
     os::install(here, payload, version, window, check)
+}
+
+/// OpenVaffel's window in the installation `here`: the app itself on a Mac,
+/// the copy `openvaffel setup` makes in the install folder on Windows.
+pub fn window_of(here: &Path) -> PathBuf {
+    if cfg!(windows) {
+        here.join("OpenVaffel")
+    } else {
+        here.to_path_buf()
+    }
 }
 
 /// Removes what an update that stopped midway left beside `here`.
@@ -195,7 +209,7 @@ mod mac {
             }
             // Any other window of this OpenVaffel, asked the usual way.
             match crate::quit_app(app, Duration::from_secs(10)) {
-                crate::Quit::Refused => bail!("OpenVaffel is still open. Quit it, then try again."),
+                crate::Quit::Refused => bail!(STILL_OPEN),
                 _ => Ok(()),
             }
         })
@@ -358,6 +372,9 @@ mod win {
         check(&mut held)?;
         let log = payload.with_file_name("setup.log");
         let mut setup = Command::new(payload);
+        setup
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         setup.args([
             "/VERYSILENT",
             "/SUPPRESSMSGBOXES",
@@ -378,9 +395,7 @@ mod win {
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+        cmd.stdin(std::process::Stdio::null());
         // Out of this process's job if it's in one that allows it; a job
         // that doesn't refuses the flag, and the program starts inside it.
         match cmd

@@ -374,16 +374,37 @@ pub struct State {
     /// The newest version a signed manifest named at the last check.
     #[serde(default)]
     pub newest: Option<String>,
-    /// Restarts per version.
+    /// Failed installs per version.
     #[serde(default)]
     pub attempts: BTreeMap<String, Attempts>,
+    /// The SHA-256 of a signed manifest whose download didn't match it: it
+    /// isn't downloaded again (a new manifest is).
+    #[serde(default)]
+    pub bad: Option<String>,
+    /// Setup started for this version (Windows), and when: if this
+    /// OpenVaffel is still older a while later, Setup didn't finish.
+    #[serde(default)]
+    pub installing: Option<Installing>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installing {
+    pub version: String,
+    pub at: u64,
+}
+
+/// How long Setup gets before an install that didn't happen is a failure.
+const SETUP_TIME: u64 = 600;
+
+/// What a person is told when Setup didn't finish.
+pub const SETUP_DIDNT_FINISH: &str = "Setup didn't finish.";
+
 impl State {
-    /// Whether it's time to ask GitHub again.
+    /// Whether it's time to ask GitHub again. A time ahead of `now` (the
+    /// clock was set back) doesn't stop checks: it's due.
     pub fn due(&self, now: u64) -> bool {
-        now.saturating_sub(self.checked) >= CHECK_EVERY
-            && now.saturating_sub(self.tried) >= RETRY_AFTER
+        let since = |t: u64| if t > now { u64::MAX } else { now - t };
+        since(self.checked) >= CHECK_EVERY && since(self.tried) >= RETRY_AFTER
     }
 }
 
@@ -412,8 +433,14 @@ impl Updater {
         if crate::paths::own_root() {
             return None;
         }
+        // Not the roaming profile on Windows: a download is no setting.
+        let dir = if cfg!(windows) {
+            dirs::data_local_dir()?.join(openvaffel_platform::names::DATA_DIR)
+        } else {
+            crate::paths::root()
+        };
         Some(Updater::new(
-            crate::paths::root().join("updates"),
+            dir.join("updates"),
             key,
             current()?,
             Platform::this(),
@@ -458,7 +485,8 @@ impl Updater {
     }
 
     /// Asks GitHub for a newer release. Returns its version if its manifest
-    /// is signed and newer; with `download`, stages it too.
+    /// is signed and newer; with `download`, stages it too. The caller
+    /// holds `lock`.
     pub fn check(&self, http: &dyn Http, download: bool) -> Result<Option<Version>> {
         let answer = http.get(LATEST, MAX_API)?;
         let Some(found) = read_release(&answer, self.platform, &self.current)? else {
@@ -476,8 +504,23 @@ impl Updater {
         let version = m
             .release()
             .ok_or_else(|| anyhow!("the update's version can't be read"))?;
-        if download {
-            self.stage(http, &found.file, &m, &manifest, &signature)?;
+        // A signed manifest is only good under its own release's tag.
+        if version != found.tag {
+            bail!(
+                "the update ({version}) is under another release ({})",
+                found.tag
+            );
+        }
+        let digest = format!("{:x}", Sha256::digest(&manifest));
+        if download && self.state().bad.as_deref() != Some(digest.as_str()) {
+            if let Err(e) = self.stage(http, &found.file, &m, &manifest, &signature) {
+                if e.is::<Mismatch>() {
+                    let mut state = self.state();
+                    state.bad = Some(digest);
+                    let _ = self.save_state(&state);
+                }
+                return Err(e);
+            }
         }
         Ok(Some(version))
     }
@@ -492,12 +535,10 @@ impl Updater {
         manifest: &[u8],
         signature: &[u8],
     ) -> Result<()> {
-        let Some(_lock) = self.lock()? else {
-            bail!("another OpenVaffel is getting the update");
-        };
         if self.staged_now().is_some_and(|s| s.manifest == *m) {
             return Ok(());
         }
+        self.make_dir()?;
         let folder = self.dir.join(&m.version);
         if folder.exists() {
             std::fs::remove_dir_all(&folder)?;
@@ -509,6 +550,7 @@ impl Updater {
             http.save(url, &mut out, m.size)?;
             out.sync_all()?;
             check_payload(&mut File::open(&part)?, m)
+                .map_err(|e| anyhow::Error::new(Mismatch(e.to_string())))
         })();
         if let Err(e) = got {
             let _ = std::fs::remove_dir_all(&folder);
@@ -575,6 +617,11 @@ impl Updater {
         }
     }
 
+    /// `tidy`, for a caller that holds the lock.
+    pub fn tidy_locked(&self) {
+        self.tidy_held(None);
+    }
+
     /// `tidy`, with the lock held; `keep` is kept unchecked (just staged).
     fn tidy_held(&self, keep: Option<&str>) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -603,33 +650,70 @@ impl Updater {
         {
             state.newest = None;
         }
+        // Setup started a while ago, and this is still the older version:
+        // it didn't finish (its log, setup.log, says why).
+        if let Some(i) = state.installing.clone() {
+            let newer = release_version(&i.version).is_some_and(|v| v > self.current);
+            if !newer {
+                state.installing = None;
+            } else if now().saturating_sub(i.at) > SETUP_TIME {
+                state.installing = None;
+                fail(&mut state, &i.version, SETUP_DIDNT_FINISH);
+            }
+        }
         if state != before {
             let _ = self.save_state(&state);
         }
     }
 
-    /// Counts a restart for `version` (before it's tried: one that ends
-    /// the process midway counts too).
-    pub fn count_attempt(&self, version: &str) -> Result<u32> {
-        let mut state = self.state();
-        let a = state.attempts.entry(version.to_string()).or_default();
-        a.count += 1;
-        let n = a.count;
-        self.save_state(&state)?;
-        Ok(n)
-    }
-
-    /// Why the last restart for `version` failed.
+    /// Counts a failed install of `version`, and why.
     pub fn record_failure(&self, version: &str, why: &str) {
         let mut state = self.state();
-        state.attempts.entry(version.to_string()).or_default().why = why.to_string();
+        fail(&mut state, version, why);
         let _ = self.save_state(&state);
     }
+
+    /// Notes that Setup was started for `version` (Windows).
+    pub fn record_installing(&self, version: &str) -> Result<()> {
+        let mut state = self.state();
+        state.installing = Some(Installing {
+            version: version.to_string(),
+            at: now(),
+        });
+        self.save_state(&state)
+    }
+}
+
+fn fail(state: &mut State, version: &str, why: &str) {
+    let a = state.attempts.entry(version.to_string()).or_default();
+    a.count += 1;
+    a.why = why.to_string();
+}
+
+/// A download whose bytes aren't the signed ones.
+#[derive(Debug)]
+struct Mismatch(String);
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Mismatch {}
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Writes `path` whole or not at all (a new file, then renamed over it).
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
+    // Its own name per process, so two writers never share one.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     {
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -944,8 +1028,8 @@ mod tests {
         s.checked = 1_000_000;
         assert!(!s.due(1_000_000 + RETRY_AFTER));
         assert!(s.due(1_000_000 + CHECK_EVERY));
-        // A clock set back doesn't stop checks for good.
-        assert!(!s.due(10));
+        // A clock set back doesn't stop checks until it catches up.
+        assert!(s.due(10));
     }
 
     /// GitHub, as files in memory, counting what is fetched.
@@ -1045,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tampered_download_is_never_staged() {
+    fn a_tampered_download_is_never_staged_nor_fetched_again() {
         let key = TestKey::new();
         let dir = temp("tampered");
         let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
@@ -1053,6 +1137,14 @@ mod tests {
         assert!(u.check(&gh, true).is_err());
         assert_eq!(u.staged(), None);
         assert!(!dir.join("0.2.0").exists());
+        // The same manifest again: its file isn't downloaded again.
+        gh.fetched.borrow_mut().clear();
+        assert_eq!(u.check(&gh, true).unwrap(), Some(v("0.2.0")));
+        assert!(!gh.fetched.borrow().iter().any(|f| f.ends_with(".zip")));
+        // A new manifest (the file fixed) is.
+        let fixed = github(&key, "0.2.0", b"good app", b"good app");
+        u.check(&fixed, true).unwrap();
+        assert!(u.staged().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1088,17 +1180,65 @@ mod tests {
     }
 
     #[test]
-    fn restarts_are_counted_per_version_and_forgotten_once_installed() {
+    fn failures_are_counted_per_version_and_forgotten_once_installed() {
         let key = TestKey::new();
         let dir = temp("attempts");
         let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
-        assert_eq!(u.count_attempt("0.2.0").unwrap(), 1);
         u.record_failure("0.2.0", "the disk is full");
-        assert_eq!(u.count_attempt("0.2.0").unwrap(), 2);
-        assert_eq!(u.state().attempts["0.2.0"].why, "the disk is full");
+        u.record_failure("0.2.0", "still full");
+        assert_eq!(u.state().attempts["0.2.0"].count, 2);
+        assert_eq!(u.state().attempts["0.2.0"].why, "still full");
         let newer = Updater::new(dir.clone(), &key.public, v("0.2.0"), Platform::Mac);
         newer.tidy();
         assert!(newer.state().attempts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_under_another_releases_tag_is_refused() {
+        let key = TestKey::new();
+        let dir = temp("tag");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Mac);
+        let mut gh = github(&key, "0.2.0", b"new app", b"new app");
+        let at = |n: &str| format!("{DOWNLOADS}v0.3.0/{n}");
+        let old: Vec<(String, Vec<u8>)> = gh.files.drain().collect();
+        for (url, bytes) in old {
+            let url = if url == LATEST {
+                url
+            } else {
+                at(url.rsplit('/').next().unwrap())
+            };
+            gh.files.insert(url, bytes);
+        }
+        gh.files.insert(
+            LATEST.into(),
+            release_json("v0.3.0", &MAC_FILES, false, false),
+        );
+        assert!(u.check(&gh, true).is_err());
+        assert_eq!(u.staged(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn setup_that_didnt_finish_is_a_failure_once_its_time_is_up() {
+        let key = TestKey::new();
+        let dir = temp("setup");
+        let u = Updater::new(dir.clone(), &key.public, v("0.1.0"), Platform::Windows);
+        u.record_installing("0.2.0").unwrap();
+        u.tidy();
+        assert!(u.state().installing.is_some(), "Setup may still run");
+        let mut state = u.state();
+        state.installing.as_mut().unwrap().at -= SETUP_TIME + 1;
+        u.save_state(&state).unwrap();
+        u.tidy();
+        let state = u.state();
+        assert_eq!(state.installing, None);
+        assert_eq!(state.attempts["0.2.0"].count, 1);
+        assert_eq!(state.attempts["0.2.0"].why, SETUP_DIDNT_FINISH);
+        // Installed: forgotten.
+        u.record_installing("0.2.0").unwrap();
+        Updater::new(dir.clone(), &key.public, v("0.2.0"), Platform::Windows).tidy();
+        assert_eq!(u.state().installing, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

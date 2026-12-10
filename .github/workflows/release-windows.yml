@@ -113,6 +113,10 @@ jobs:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
+    # Holds OPENVAFFEL_UPDATE_KEY as an environment secret: give it required
+    # reviewers and allow only v* tags (docs/updates.md), so no other
+    # workflow run can sign an update.
+    environment: update-signing
     permissions:
       contents: write
     steps:
@@ -129,6 +133,10 @@ jobs:
       # The update's manifest, signed with the update key and checked with
       # the public key the app carries. Without the secret no update files
       # are made, which is an error once the app carries a key.
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends minisign >/dev/null
       - name: Sign the update
         env:
           OPENVAFFEL_UPDATE_KEY: ${{ secrets.OPENVAFFEL_UPDATE_KEY }}
@@ -149,8 +157,6 @@ jobs:
             echo "::error::OPENVAFFEL_UPDATE_KEY is set, but the app has no update key yet (core/update-key.pub)."
             exit 1
           fi
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends minisign >/dev/null
           version="${TAG#v}"
           printf '{"product":"openvaffel","platform":"windows","version":"%s","file":"OpenVaffel-Setup.exe","size":%s,"sha256":"%s"}\n' \
             "$version" "$(stat -c %s OpenVaffel-Setup.exe)" "$(sha256sum OpenVaffel-Setup.exe | cut -d' ' -f1)" \
