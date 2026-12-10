@@ -152,7 +152,8 @@ as the contents of its secret key file in `OPENVAFFEL_UPDATE_KEY`.
   `OpenVaffel-mac.json`, and checks the signature with the Helper it just
   built (`openvaffel update-verify`), so a release signed with a key the
   app doesn't have can't go out. The files land in `dist/update-<version>/`;
-  upload them with the dmg. It makes them only for a signed release.
+  upload them with the dmg, `dist/v<version>/OpenVaffel-mac.dmg` (the name
+  the website's download link asks for; the script prints the upload line). It makes them only for a signed release.
 - **Windows**: the release workflow fails a tag whose version isn't the one
   in Cargo.toml (or the app would update to itself forever). Its `release`
   job (on Ubuntu, only for tags) writes `OpenVaffel-windows.json`, signs
