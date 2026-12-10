@@ -484,7 +484,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             let e = apps
                 .iter()
                 .find(|e| e.id == id)
-                .ok_or_else(|| anyhow!("Explore has no app called {id}"))?;
+                .ok_or_else(|| anyhow!("Wander has no app called {id}"))?;
             Ok(json!({ "src": explore::image(&source, e, screenshot)? }))
         }
         Request::ExploreInstall { id, shown, prompt } => {

@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><title>OpenVaffel</title>
 <style>
-:root{--bg:#F4F4F5;--card:#FFFFFF;--fg:#0B0B0C;--mute:#52525B;--faint:#71717A;--line:#D4D4D8;--line2:#E4E4E7;--accent:#0B0B0C;--on-accent:#FFFFFF;--signal:#FF4A1C;--bad:#B8452C;--seg-on:#FFFFFF;--shadow:none}
-@media (prefers-color-scheme:dark){:root{--bg:#0B0B0C;--card:#161618;--fg:#F4F4F5;--mute:#A1A1AA;--faint:#71717A;--line:#2E2E33;--line2:#232326;--accent:#FFFFFF;--on-accent:#0B0B0C;--signal:#FF4A1C;--bad:#E0785E;--seg-on:#3A3A40;--shadow:0 1px 2px rgba(0,0,0,.4),0 6px 24px rgba(0,0,0,.35)}}
+:root{--bg:#F4F4F5;--card:#FFFFFF;--fg:#0B0B0C;--mute:#52525B;--faint:#63636B;--line:#D4D4D8;--line2:#E4E4E7;--accent:#0B0B0C;--on-accent:#FFFFFF;--signal:#FF4A1C;--bad:#B8452C;--seg-on:#FFFFFF;--shadow:none}
+@media (prefers-color-scheme:dark){:root{--bg:#0B0B0C;--card:#161618;--fg:#F4F4F5;--mute:#A1A1AA;--faint:#8A8A93;--line:#2E2E33;--line2:#232326;--accent:#FFFFFF;--on-accent:#0B0B0C;--signal:#FF4A1C;--bad:#E0785E;--seg-on:#3A3A40;--shadow:0 1px 2px rgba(0,0,0,.4),0 6px 24px rgba(0,0,0,.35)}}
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);font:13px/1.45 "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased;cursor:default;-webkit-user-select:none;user-select:none}
 main{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:92px 32px 24px}
@@ -45,14 +45,17 @@ textarea::placeholder{color:var(--faint)}
 /* OpenVaffel's own tile above the question, at the app tiles' corner ratio. */
 .mark{width:56px;height:56px;display:block;margin:0 0 22px}
 .app .ph{border:1.5px dashed var(--line);display:grid;place-items:center}
+.app.ready .ph{border:1.5px solid var(--signal);background:color-mix(in srgb,var(--signal) 14%,transparent);color:var(--signal)}
+.app.ready small{color:var(--signal);font-weight:500}
+.app.failed .ph{opacity:.55}
 .app .ph i{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .app span{font-size:13px;line-height:18px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.app small{font-size:11px;color:var(--faint);margin-top:-5px}
+.app small{font-size:12.5px;color:var(--faint);margin-top:-5px}
 .empty{color:var(--faint);grid-column:1/-1;padding:8px 0}
 .note{margin-top:auto;padding-top:40px;color:var(--mute);font-size:13px;line-height:18px;text-align:center}
 .pill{cursor:default}.pill:hover{color:var(--fg)}
-.cost{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.cost{color:var(--faint);font-size:12.5px;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
 /* A shared app someone sent */
 .veil{position:fixed;inset:0;background:rgba(0,0,0,.28);display:grid;place-items:center;z-index:10}
@@ -78,8 +81,8 @@ textarea::placeholder{color:var(--faint)}
 .keyline .go{min-height:32px;padding:0 14px;border-radius:9px;font-size:13px;flex:none}
 .keyline a,.link{color:var(--fg);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--line);flex:none;cursor:default}
 .link:hover{text-decoration-color:var(--faint)}
-.hint{color:var(--faint);font-size:12px;margin-top:10px;line-height:1.45}
-.foot2{display:flex;justify-content:space-between;gap:14px;margin-top:10px;color:var(--faint);font-size:12px}
+.hint{color:var(--faint);font-size:12.5px;margin-top:10px;line-height:1.45}
+.foot2{display:flex;justify-content:space-between;gap:14px;margin-top:10px;color:var(--faint);font-size:12.5px}
 .back{color:var(--mute)}.back:hover{color:var(--fg)}
 /* The chip under the box: who builds, and who pays */
 .under .model{max-width:100%;min-width:0}
@@ -227,7 +230,7 @@ svg.av{border-radius:0}
   <div class="cards" id="cards"></div>
   <div class="msg" id="cs"></div>
   <div class="rows">
-    <div class="line" id="acLine"><b>Account</b><span class="val" id="acNow"></span><span class="link" id="acIn" role="button" tabindex="0" hidden>Sign in</span><span class="link" id="acOut" role="button" tabindex="0" hidden>Sign out</span></div>
+    <div class="line" id="acLine"><b>Account</b><span class="val" id="acNow"></span><span class="link" id="acIn" role="button" tabindex="0" hidden>Sign in</span><span class="link" id="acOut" role="button" tabindex="0" hidden>Sign out</span><span class="link" id="acRetry" role="button" tabindex="0" hidden>Try again</span></div>
     <div class="keyline" id="acBody"></div>
     <div class="hint" id="acHint"></div>
     <details class="adv" id="adv"><summary>Advanced</summary>
@@ -309,7 +312,7 @@ svg.av{border-radius:0}
   <textarea id="t" autofocus placeholder="Describe your app. For example: a packing list that remembers my last trip."></textarea>
   <div class="foot"><span class="grow"></span><button class="go" id="g" disabled>Build</button></div>
 </div>
-<div class="under"><span class="model" id="pill" role="button" tabindex="0" title="Who builds your apps"><svg class="key" id="pillKey" hidden width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4.5" cy="9.5" r="2.8"/><path d="M6.5 7.5L12 2M10 4l1.8 1.8M8.6 5.4l1.4 1.4"/></svg><span id="pillText"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></span><span class="model own" id="toOwn" role="button" tabindex="0" hidden>Use your own key or a model on this computer</span><span class="grow"></span><span class="model go-explore" id="toExplore" role="button" tabindex="0" title="Apps anyone can get"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1" y="1" width="4" height="4" rx="1"/><rect x="7" y="1" width="4" height="4" rx="1"/><rect x="1" y="7" width="4" height="4" rx="1"/><rect x="7" y="7" width="4" height="4" rx="1"/></svg>Explore</span></div>
+<div class="under"><span class="model" id="pill" role="button" tabindex="0" title="Who builds your apps"><svg class="key" id="pillKey" hidden width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="4.5" cy="9.5" r="2.8"/><path d="M6.5 7.5L12 2M10 4l1.8 1.8M8.6 5.4l1.4 1.4"/></svg><span id="pillText"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></span><span class="model own" id="toOwn" role="button" tabindex="0" hidden>Use your own key or a model on this computer</span><span class="grow"></span><span class="model go-explore" id="toExplore" role="button" tabindex="0" title="Apps anyone can get"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1" y="1" width="4" height="4" rx="1"/><rect x="7" y="1" width="4" height="4" rx="1"/><rect x="1" y="7" width="4" height="4" rx="1"/><rect x="7" y="7" width="4" height="4" rx="1"/></svg>Wander</span></div>
 <div class="msg" id="s"></div>
 <div class="ideas" id="ideas" hidden></div>
 </div>
@@ -317,7 +320,7 @@ svg.av{border-radius:0}
 <p class="note">Apps live in your Applications folder. Their data stays on this Mac.</p>
 </main>
 <main id="explore" hidden><div class="pan">
-<h1>Explore</h1>
+<h1>Wander</h1>
 <section id="hero" aria-label="Featured apps" hidden>
   <div class="track" id="track" tabindex="0"></div>
   <div class="hbar"><div class="names" id="hNames"></div><div class="arrows"><button class="arr" id="hPrev" aria-label="Previous app"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8.5 3l-4 4 4 4"/></svg></button><button class="arr" id="hNext" aria-label="Next app"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5.5 3l4 4-4 4"/></svg></button></div></div>
@@ -348,6 +351,13 @@ const run = req => new Promise(async res => {
   try { const job = await oa.start(req); const tick = async () => { const r = await oa.poll(job); r.done ? res(r.done) : setTimeout(tick, 350); }; tick(); }
   catch (e) { res({ error: String(e) }); }
 });
+// A message that can't go further on its own: what happened, and Try again.
+function sayRetry(el, text, again) {
+  el.className = "msg bad"; el.textContent = text + " ";
+  const b = document.createElement("span"); b.className = "link"; b.textContent = "Try again"; b.setAttribute("role", "button"); b.tabIndex = 0;
+  b.onclick = () => { el.textContent = ""; again(); };
+  el.append(b);
+}
 const day = t => { if (!t) return ""; const d = new Date(t * 1000); return new Date().toDateString() === d.toDateString() ? "Today" : d.toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
 // Back from an app being made: the shelf again, and what happened to it.
 window.__home = note => {
@@ -360,7 +370,7 @@ window.__home = note => {
 let shelfApps = [], shelfSig = "";
 async function load() {
   const r = await run({ op: "list" });
-  if (r.error) { $("s").className = "msg bad"; $("s").textContent = "OpenVaffel couldn't start its helper: " + r.error; return; }
+  if (r.error) return sayRetry($("s"), r.error, load);
   shelfApps = ((r.ok && r.ok.apps) || []).sort((a, b) => (b.created || 0) - (a.created || 0));
   drawShelf(await oa.drafts().catch(() => []));
 }
@@ -376,7 +386,9 @@ function drawShelf(drafts) {
   for (const m of drafts) {
     const working = WORKING.includes(m.phase);
     const d = document.createElement("div"); d.className = "app"; d.title = m.request;
-    d.innerHTML = '<div class="ph">' + (working ? "<i></i>" : "") + '</div><span></span><small></small>';
+    // Ready to save stands out; one that didn't finish stays quiet.
+    d.classList.toggle("ready", m.phase === "done"); d.classList.toggle("failed", m.phase === "failed" || m.phase === "stopped");
+    d.innerHTML = '<div class="ph">' + (working ? "<i></i>" : m.phase === "done" ? '<svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2"><path d="M5.5 11.5l4 4 7-8"/></svg>' : "") + '</div><span></span><small></small>';
     d.querySelector("span").textContent = m.name || m.request;
     d.querySelector("small").textContent = draftNote(m);
     d.onclick = () => oa.showDraft(m.id);
@@ -510,7 +522,7 @@ async function build() {
     if (src === OV) {
       if (!S.signed_in) { pending = true; return openSign(resume); }
       const r = await run({ op: "account_summary" });
-      if (r.error) return say($("s"), r.error, true);
+      if (r.error) return sayRetry($("s"), r.error, build);
       A = r.ok; AErr = ""; drawAccount(); drawChip();
       if (!A.signed_in) { await loadSettings(); pending = true; return openSign(resume); }
       const b = buildsLeft();
@@ -554,7 +566,11 @@ function openSign(after) {
 $("svOwn").onclick = () => { parkFrom($("svForm")); shut("signVeil"); openOwn("choose"); };
 // Out of free builds: Pro, or the other ways on.
 function openOut() {
-  $("ouWhen").textContent = "Your next free build is ready at " + nextFree() + ".";
+  const pro = !!(buildsLeft() || {}).pro;
+  $("ouTitle").textContent = pro ? "No Pro builds left this month" : "No free builds left today";
+  $("ouWhen").textContent = pro ? "They come back when your next month starts." : "Your next free build is ready at " + nextFree() + ".";
+  $("ouPro").hidden = $("ouPro").nextElementSibling.hidden = pro;
+  $("ouWait").textContent = pro ? "Not now" : "Wait for tomorrow";
   $("ouMsg").textContent = ""; $("outVeil").hidden = false;
 }
 $("ouPro").onclick = () => getPro($("ouPro"), $("ouMsg"));
@@ -568,7 +584,7 @@ window.addEventListener("focus", async () => {
   if (b && b.high && !$("outVeil").hidden) { shut("outVeil"); resume(); }
 });
 // Build with your own model: a key, or a model on this computer.
-let okProv = null, okModel = "", okPicking = false;
+let okProv = null, okModel = "", okPicking = false, okHand = false;
 function openOwn(view, provider) {
   say($("s"), "");
   $("ownVeil").hidden = false; ownView(view, provider);
@@ -580,7 +596,7 @@ function ownView(view, provider) {
   $("owOv").hidden = source() === OV && !pending;
   $("owOv").parentElement.hidden = $("owBack").hidden && $("owOv").hidden;
   if (view === "key") {
-    okProv = provider || null; okPicking = false; okModel = okProv === S.provider ? S.build_model : "";
+    okProv = provider || null; okPicking = false; okHand = false; okModel = okProv === S.provider ? S.build_model : "";
     $("okKey").value = ""; $("okMsg").className = "hint"; $("okMsg").textContent = ""; drawKey();
     setTimeout(() => $("okKey").focus());
   }
@@ -598,7 +614,7 @@ async function useOv() {
 }
 // A switch made outside the settings page: say if it failed; else the waiting build goes on.
 function afterSwitch(why) {
-  drawChip(); if (!$("setup").hidden) drawCards();
+  drawChip(); if (!$("setup").hidden) { drawCards(); drawSpend(); }
   if (why) { say($("setup").hidden ? $("s") : $("cs"), why, true); pending = false; return; }
   resume();
 }
@@ -611,7 +627,7 @@ function drawKey() {
   if (okPicking || !p) {
     who.innerHTML = `<span>${/^sk-/.test(key) && !guess ? "Keys starting with sk- come from many services. Which one is this?" : "Which service is this key for?"}</span>` +
       `<select class="field" id="okProvSel" aria-label="Service"><option value="">Choose…</option>${keyed().map(q => `<option value="${esc(q.id)}"${q.id === okProv ? " selected" : ""}>${esc(q.name)}</option>`).join("")}</select>`;
-    $("okProvSel").onchange = () => { okProv = $("okProvSel").value || null; okPicking = !okProv; okModel = ""; drawKey(); };
+    $("okProvSel").onchange = () => { okProv = $("okProvSel").value || null; okPicking = !okProv; okHand = !!okProv; okModel = ""; drawKey(); };
   } else {
     who.innerHTML = `<span class="ok">${esc(p.name)} key</span><span class="link" role="button" tabindex="0" id="okChangeProv">Change</span>`;
     $("okChangeProv").onclick = () => { okPicking = true; drawKey(); };
@@ -636,7 +652,7 @@ function drawKey() {
 // A pasted key of a known shape names its service, unless the person chose one.
 $("okKey").addEventListener("input", () => {
   const k = $("okKey").value.trim(), shape = KEY_SHAPES.find(([re]) => re.test(k));
-  if (shape && prov(shape[1]) && !okPicking && okProv !== shape[1]) { okProv = shape[1]; okModel = ""; }
+  if (shape && prov(shape[1]) && !okPicking && !okHand && okProv !== shape[1]) { okProv = shape[1]; okModel = ""; }
   drawKey();
 });
 onEnterKeys(["okKey"], () => $("okUse").click());
@@ -650,8 +666,8 @@ $("okUse").onclick = async () => {
   const why = await connect(p.id, okModel, key);
   $("okUse").disabled = false;
   if (why) { msg.className = "hint bad"; msg.textContent = "This key didn't work. Check for extra spaces, or make a new one. (" + why + ")"; return; }
-  shut("ownVeil");
-  say($("s"), p.name + " key works. Builds are billed to your " + p.name + " account.");
+  shut("ownVeil"); $("okKey").value = "";
+  say($("setup").hidden ? $("s") : $("cs"), p.name + " key works. Builds are billed to your " + p.name + " account.");
   afterSwitch("");
 };
 // A model on this computer: whatever Ollama, LM Studio (and the like) have running.
@@ -687,11 +703,12 @@ $("olUse").onclick = async () => {
   const why = await connect(id, m);
   $("olUse").disabled = false;
   if (why) { $("olMsg").className = "hint bad"; $("olMsg").textContent = why; return; }
-  shut("ownVeil"); say($("s"), m + " on " + p.name + " builds your apps now.");
+  shut("ownVeil"); say($("setup").hidden ? $("s") : $("cs"), m + " on " + p.name + " builds your apps now.");
   afterSwitch("");
 };
 // ---- Settings: who builds your apps ----------------------------------------------
 function showSetup() {
+  if (!S) return;
   parkSignIn();
   $("home").hidden = true; $("setup").hidden = false; $("pBack").hidden = false; scrollTo(0, 0);
   say($("cs"), ""); $("acHint").textContent = ""; spClose();
@@ -771,6 +788,8 @@ async function setModel(p, id) {
 }
 // The spending limits: own keys only; the helper stops building at them.
 function drawSpend() {
+  // Own keys only, and saving them ends the first run: not shown until one is set up.
+  $("adv").hidden = S.first_run;
   $("spNow").textContent = "Own keys stop at " + dollars(S.monthly_limit) + " a month, " + dollars(S.app_limit) + " an app";
 }
 const spClose = () => { $("spForm").hidden = true; $("spEdit").textContent = "Change"; $("spHint").textContent = ""; };
@@ -797,7 +816,7 @@ async function getPro(link, msg) {
 }
 async function loadSettings() {
   const r = await run({ op: "settings" });
-  if (r.error) { $("home").hidden = false; $("s").className = "msg bad"; $("s").textContent = "OpenVaffel couldn't start its helper: " + r.error; return; }
+  if (r.error) { $("home").hidden = false; return sayRetry($("s"), r.error, () => loadSettings().then(load)); }
   S = r.ok;
   drawChip();
   if ($("setup").hidden && $("explore").hidden) $("home").hidden = false;
@@ -813,6 +832,8 @@ let A = null, AErr = "", siEmailNow = "", siAfter = null, siOpts = {};
 // `opts.onStep(step)`: the place draws its own words for each step; `opts.light`: no
 // name and @handle step after the code (they can be chosen later).
 function signIn(where, after, step, head, opts) {
+  // Taken from the sign-in sheet (an Explore app asking): the sheet and its build go.
+  if (where !== $("svForm") && $("svForm").contains($("signin"))) { pending = false; shut("signVeil"); }
   siAfter = after || null; siOpts = opts || {}; where.append($("signin"));
   $("siTitle").textContent = head ? head[0] : ""; $("siSub").textContent = head ? head[1] : ""; $("siHead").hidden = !head;
   siStep(step || "email");
@@ -848,6 +869,8 @@ $("siVerify").onclick = async () => {
   const ok = await siRun("siVerify", { op: "sign_in_verify", email: siEmailNow, code });
   if (!ok) return;
   A = ok; drawAccount();
+  // The sheet was closed while it was checking: signed in all the same, nothing more.
+  if ($("park").contains($("signin"))) { siStep("email"); return loadSettings(); }
   if (!A.account.handle && !siOpts.light) siStep("profile"); else signedIn();
 };
 $("siSave").onclick = async () => {
@@ -885,11 +908,12 @@ const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.
 function drawAccount() {
   const on = !!(A && A.signed_in), a = on ? A.account : null;
   $("acNow").textContent = on ? "Signed in as " + who(a) : AErr ? "OpenVaffel can't be reached right now" : A ? "Not signed in. Needed only for OpenVaffel builds." : "";
-  $("acOut").hidden = !on;
+  $("acOut").hidden = !on; $("acRetry").hidden = on || !AErr;
   // Sign in, or choose a handle later; hidden while the form is open anywhere.
   $("acIn").textContent = on ? "Choose a handle" : "Sign in";
   $("acIn").hidden = !A || (on && !!a.handle) || !$("park").contains($("signin"));
 }
+$("acRetry").onclick = () => loadAccount();
 $("acIn").onclick = () => { $("acHint").textContent = ""; signIn($("acBody"), loadAccount, A && A.signed_in ? "profile" : "email"); $("acIn").hidden = true; };
 $("acOut").onclick = async () => {
   parkFrom($("acBody"));
@@ -934,7 +958,7 @@ $("shInstall").onclick = async () => {
 };
 $("shName").addEventListener("keydown", e => { if (e.key === "Enter") $("shInstall").click(); });
 // ---- Explore: apps anyone can get -----------------------------------------
-const plain = e => /couldn't reach Explore/.test(e) ? "Explore can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
+const plain = e => /couldn't reach (Explore|Wander)/.test(e) ? "Wander can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
 const say = (el, text, bad) => { el.className = "msg" + (bad ? " bad" : ""); el.textContent = text; };
 let explore = [], shown = null;
 const getting = new Set();
@@ -1028,11 +1052,11 @@ $("track").addEventListener("scroll", () => { const t = $("track"); if (t.client
 $("track").addEventListener("keydown", k => { if (k.key === "ArrowLeft" || k.key === "ArrowRight") { k.preventDefault(); heroGo(heroAt + (k.key === "ArrowLeft" ? -1 : 1)); } });
 async function openExplore() {
   $("home").hidden = true; $("explore").hidden = false; $("pBack").hidden = false; scrollTo(0, 0);
-  if (!explore.length) say($("pMsg"), "Opening Explore…");
+  if (!explore.length) say($("pMsg"), "Opening Wander…");
   const r = await run({ op: "explore_list" });
-  if (r.error) return say($("pMsg"), plain(r.error), true);
+  if (r.error) return sayRetry($("pMsg"), plain(r.error), openExplore);
   explore = r.ok.apps;
-  say($("pMsg"), explore.length ? "" : "Nothing in Explore yet.");
+  say($("pMsg"), explore.length ? "" : "Nothing in Wander yet.");
   drawExplore();
 }
 function detail(e) {
@@ -1102,7 +1126,7 @@ $("pdGet").onclick = () => getApp(true);
 function menu(open) { $("pdPop").hidden = !open; $("pdMore").setAttribute("aria-expanded", !!open); }
 $("pdMore").onclick = ev => { ev.stopPropagation(); menu($("pdPop").hidden); };
 $("pdPlain").onclick = () => { menu(false); getApp(false); };
-const exploreUrl = id => "https://openvaffel.com/explore/" + encodeURIComponent(id) + "/";
+const exploreUrl = id => "https://openvaffel.com/wander/" + encodeURIComponent(id) + "/";
 async function copyText(text) {
   // The clipboard API, if it answers soon (it can wait on a permission forever).
   try { if (await Promise.race([navigator.clipboard.writeText(text).then(() => true), new Promise(r => setTimeout(r, 800, false))])) return true; } catch (e) {}
@@ -1128,7 +1152,7 @@ document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !$("pdPo
 // page firing links can't stack windows or copies.
 let links = [], linking = false;
 const handled = new Map();
-const linkId = l => ((/^openvaffel:\/\/explore\/([^/?#]*)/i.exec(l) || [])[1] || l).toLowerCase();
+const linkId = l => ((/^openvaffel:\/\/(?:explore|wander)\/([^/?#]*)/i.exec(l) || [])[1] || l).toLowerCase();
 async function nextLink() {
   if (linking || !links.length) return;
   const link = links.shift(), id = linkId(link);
