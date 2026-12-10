@@ -143,10 +143,15 @@ fn slug(name: &str) -> String {
 }
 
 fn unique_id(name: &str) -> String {
+    unique_in(&paths::apps(), name)
+}
+
+/// A folder name in `apps` that no app has yet.
+fn unique_in(apps: &Path, name: &str) -> String {
     let base = slug(name);
     let mut id = base.clone();
     let mut n = 2;
-    while paths::apps().join(&id).exists() {
+    while apps.join(&id).exists() {
         id = format!("{base}-{n}");
         n += 1;
     }
@@ -227,22 +232,64 @@ fn free_name(name: &str, folder: &Path) -> String {
     n
 }
 
+/// Held while an app's folder and .app name are chosen and taken, so two
+/// installs at once (two builds of "Mood Journal") never pick the same one.
+/// Released when dropped.
+fn install_lock(apps: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(apps)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(apps.join(".install.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// An install that failed, in words the person can act on.
+fn install_failed(e: &anyhow::Error) -> anyhow::Error {
+    let raw = format!("{e:#}");
+    let dir = paths::install_dir();
+    let why = if raw.contains("Permission denied") || raw.contains("Operation not permitted") {
+        "OpenVaffel isn't allowed to write there".to_string()
+    } else if raw.contains("No space left") {
+        "the disk is full".to_string()
+    } else {
+        raw.lines().next().unwrap_or("").chars().take(200).collect()
+    };
+    anyhow!(
+        "Couldn't add the app to {}: {why}. Nothing was lost: it's still a draft, ready to save again.",
+        dir.display()
+    )
+}
+
 /// Makes a draft a real app: its own folder, installed, with this name.
+/// The copy is made first and the draft becomes the app's folder only once
+/// it's in place, so a failed install leaves the draft as it was.
 pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
+    install_draft_with(dir, name, &paths::apps(), &install::install)
+}
+
+/// `install_draft`, with the step that makes the copy given (tests make
+/// it fail).
+fn install_draft_with(
+    dir: &Path,
+    name: &str,
+    apps: &Path,
+    install: &dyn Fn(&Path, &str, &str, &str) -> Result<PathBuf>,
+) -> Result<AppInfo> {
     let name = &install::clean_name(name);
     let made: Value = std::fs::read_to_string(dir.join("draft.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let id = unique_id(name);
-    let folder = paths::apps().join(&id);
+    let _held = install_lock(apps)?;
+    let id = unique_in(apps, name);
+    let folder = apps.join(&id);
     let name = &free_name(name, &folder);
-    std::fs::rename(dir, &folder)?;
-    let _ = std::fs::remove_file(folder.join("draft.json"));
-    // Tried online in OpenVaffel; the installed app asks the person itself.
-    let _ = std::fs::remove_file(folder.join(".preview-internet"));
-    let svg = std::fs::read_to_string(folder.join("icon.svg"))
+    let svg = std::fs::read_to_string(dir.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&id));
+    let app = install(&folder, &id, name, &svg).map_err(|e| install_failed(&e))?;
     let s = |k: &str| {
         made.get(k)
             .and_then(Value::as_str)
@@ -261,9 +308,21 @@ pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
         shared: false,
         explore: None,
     };
-    let app = install::install(&folder, &id, name, &svg)?;
-    info.set_installed(app);
-    write_info(&folder, &info)?;
+    info.set_installed(app.clone());
+    // app.json goes in before the move, so the app's folder is never
+    // without it; a move that fails takes the copy back out.
+    let moved = write_info(dir, &info).and_then(|()| Ok(std::fs::rename(dir, &folder)?));
+    if let Err(e) = moved {
+        let _ = std::fs::remove_file(dir.join("app.json"));
+        openvaffel_platform::remove_install(&app);
+        return Err(install_failed(&e));
+    }
+    let _ = install::render_png(&svg, &folder.join("icon.png"));
+    let _ = std::fs::remove_file(folder.join("draft.json"));
+    // Tried online in OpenVaffel; the installed app asks the person itself.
+    let _ = std::fs::remove_file(folder.join(".preview-internet"));
+    // The build's own mark doesn't go with the app.
+    let _ = std::fs::remove_file(folder.join("build.lock"));
     Ok(info)
 }
 
@@ -307,6 +366,7 @@ pub fn rename(app: &str, name: &str) -> Result<AppInfo> {
     if info.name == name {
         return Ok(info);
     }
+    let _naming = install_lock(&paths::apps())?;
     let name = &free_name(name, &folder);
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
@@ -676,6 +736,7 @@ pub fn create_from(html: &str, svg: Option<&str>, source: &str) -> Result<Outcom
             warning: None,
         });
     }
+    let _held = install_lock(&paths::apps())?;
     let id = unique_id(&name);
     let folder = paths::apps().join(&id);
     let name = free_name(&name, &folder);
@@ -1121,6 +1182,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_failed_install_leaves_the_draft_as_it_was() {
+        let apps = std::env::temp_dir().join(format!("oa-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&apps);
+        let draft = apps.join(".draft-1");
+        let _ = std::fs::remove_dir_all(&draft);
+        std::fs::create_dir_all(draft.join("app")).unwrap();
+        std::fs::write(draft.join("app/index.html"), "<title>x</title>").unwrap();
+        std::fs::write(draft.join("draft.json"), r#"{"provider":"p","model":"m"}"#).unwrap();
+        let name = format!("Install Test {}", std::process::id());
+        let refused = |_: &Path, _: &str, _: &str, _: &str| -> Result<PathBuf> {
+            bail!("\"cp\" failed: cp: /Applications/.X.app.new: Permission denied")
+        };
+        let e = install_draft_with(&draft, &name, &apps, &refused)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("Couldn't add the app to "), "{e}");
+        assert!(e.contains("isn't allowed to write there"), "{e}");
+        assert!(!e.contains("cp"), "{e}");
+        // Still a draft, whole, and no app folder without its app.json.
+        assert!(draft.join("app/index.html").exists());
+        assert!(draft.join("draft.json").exists());
+        assert!(!apps.join(slug(&name)).exists());
+        // Saved again, it becomes the app.
+        let made = std::cell::RefCell::new(None);
+        let ok = |f: &Path, _: &str, _: &str, _: &str| -> Result<PathBuf> {
+            *made.borrow_mut() = Some(f.to_path_buf());
+            Ok(PathBuf::from("/nowhere/X.app"))
+        };
+        let info = install_draft_with(&draft, &name, &apps, &ok).unwrap();
+        let folder = apps.join(&info.id);
+        assert_eq!(made.borrow().as_deref(), Some(folder.as_path()));
+        assert!(!draft.exists());
+        assert_eq!(read_info(&folder).unwrap().provider, "p");
+        std::fs::remove_dir_all(apps).unwrap();
+    }
 
     #[test]
     fn shape_hides_values() {

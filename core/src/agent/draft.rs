@@ -380,13 +380,17 @@ fn restore_before(ws: &Path, why: &str) -> Result<()> {
 /// opens it) or throws it away. A change asked for meanwhile is made first,
 /// and then it waits again.
 fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
-    let name = if openvaffel_platform::names::var("AUTO_KEEP").is_ok() {
-        name
-    } else {
-        loop {
+    let auto = openvaffel_platform::names::var("AUTO_KEEP").is_ok();
+    let info = loop {
+        let chosen = if auto {
+            name.clone()
+        } else {
             match wait_for_choice(ws, &name) {
-                Choice::Save(n) => break n,
-                Choice::Change => name = change_draft(ws, name, |ws| Ok(build_once(ws, id)?.name))?,
+                Choice::Save(n) => n,
+                Choice::Change => {
+                    name = change_draft(ws, name, |ws| Ok(build_once(ws, id)?.name))?;
+                    continue;
+                }
                 Choice::Discard => {
                     std::fs::write(
                         ws.with_extension("moved"),
@@ -396,11 +400,21 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
                     return Ok(());
                 }
             }
+        };
+        // The draft becomes the app's folder: the mark doesn't go with it.
+        let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
+        match make::install_draft(ws, &chosen) {
+            Ok(info) => break info,
+            // Nothing moved: the draft waits, as it was, for another try,
+            // and the window says what went wrong.
+            Err(e) if !auto && ws.join("app").is_dir() => {
+                let _ = std::fs::write(ws.join(TAKES_CHANGES), "");
+                save_failed(ws, &e.to_string());
+                eprintln!("{e}");
+            }
+            Err(e) => return Err(e),
         }
     };
-    // The draft becomes the app's folder: the mark doesn't go with it.
-    let _ = std::fs::remove_file(ws.join(TAKES_CHANGES));
-    let info = make::install_draft(ws, &name)?;
     let app = info.installed.clone().unwrap_or_default();
     std::fs::write(
         ws.with_extension("moved"),
@@ -412,6 +426,22 @@ fn keep_or_discard(ws: &Path, id: &str, mut name: String) -> Result<()> {
         let _ = openvaffel_platform::launch(&app, quiet);
     }
     Ok(())
+}
+
+/// Tells the making window that Save as App didn't work, and why
+/// (`save_error` in making.json, with the time it happened).
+fn save_failed(ws: &Path, why: &str) {
+    let path = ws.join("making.json");
+    let mut m: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    m["save_error"] = json!({ "text": why, "t": now() });
+    // The window reads making.json as it changes: swap it in whole.
+    let tmp = ws.join(".making.tmp");
+    if std::fs::write(&tmp, m.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 /// A copy of the Runner named "New app", so the Dock and the app switcher
