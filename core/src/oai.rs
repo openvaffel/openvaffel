@@ -22,6 +22,12 @@ pub struct Oai {
     pub vision: bool,
     /// $ per million tokens (input, output), fixed for the run.
     pub price: (f64, f64),
+    /// Whether the model is served from elsewhere through the local server
+    /// (Ollama's cloud models: `…:cloud`, `…-cloud` tags).
+    forwarded: bool,
+    /// OpenVaffel's own model (`account`): the build's id, sent with each
+    /// call. Its server meters the calls and refuses them in its own codes.
+    build: Option<String>,
 }
 
 /// $ per million tokens (input, output) for a model. On the Hugging Face
@@ -45,7 +51,7 @@ pub fn known_price(base: &str, model: &str) -> Option<(f64, f64)> {
     {
         return Some((i, o));
     }
-    if base.contains("://localhost") || base.contains("://127.0.0.1") {
+    if local_base(base) && !forwarded(model) {
         return Some((0.0, 0.0));
     }
     if base.contains("openrouter.ai") {
@@ -137,7 +143,16 @@ pub fn list_models(base: &str, key: Option<&str>) -> Result<Vec<String>> {
 }
 
 /// Who the provider is, in words, from its address.
-fn who(base: &str) -> String {
+/// A model a local server only passes on to the cloud (Ollama's cloud
+/// models: `…:cloud`, `…-cloud` tags). It isn't local, and isn't free.
+/// A cloud model copied under another name, or any proxy on this computer,
+/// can't be told apart from a local model.
+fn forwarded(model: &str) -> bool {
+    let tag = model.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+    tag == "cloud" || tag.ends_with("-cloud")
+}
+
+fn who(base: &str, forwarded: bool) -> String {
     let named = [
         ("huggingface", "Hugging Face"),
         ("openrouter", "OpenRouter"),
@@ -145,8 +160,12 @@ fn who(base: &str) -> String {
         ("groq", "Groq"),
         ("fireworks", "Fireworks"),
     ];
-    if base.contains("://localhost") || base.contains("://127.0.0.1") {
-        return "The model on this Mac".into();
+    if local_base(base) {
+        return if forwarded {
+            "The cloud model your local server passes on to".into()
+        } else {
+            "The model on this Mac".into()
+        };
     }
     named
         .iter()
@@ -195,7 +214,59 @@ pub fn cost((i, o): (f64, f64), u: &Value) -> f64 {
     (n("input_tokens") + n("cache_read_input_tokens")) * i + n("output_tokens") * o
 }
 
+/// A base URL that points at this Mac: http or https, then exactly
+/// `localhost`, `127.0.0.1` or `[::1]` with an optional port, and nothing
+/// else in the address (no user info, no longer host). Anything unclear is
+/// not local, since a wrong yes would send real data out.
+pub fn local_base(base: &str) -> bool {
+    let Some((scheme, rest)) = base.trim().split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..end];
+    let (host, port) = if let Some(r) = auth.strip_prefix("[::1]") {
+        ("[::1]", r)
+    } else {
+        auth.split_at(auth.find(':').unwrap_or(auth.len()))
+    };
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())
+        });
+    port_ok && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]")
+}
+
 impl Oai {
+    /// A model served from this computer (nothing sent leaves it). A local
+    /// server passing a cloud model on doesn't count.
+    pub fn is_local(&self) -> bool {
+        self.build.is_none() && local_base(&self.base) && !self.forwarded
+    }
+
+    /// OpenVaffel's own model, metered by its server.
+    pub fn is_account(&self) -> bool {
+        self.build.is_some()
+    }
+
+    /// OpenVaffel's own model at `base` (`account::Server::model_base`),
+    /// with the account's session as the key, for the build `build`.
+    pub fn for_account(base: String, session: String, model: &str, build: &str) -> Self {
+        let mut o = Oai::new(base, session, model);
+        o.build = Some(build.to_string());
+        // Like `account::Server`: the build is never re-sent elsewhere.
+        o.agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(1800)))
+            .http_status_as_error(false)
+            .https_only(o.base.starts_with("https://"))
+            .max_redirects(0)
+            .build()
+            .into();
+        o
+    }
+
     pub fn new(base: String, key: String, model: &str) -> Self {
         let vision = sees_images(model);
         let price = price(&base, model);
@@ -210,33 +281,51 @@ impl Oai {
             agent,
             vision,
             price,
+            forwarded: forwarded(model),
+            build: None,
         }
     }
 
     /// One streamed turn. `body` is a Messages-API request.
     pub fn turn(&self, body: Value, on: &mut dyn FnMut(Ev) -> Result<()>) -> Result<Turn> {
         let req = to_chat(&body, self.vision);
-        let mut resp = self
+        let mut call = self
             .agent
             .post(&format!(
                 "{}/chat/completions",
                 self.base.trim_end_matches('/')
             ))
             .header("content-type", "application/json")
-            .header("authorization", &format!("Bearer {}", self.key))
-            .send_json(&req)
-            .context("calling the model")?;
+            .header("authorization", &format!("Bearer {}", self.key));
+        if let Some(b) = &self.build {
+            call = call.header("OpenVaffel-Build", b);
+        }
+        let mut resp = call.send_json(&req).context("calling the model")?;
         let status = resp.status().as_u16();
         if status != 200 {
             let t = resp.body_mut().read_to_string().unwrap_or_default();
             let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+            if self.is_account() {
+                // An ended session is forgotten, so OpenVaffel asks to sign in.
+                if status == 401 {
+                    use crate::account::Vault;
+                    crate::account::Keychain.forget(&self.key);
+                }
+                bail!(
+                    "{}",
+                    crate::account::model_refusal(status, &v, || crate::account::is_pro(&self.key))
+                );
+            }
             let msg = v
                 .pointer("/error/message")
                 .or_else(|| v.get("error"))
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| t.chars().take(300).collect());
-            bail!("{}", plain_error(&who(&self.base), status, &msg));
+            bail!(
+                "{}",
+                plain_error(&who(&self.base, self.forwarded), status, &msg)
+            );
         }
         let mut text = String::new();
         // (id, name, arguments) per tool call index.
@@ -353,11 +442,17 @@ impl Oai {
             .get("prompt_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let usage = json!({
+        let mut counted = json!({
             "input_tokens": prompt.saturating_sub(cached),
             "cache_read_input_tokens": cached,
             "output_tokens": usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
         });
+        // What the call cost, in dollars, when the server says (OpenRouter,
+        // and OpenVaffel's model if its provider reports it).
+        if let Some(c) = usage.get("cost").filter(|c| c.is_number()) {
+            counted["cost"] = c.clone();
+        }
+        let usage = counted;
         Ok(Turn {
             content,
             stop_reason,
@@ -499,6 +594,104 @@ pub fn to_chat(body: &Value, vision: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_models_through_a_local_server_are_not_local() {
+        let local =
+            |m: &str| Oai::new("http://localhost:11434/v1".into(), String::new(), m).is_local();
+        assert!(local("qwen3:14b"));
+        assert!(local("llama3"));
+        assert!(!local("gpt-oss:120b-cloud"));
+        assert!(!local("kimi-k2:cloud"));
+        assert!(!Oai::new(
+            "https://openrouter.ai/api/v1".into(),
+            String::new(),
+            "qwen3:14b"
+        )
+        .is_local());
+    }
+
+    #[test]
+    fn openvaffels_model_gets_each_builds_id_and_its_refusals_in_words() {
+        use crate::account::test_server::serve;
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"cost\":0.001}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let refused = json!({ "error": { "code": "free_cap", "message": "x" } }).to_string();
+        let (base, seen) = serve(vec![
+            (200, "text/event-stream", sse.into()),
+            (200, "text/event-stream", sse.into()),
+            (200, "text/event-stream", sse.into()),
+            (402, "application/json", refused),
+        ]);
+        let body =
+            json!({ "model": "openvaffel", "messages": [{ "role": "user", "content": "hi" }] });
+        let session = "ab".repeat(32);
+        let ours = Oai::for_account(
+            format!("{base}/v1"),
+            session.clone(),
+            "openvaffel",
+            "build-1",
+        );
+        // A local test server is still not "on this computer" for the checks.
+        assert!(ours.is_account() && !ours.is_local());
+        for _ in 0..2 {
+            let t = ours.turn(body.clone(), &mut |_| Ok(())).unwrap();
+            assert_eq!(t.usage["cost"], json!(0.001));
+            let r = seen.recv().unwrap();
+            assert_eq!(r.path, "/v1/chat/completions");
+            // Every call of the build carries the same id.
+            assert_eq!(r.header("openvaffel-build"), Some("build-1"));
+            assert_eq!(
+                r.header("authorization"),
+                Some(format!("Bearer {session}").as_str())
+            );
+        }
+        // Your own provider never gets it.
+        let mine = Oai::new(format!("{base}/v1"), "key".into(), "m");
+        assert!(!mine.is_account());
+        mine.turn(body.clone(), &mut |_| Ok(())).unwrap();
+        assert_eq!(seen.recv().unwrap().header("openvaffel-build"), None);
+        // A refusal in OpenVaffel's words, not the provider's.
+        let e = ours.turn(body, &mut |_| Ok(())).err().unwrap().to_string();
+        assert_eq!(
+            e,
+            "Free builds are taken for today. Get Pro, or use your own key."
+        );
+    }
+
+    #[test]
+    fn local_base_needs_the_exact_host() {
+        for yes in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:1234",
+            "http://localhost",
+            "https://LOCALHOST/v1?x=1",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(local_base(yes), "{yes}");
+        }
+        for no in [
+            "http://localhost.example.com",
+            "http://127.0.0.1.nip.io",
+            "http://127.0.0.1@evil.com",
+            "http://localhost@evil.com/v1",
+            "http://user@localhost:1234",
+            "https://gw/x?u=://localhost",
+            "https://gw/x#://127.0.0.1",
+            "http://localhost.:1234",
+            "http://localhost:12ab",
+            "http://localhost:",
+            "http://localhost\\@evil.com",
+            "ftp://localhost",
+            "localhost:1234",
+            "http://[::1].evil.com",
+        ] {
+            assert!(!local_base(no), "{no}");
+        }
+    }
 
     #[test]
     fn converts_a_tool_round_trip() {

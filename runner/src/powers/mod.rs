@@ -12,6 +12,7 @@
 //! relative, `..` is refused, and every path is resolved through symlinks
 //! and must still be inside the folder.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -44,24 +45,73 @@ pub(crate) const MAX_LIST: usize = 5000;
 
 // ---- Grants ------------------------------------------------------------------
 
-/// The version a grant is tied to: when the app's code was last put in place.
-/// While a change waits to be saved, its code is what runs, so it is a version
-/// of its own and asks again; a grant given to it never carries over.
-pub(crate) fn version_key(folder: &Path) -> String {
-    let pending = folder.join(".pending");
-    if pending.join("app/index.html").exists() {
-        let made = std::fs::metadata(&pending)
-            .and_then(|m| m.created().or_else(|_| m.modified()))
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        return format!("pending-{made}");
+/// The version a grant is tied to (a change waiting to be saved is a version
+/// of its own and asks again; a grant given to it never carries over).
+pub(crate) use openvaffel_platform::version_key;
+
+/// The fingerprints of apps' code, each with the stamp it was taken at
+/// (`platform::code_stamp`). Permissions are checked on every request the
+/// app's page makes, so the code is read and hashed again only when a file
+/// of it changed (a change, an undo, a waiting change kept or dropped).
+static FINGERPRINTS: Mutex<Option<HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
+
+/// `platform::code_fingerprint`, cached by `code_stamp`.
+pub(crate) fn code_fingerprint(folder: &Path) -> String {
+    let stamp = openvaffel_platform::code_stamp(folder);
+    let mut cache = FINGERPRINTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if let Some((s, fp)) = cache.get(folder) {
+        if *s == stamp {
+            return fp.clone();
+        }
     }
-    std::fs::read_to_string(folder.join("version.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("t").map(|t| t.to_string()))
-        .unwrap_or_else(|| "first".into())
+    let fp = openvaffel_platform::code_fingerprint(folder);
+    cache.insert(folder.to_path_buf(), (stamp, fp.clone()));
+    fp
+}
+
+/// Drops an app's cached fingerprint (its files changed).
+pub(crate) fn forget_fingerprint(folder: &Path) {
+    if let Some(cache) = FINGERPRINTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        cache.remove(folder);
+    }
+}
+
+/// An Explore app's declared permissions, while its code is still what was
+/// installed (`app.json` "explore", written by core's `explore::install_verified`). It
+/// may ask for these and nothing else; once the person changes the app it is
+/// theirs, and `None`.
+pub(crate) fn declared(folder: &Path) -> Option<Vec<String>> {
+    let info: Value =
+        serde_json::from_str(&std::fs::read_to_string(folder.join("app.json")).ok()?).ok()?;
+    let p = info.get("explore")?;
+    if p.get("code").and_then(Value::as_str) != Some(code_fingerprint(folder).as_str()) {
+        return None;
+    }
+    // A listing that can't be read allows nothing.
+    Some(
+        p.get("powers")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// Whether the app's Explore listing (if it is bound to one, `declared`) lets
+/// it use `name`. Checked wherever a permission is asked for or used.
+pub(crate) fn listed(folder: &Path, name: &str) -> bool {
+    declared(folder).is_none_or(|p| p.iter().any(|n| n == name))
 }
 
 pub fn load(folder: &Path) -> Value {
@@ -165,6 +215,198 @@ mod tests {
         assert!(resolve(&r, "a.txt", true).is_ok());
         assert!(resolve(&r, "sub/new.txt", false).is_ok());
         assert!(resolve(&r, "missing/new.txt", false).is_err());
+    }
+
+    #[test]
+    fn an_explore_app_is_bound_to_its_listing_until_changed() {
+        let d = tmp("explore");
+        let f = d.join("root");
+        std::fs::create_dir_all(f.join("app")).unwrap();
+        std::fs::write(f.join("app/index.html"), "published").unwrap();
+        assert_eq!(declared(&f), None);
+        let published = code_fingerprint(&f);
+        let info = |code: &str, powers: Value| {
+            std::fs::write(
+                f.join("app.json"),
+                json!({ "shared": true, "explore": { "id": "x", "version": 1, "sha256": "", "code": code, "powers": powers } }).to_string(),
+            )
+            .unwrap()
+        };
+        info(&published, json!(["notifications"]));
+        assert_eq!(declared(&f), Some(vec!["notifications".to_string()]));
+        info(&published, json!("junk"));
+        assert_eq!(declared(&f), Some(vec![]));
+        info(&published, json!(["notifications"]));
+        // What undo or restore writes beside the code doesn't matter.
+        std::fs::write(f.join("version.json"), r#"{"t":7}"#).unwrap();
+        assert!(declared(&f).is_some());
+        // Changed by the person: theirs now, while a change waits and saved.
+        std::fs::create_dir_all(f.join(".pending/app")).unwrap();
+        std::fs::write(f.join(".pending/app/index.html"), "changed").unwrap();
+        assert_eq!(declared(&f), None);
+        std::fs::remove_dir_all(f.join(".pending")).unwrap();
+        std::fs::write(f.join("app/index.html"), "changed").unwrap();
+        assert_eq!(declared(&f), None);
+        // Back to the published code (undo): bound again.
+        std::fs::write(f.join("app/index.html"), "published").unwrap();
+        assert_eq!(declared(&f), Some(vec!["notifications".to_string()]));
+    }
+
+    #[test]
+    fn the_cached_fingerprint_follows_the_code() {
+        let f = tmp("fingerprint").join("root");
+        std::fs::create_dir_all(f.join("app/sub")).unwrap();
+        let fresh = || openvaffel_platform::code_fingerprint(&f);
+        let same = || assert_eq!(code_fingerprint(&f), fresh());
+        std::fs::write(f.join("app/index.html"), "one").unwrap();
+        same();
+        // Rewritten in place, the same size; replaced whole; a new file deeper down.
+        std::fs::write(f.join("app/index.html"), "two").unwrap();
+        same();
+        std::fs::write(f.join("app/x.tmp"), "three").unwrap();
+        std::fs::rename(f.join("app/x.tmp"), f.join("app/index.html")).unwrap();
+        same();
+        std::fs::write(f.join("app/sub/a.js"), "a").unwrap();
+        same();
+        // A change waiting, then dropped (undo): the waiting code, then the saved.
+        let saved = fresh();
+        std::fs::create_dir_all(f.join(".pending/app")).unwrap();
+        std::fs::write(f.join(".pending/app/index.html"), "waiting").unwrap();
+        same();
+        assert_ne!(code_fingerprint(&f), saved);
+        std::fs::remove_dir_all(f.join(".pending")).unwrap();
+        assert_eq!(code_fingerprint(&f), saved);
+        forget_fingerprint(&f);
+        same();
+    }
+
+    #[test]
+    fn own_code_is_found_and_never_home() {
+        let d = tmp("own-find");
+        let repo = d.join("root/openvaffel");
+        std::fs::create_dir_all(repo.join("target/release")).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "").unwrap();
+        std::fs::write(repo.join("target/release/openvaffel"), "h").unwrap();
+        let home = d.join("home");
+        let exe = d.join("installed/Tea/Tea");
+        let found = files::own_code(&exe, Some(&repo.join("target/release/openvaffel")), &home);
+        assert!(found.contains(&repo.canonicalize().unwrap()), "{found:?}");
+        // A source install: the checkout this Runner was built from is there.
+        assert!(found.contains(&built_in()), "{found:?}");
+        // A Cargo.toml in home (or above) never closes home.
+        let h = d.join("root").canonicalize().unwrap();
+        std::fs::write(h.join("Cargo.toml"), "").unwrap();
+        std::fs::write(h.join("openvaffel-helper"), "h").unwrap();
+        let found = files::own_code(&exe, Some(&h.join("openvaffel-helper")), &h);
+        assert!(!found.contains(&h), "{found:?}");
+    }
+
+    /// The checkout this Runner was compiled in.
+    fn built_in() -> PathBuf {
+        openvaffel_platform::canonical(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
+    }
+
+    /// A stand-in prebuilt Runner in `dir`, with only its program.
+    fn runner_in(dir: &Path) -> PathBuf {
+        let runner = openvaffel_platform::runner_bundle_in(dir);
+        let exe = openvaffel_platform::exe_in(&runner);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "r").unwrap();
+        runner
+    }
+
+    /// A target folder outside the checkout (CARGO_TARGET_DIR), or an
+    /// install folder: the folder holding the Runner the Helper copies apps
+    /// from is closed, not only the Helper's own folder; and so is the
+    /// prebuilt Runner a load check runs as it is.
+    #[test]
+    fn own_code_covers_the_runner_in_use() {
+        let d = tmp("own-runner");
+        let build = d.join("build");
+        std::fs::create_dir_all(build.join("release")).unwrap();
+        std::fs::write(build.join("release/openvaffel"), "h").unwrap();
+        runner_in(&build);
+        let home = d.join("home");
+        let exe = d.join("installed/Tea/Tea");
+        let found = files::own_code(&exe, Some(&build.join("release/openvaffel")), &home);
+        let build_c = build.canonicalize().unwrap();
+        assert!(found.contains(&build_c), "{found:?}");
+        assert!(found.contains(&build_c.join("release")), "{found:?}");
+        // The prebuilt Runner itself, with no Helper known (a load check).
+        let other = runner_in(&d.join("elsewhere"));
+        let found = files::own_code(&openvaffel_platform::exe_in(&other), None, &home);
+        assert!(found.contains(&other.canonicalize().unwrap()), "{found:?}");
+        // A Runner in home itself never closes home.
+        std::fs::create_dir_all(d.join("h")).unwrap();
+        let h = d.join("h").canonicalize().unwrap();
+        runner_in(&h);
+        std::fs::write(h.join("openvaffel"), "h").unwrap();
+        let found = files::own_code(&exe, Some(&h.join("openvaffel")), &h);
+        assert!(!found.contains(&h), "{found:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A downloaded OpenVaffel: the whole OpenVaffel.app is closed, whether
+    /// this is its window, the Runner it carries, or an installed app whose
+    /// Helper is inside it; and the path it was built at means nothing here.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn own_code_covers_the_downloaded_openvaffel() {
+        let d = tmp("own-shipped");
+        let app = d.join("Applications/OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        let runner = runner_in(&helpers);
+        std::fs::write(helpers.join("openvaffel"), "h").unwrap();
+        let window = app.join("Contents/MacOS/OpenVaffel");
+        std::fs::create_dir_all(window.parent().unwrap()).unwrap();
+        std::fs::write(&window, "w").unwrap();
+        let installed = d.join("home/Applications/Tea.app/Contents/MacOS/Tea");
+        let home = d.join("home");
+        let helper = helpers.join("openvaffel");
+        let app_c = app.canonicalize().unwrap();
+        for (exe, helper) in [
+            (window.clone(), Some(helper.as_path())),
+            (openvaffel_platform::exe_in(&runner), None),
+            (installed, Some(helper.as_path())),
+        ] {
+            let found = files::own_code(&exe, helper, &home);
+            assert!(found.contains(&app_c), "{exe:?}: {found:?}");
+            assert!(!found.contains(&built_in()), "{exe:?}: {found:?}");
+            // Nothing outside the app (its Applications folder only holds it).
+            assert!(
+                found.iter().all(|f| f.starts_with(&app_c)),
+                "{exe:?}: {found:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn own_code_stays_closed() {
+        // A folder (like ~/Developer) holding the source checkout the Helper
+        // runs from can't be chosen, nor one inside the checkout.
+        let d = tmp("own");
+        let dev = d.join("root");
+        let repo = dev.join("openvaffel");
+        std::fs::create_dir_all(repo.join("target/release")).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "").unwrap();
+        std::fs::write(repo.join("target/release/openvaffel"), "h").unwrap();
+        files::close_own_code(Some(&repo.join("target/release/openvaffel")));
+        let app = d.join("x/apps/a");
+        let (dev_c, repo_c) = (dev.canonicalize().unwrap(), repo.canonicalize().unwrap());
+        assert!(too_wide(&dev_c, &app));
+        assert!(too_wide(&repo_c.join("target"), &app));
+        // Paths inside are refused by every file call, whatever the root.
+        assert!(resolve(&dev, "openvaffel/target/release/openvaffel", true).is_err());
+        assert!(resolve(&dev, "openvaffel/new.txt", false).is_err());
+        assert!(file_op(
+            &dev,
+            "writeText",
+            &json!({"path": "openvaffel/target/release/openvaffel", "text": "x"})
+        )
+        .is_err());
+        let listed = file_op(&dev, "list", &json!({"path": ""})).unwrap();
+        assert!(!listed.to_string().contains("\"openvaffel\""));
     }
 
     #[test]

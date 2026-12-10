@@ -95,6 +95,10 @@ fn read(service: &str, provider: &str) -> Option<String> {
 /// copied), so the one real key serves both.
 #[cfg(target_os = "macos")]
 pub fn get(provider: &str) -> Option<String> {
+    // OpenVaffel's session is no provider's key (`account` reads it with `get_own`).
+    if provider == crate::account::SESSION_ITEM {
+        return None;
+    }
     read(&service(), provider)
         .or_else(|| {
             (service() != SERVICE)
@@ -103,6 +107,14 @@ pub fn get(provider: &str) -> Option<String> {
         })
         .or_else(|| read(OPENAS_SERVICE, provider))
         .or_else(|| read(OLD_SERVICE, provider))
+}
+
+/// An item of this setup's own, with none of `get`'s fallbacks: for what
+/// must never be borrowed from another setup or an older name (the
+/// account's session).
+#[cfg(target_os = "macos")]
+pub fn get_own(item: &str) -> Option<String> {
+    read(&service(), item)
 }
 
 #[cfg(target_os = "macos")]
@@ -164,6 +176,10 @@ fn read(service: &str, provider: &str) -> Option<String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn get(provider: &str) -> Option<String> {
+    // OpenVaffel's session is no provider's key (`account` reads it with `get_own`).
+    if provider == crate::account::SESSION_ITEM {
+        return None;
+    }
     read(&service(), provider)
         .or_else(|| {
             (service() != SERVICE)
@@ -171,6 +187,12 @@ pub fn get(provider: &str) -> Option<String> {
                 .flatten()
         })
         .or_else(|| read(OPENAS_SERVICE, provider))
+}
+
+/// See the Mac's `get_own`.
+#[cfg(not(target_os = "macos"))]
+pub fn get_own(item: &str) -> Option<String> {
+    read(&service(), item)
 }
 
 #[cfg(not(target_os = "macos"))]

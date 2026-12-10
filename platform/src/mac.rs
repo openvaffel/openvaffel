@@ -120,6 +120,27 @@ fn build_copy(
     let mut dict = plist::Value::from_file(&info)?
         .into_dictionary()
         .ok_or_else(|| anyhow!("Runner Info.plist"))?;
+    write_identity(&mut dict, who);
+    plist::Value::Dictionary(dict).to_file_xml(&info)?;
+    // The process carries the app's own name (Activity Monitor, Force Quit).
+    let macos = app.join("Contents/MacOS");
+    std::fs::rename(macos.join("Runner"), macos.join(name))?;
+    make_icns(icon, &app.join("Contents/Resources/AppIcon.icns"))?;
+    unquarantine(app)?;
+    run(Command::new("codesign")
+        .arg("--force")
+        .arg("--sign")
+        .arg("-")
+        .arg(app))?;
+    Ok(())
+}
+
+/// What makes a Runner copy this app, written into its Info.plist: its
+/// names, its folder and setup, and for the manager the shared files
+/// and `openvaffel://` links it opens (a downloaded OpenVaffel too:
+/// `openvaffel ship` makes it with this).
+fn write_identity(dict: &mut plist::Dictionary, who: &Identity) {
+    let name = &who.name;
     let s = |v: &str| plist::Value::String(v.to_string());
     dict.insert("CFBundleName".into(), s(name));
     dict.insert("CFBundleDisplayName".into(), s(name));
@@ -147,6 +168,9 @@ fn build_copy(
     }
     if let Some(h) = &who.helper {
         dict.insert("OAHelper".into(), s(&h.to_string_lossy()));
+    }
+    if let Some(t) = &who.helper_team {
+        dict.insert("OAHelperTeam".into(), s(t));
     }
     if who.manager {
         dict.insert("OAManager".into(), plist::Value::Boolean(true));
@@ -184,25 +208,18 @@ fn build_copy(
             "CFBundleDocumentTypes".into(),
             plist::Value::Array(vec![plist::Value::Dictionary(doc)]),
         );
+        // And links from the website (`openvaffel://explore/…`).
+        let mut link = plist::Dictionary::new();
+        link.insert("CFBundleURLName".into(), s("com.openvaffel.link"));
+        link.insert(
+            "CFBundleURLSchemes".into(),
+            plist::Value::Array(vec![s(crate::names::LINK_SCHEME)]),
+        );
+        dict.insert(
+            "CFBundleURLTypes".into(),
+            plist::Value::Array(vec![plist::Value::Dictionary(link)]),
+        );
     }
-    plist::Value::Dictionary(dict).to_file_xml(&info)?;
-    // The process carries the app's own name (Activity Monitor, Force Quit).
-    let macos = app.join("Contents/MacOS");
-    std::fs::rename(macos.join("Runner"), macos.join(name))?;
-    make_icns(icon, &app.join("Contents/Resources/AppIcon.icns"))?;
-    // A copy of a downloaded Runner inherits its quarantine flag; this copy was
-    // made here by the user's own action, so it is not a download.
-    let _ = Command::new("xattr")
-        .arg("-dr")
-        .arg("com.apple.quarantine")
-        .arg(app)
-        .output();
-    run(Command::new("codesign")
-        .arg("--force")
-        .arg("--sign")
-        .arg("-")
-        .arg(app))?;
-    Ok(())
 }
 
 fn plist_key(var: &str) -> Option<&'static str> {
@@ -242,6 +259,7 @@ pub fn making_copy(runner: &Path, dir: &Path) -> Result<PathBuf> {
     let app = dir.join("New app.app");
     std::fs::create_dir_all(dir)?;
     run(Command::new("/usr/bin/ditto").arg(runner).arg(&app))?;
+    unquarantine(&app)?;
     let plist = app.join("Contents/Info.plist");
     for cmd in [
         "Set :CFBundleName New app",
@@ -268,12 +286,26 @@ pub fn read_identity(app: &Path) -> Option<Identity> {
         .ok()?
         .into_dictionary()?;
     let s = |k: &str| d.get(k).and_then(|v| v.as_string()).map(str::to_owned);
-    let folder = s("OAAppFolder").filter(|f| !f.is_empty())?;
+    let Some(folder) = s("OAAppFolder").filter(|f| !f.is_empty()) else {
+        // A downloaded OpenVaffel carries no setup (it is sealed): it manages
+        // the person's own, with the Helper inside it.
+        let shipped = shipped_in(app)?;
+        return Some(Identity {
+            folder: crate::names::manager_folder(),
+            name: s("CFBundleName").unwrap_or_else(|| "OpenVaffel".into()),
+            id: s("CFBundleIdentifier").unwrap_or_default(),
+            helper: Some(shipped.helper),
+            helper_team: None,
+            manager: true,
+            env: crate::carried_env(),
+        });
+    };
     Some(Identity {
         folder: PathBuf::from(folder),
         name: s("CFBundleName").unwrap_or_else(|| "App".into()),
         id: s("CFBundleIdentifier").unwrap_or_default(),
         helper: s("OAHelper").map(PathBuf::from),
+        helper_team: s("OAHelperTeam"),
         manager: d
             .get("OAManager")
             .and_then(|v| v.as_boolean())
@@ -283,6 +315,99 @@ pub fn read_identity(app: &Path) -> Option<Identity> {
             .filter_map(|var| Some((var.to_string(), s(plist_key(var)?)?)))
             .collect(),
     })
+}
+
+/// `<X>.app/Contents/Helpers/openvaffel` and `Runner.app` beside it.
+pub fn shipped_in(app: &Path) -> Option<crate::Shipped> {
+    let helpers = app.join("Contents/Helpers");
+    let shipped = crate::Shipped {
+        app: app.to_path_buf(),
+        helper: helpers.join("openvaffel"),
+        runner: helpers.join("Runner.app"),
+    };
+    (shipped.helper.is_file() && shipped.runner.is_dir()).then_some(shipped)
+}
+
+pub fn temporary_place(app: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    if app
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return true;
+    }
+    let Ok(path) = std::ffi::CString::new(app.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a NUL-terminated path and a zeroed statfs for the call to fill.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    let read_only = unsafe { libc::statfs(path.as_ptr(), &mut fs) == 0 }
+        && fs.f_flags & libc::MNT_RDONLY as u32 != 0;
+    read_only || on_disk_image(app)
+}
+
+/// Whether `app` is on a mounted disk image (one mounted writable too).
+fn on_disk_image(app: &Path) -> bool {
+    if !app.starts_with("/Volumes") {
+        return false;
+    }
+    let Ok(out) = Command::new("/usr/bin/hdiutil")
+        .args(["info", "-plist"])
+        .output()
+    else {
+        return false;
+    };
+    let Ok(info) = plist::Value::from_reader_xml(&out.stdout[..]) else {
+        return false;
+    };
+    let field = |v: &plist::Value, k: &str| v.as_dictionary()?.get(k)?.as_array().cloned();
+    field(&info, "images")
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|image| field(image, "system-entities").unwrap_or_default())
+        .filter_map(|e| {
+            Some(PathBuf::from(
+                e.as_dictionary()?.get("mount-point")?.as_string()?,
+            ))
+        })
+        .any(|mount| app.starts_with(mount))
+}
+
+/// Copies of a downloaded Runner inherit its quarantine flag; a copy made
+/// here by the person's own action is not a download (and macOS would
+/// refuse to open it, signed only here).
+fn unquarantine(app: &Path) -> Result<()> {
+    run(Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(app))
+}
+
+pub fn only_mine(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid has no preconditions.
+    let me = unsafe { libc::getuid() };
+    std::fs::metadata(path).is_ok_and(|m| m.uid() == me && m.mode() & 0o022 == 0)
+}
+
+pub fn signing_team(path: &Path) -> Option<String> {
+    let intact = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(path)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !intact {
+        return None;
+    }
+    let out = Command::new("/usr/bin/codesign")
+        .arg("-dvv")
+        .arg(path)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .find_map(|l| l.strip_prefix("TeamIdentifier="))
+        .filter(|t| *t != "not set")
+        .map(str::to_string)
 }
 
 /// The code-directory hash of an installed bundle.
@@ -402,6 +527,17 @@ fn is_copy_at(bundle: &Path, install: &Path) -> bool {
     crate::canonical(bundle) == crate::canonical(install)
 }
 
+pub fn app_with_id(id: &str) -> Option<PathBuf> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSString;
+
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSWorkspace::sharedWorkspace()
+            .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?;
+        Some(PathBuf::from(url.path()?.to_string()))
+    })
+}
+
 /// The running apps whose bundle is the copy at `install`.
 fn running_copies(install: &Path) -> Vec<objc2::rc::Retained<objc2_app_kit::NSRunningApplication>> {
     use objc2_app_kit::NSWorkspace;
@@ -484,6 +620,107 @@ pub fn quit_app(install: &Path, wait: std::time::Duration) -> crate::Quit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_services_finds_an_app_by_its_id() {
+        assert_eq!(
+            app_with_id("com.apple.finder"),
+            Some(PathBuf::from("/System/Library/CoreServices/Finder.app"))
+        );
+        assert_eq!(app_with_id("com.openvaffel.no-such-app"), None);
+    }
+
+    #[test]
+    fn a_disk_image_or_a_translocated_copy_is_no_place_to_stay() {
+        let moved = Path::new("/private/var/folders/x/T/AppTranslocation/0A1B/d/OpenVaffel.app");
+        assert!(temporary_place(moved));
+        // The sealed system volume is read-only, like a mounted disk image.
+        assert!(temporary_place(Path::new("/System")));
+        assert!(!temporary_place(Path::new("/Applications")));
+        assert!(!temporary_place(&std::env::temp_dir()));
+    }
+
+    /// A downloaded OpenVaffel (no setup written in, its Helper and Runner
+    /// inside) is the manager of the setup it runs in; the plain Runner and
+    /// an app missing its Helper are nobody.
+    #[test]
+    fn a_downloaded_openvaffel_manages_the_setup_it_runs_in() {
+        let tmp = std::env::temp_dir().join(format!("ov-shipped-{}", std::process::id()));
+        let app = tmp.join("OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        let mut d = plist::Dictionary::new();
+        d.insert("OAAppFolder".into(), plist::Value::String(String::new()));
+        d.insert("OAManager".into(), plist::Value::Boolean(true));
+        d.insert(
+            "CFBundleName".into(),
+            plist::Value::String("OpenVaffel".into()),
+        );
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        assert_eq!(read_identity(&app), None);
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        let who = read_identity(&app).unwrap();
+        assert!(who.manager);
+        assert_eq!(who.folder, crate::names::manager_folder());
+        assert_eq!(who.helper, Some(helpers.join("openvaffel")));
+        assert_eq!(shipped_in(&app).unwrap().runner, helpers.join("Runner.app"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The schemes a written Info.plist opens links for.
+    fn link_schemes(d: &plist::Dictionary) -> Vec<String> {
+        d.get("CFBundleURLTypes")
+            .and_then(plist::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_dictionary()?.get("CFBundleURLSchemes")?.as_array())
+            .flatten()
+            .filter_map(|s| s.as_string().map(str::to_owned))
+            .collect()
+    }
+
+    /// `openvaffel ship` makes the downloaded OpenVaffel as the manager with
+    /// no setup written in (core's `install::ship`): its Info.plist opens
+    /// `openvaffel://` links, and it still reads as the manager of the setup
+    /// it runs in. An app's copy opens none.
+    #[test]
+    fn the_downloaded_openvaffel_opens_links() {
+        let shipped = Identity {
+            name: "OpenVaffel".into(),
+            id: "com.openvaffel.manager".into(),
+            manager: true,
+            ..Default::default()
+        };
+        let mut d = plist::Dictionary::new();
+        write_identity(&mut d, &shipped);
+        assert_eq!(link_schemes(&d), [crate::names::LINK_SCHEME]);
+        let tmp = std::env::temp_dir().join(format!("ov-links-{}", std::process::id()));
+        let app = tmp.join("OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        let who = read_identity(&app).unwrap();
+        assert!(who.manager);
+        assert_eq!(who.helper, Some(helpers.join("openvaffel")));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let mut d = plist::Dictionary::new();
+        write_identity(
+            &mut d,
+            &Identity {
+                name: "Tea".into(),
+                id: "com.openvaffel.tea".into(),
+                folder: "/x/apps/tea".into(),
+                ..Default::default()
+            },
+        );
+        assert!(link_schemes(&d).is_empty());
+    }
 
     #[test]
     fn a_copy_is_running_while_its_program_is() {

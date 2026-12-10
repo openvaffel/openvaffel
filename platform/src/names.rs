@@ -17,6 +17,12 @@ pub const OLD_ID_PREFIX: &str = "app.openas.";
 /// The prebuilt Runner's own id, now and before the rename.
 pub const RUNNER_IDS: [&str; 2] = ["com.openvaffel.runner", "app.openas.runner"];
 
+/// The scheme of links that open in OpenVaffel (`openvaffel://explore/…`).
+pub const LINK_SCHEME: &str = "openvaffel";
+/// Where a link's words wait in an app's folder for its change box (beside
+/// `app/`, so they are neither served nor part of the code).
+pub const PREFILL_FILE: &str = "prefill.txt";
+
 const ENV_PREFIX: &str = "OPENVAFFEL_";
 const OLD_ENV_PREFIX: &str = "OPENAS_";
 
@@ -69,6 +75,12 @@ pub fn data_root() -> PathBuf {
         move_old_root(&base.join(OLD_DATA_DIR), &base.join(DATA_DIR))
     })
     .clone()
+}
+
+/// The manager's own folder in the setup (`<root>/manager`): the OpenVaffel
+/// window is an app like the others, kept apart from them.
+pub fn manager_folder() -> PathBuf {
+    data_root().join("manager")
 }
 
 /// Moves the data folder from before the rename (`old`) to `new`, once, and

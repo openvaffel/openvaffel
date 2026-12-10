@@ -26,7 +26,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use openvaffel_core::{make, model, paths};
+use openvaffel_core::account::{self, Vault};
+use openvaffel_core::{explore, make, model, paths};
 use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
@@ -65,7 +66,27 @@ fn trusted_copy(bundle: &Path, recorded: Option<&str>) -> bool {
 }
 
 pub fn manager_record() -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(paths::root().join("manager.json")).ok()?).ok()
+    manager_record_in(&paths::root())
+}
+
+pub fn manager_record_in(root: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(root.join("manager.json")).ok()?).ok()
+}
+
+/// Records `app` as the manager of the setup at `root`: the one copy
+/// trusted to make apps, while its code hash is still `cdhash`.
+/// `forced`: set up by hand over a downloaded OpenVaffel (`setup --force`),
+/// so a downloaded one opening later doesn't take the job back by itself.
+pub fn record_manager(root: &Path, app: &Path, cdhash: Option<&str>, forced: bool) -> Result<()> {
+    let mut record = json!({ "installed": app, "cdhash": cdhash });
+    if forced {
+        record["forced"] = json!(true);
+    }
+    std::fs::write(
+        root.join("manager.json"),
+        serde_json::to_string_pretty(&record)?,
+    )?;
+    Ok(())
 }
 
 fn identify(conn: &Conn) -> Result<Caller> {
@@ -93,7 +114,18 @@ fn identify(conn: &Conn) -> Result<Caller> {
             return Ok(Caller::App(info.id));
         }
     }
-    bail!(
+    Err(untrusted(&bundle))
+}
+
+/// Why a caller's app isn't trusted: a downloaded OpenVaffel opened from a
+/// place it can't stay is told to move; anything else is a stranger.
+fn untrusted(bundle: &Path) -> anyhow::Error {
+    if openvaffel_platform::shipped_in(bundle).is_some()
+        && openvaffel_platform::temporary_place(bundle)
+    {
+        return anyhow!(openvaffel_platform::MOVE_TO_APPLICATIONS);
+    }
+    anyhow!(
         "{} is not an app OpenVaffel installed (or it was modified)",
         bundle.display()
     )
@@ -111,22 +143,44 @@ fn allowed(caller: &Caller, op: &str, app: Option<&str>) -> bool {
     }
 }
 
-fn b64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+/// The Explore listing a shared file someone opens is, from the catalog this
+/// Helper fetched lately (for the Explore view), never a new request: opening
+/// a file doesn't contact Explore. A file from Explore opened when no
+/// catalog is at hand installs as a plain shared app (still without full
+/// access), not bound to its listing.
+fn explore_listing(file: &str) -> Option<explore::Entry> {
+    let apps = explore::known()?;
+    explore::listed(&apps, std::path::Path::new(file))
+}
+
+/// Explore's apps as OpenVaffel's Explore view shows them: each listing
+/// with `installed`, and `app`, the id of its newest installed copy here (to
+/// open it), or null. `here` is `make::list`, newest first.
+fn explore_view(apps: Vec<explore::Entry>, here: &[make::AppInfo]) -> Vec<Value> {
+    apps.into_iter()
+        .map(|e| {
+            let app = here
+                .iter()
+                .find(|i| i.installed.is_some() && i.explore.as_ref().is_some_and(|p| p.id == e.id))
+                .map(|i| i.id.clone());
+            let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
+            v["installed"] = json!(app.is_some());
+            v["app"] = json!(app);
+            v
+        })
+        .collect()
+}
+
+/// Opens an installed app with `words` in its change box (none: just
+/// opens it). Words for a window that didn't open are taken back, so they
+/// don't turn up in it some later day.
+fn open_with_words(info: &make::AppInfo, words: &str) -> Result<()> {
+    let app = info
+        .installed
+        .as_ref()
+        .ok_or_else(|| anyhow!("not installed"))?;
+    explore::leave_words(&info.id, words)?;
+    openvaffel_platform::launch(app, false).inspect_err(|_| explore::forget_words(&info.id))
 }
 
 fn yes() -> bool {
@@ -186,6 +240,30 @@ pub enum Request {
         #[serde(default)]
         name: String,
     },
+    /// Explore's apps, each with the id of its copy here, if installed.
+    ExploreList,
+    /// An Explore app's icon (or screenshot) as a `data:` address.
+    ExploreImage {
+        id: String,
+        #[serde(default)]
+        screenshot: bool,
+    },
+    /// Get pressed. `shown`: the listing the sheet showed (installed only
+    /// if the server's still is). `prompt`: words from a link, for the
+    /// app's change box.
+    ExploreInstall {
+        id: String,
+        shown: account::Shown,
+        #[serde(default)]
+        prompt: String,
+    },
+    /// A "Make your own" link from the website (`explore::Link`). A copy
+    /// here, unchanged, opens with the link's words in its change box,
+    /// unsent; otherwise the answer is the listing, for OpenVaffel to show
+    /// with Get. A link alone never installs anything.
+    ExploreLink {
+        link: String,
+    },
     Models {
         provider: String,
         #[serde(default)]
@@ -208,6 +286,27 @@ pub enum Request {
         monthly: f64,
         per_app: f64,
     },
+    /// The account (`core::account`), for OpenVaffel's window only. Whether
+    /// a session is kept here, without asking the server.
+    AccountStatus,
+    /// Mail a sign-in code.
+    SignInStart {
+        email: String,
+    },
+    /// The code: the session is kept in the keychain, never answered.
+    SignInVerify {
+        email: String,
+        code: String,
+    },
+    SetProfile {
+        name: String,
+        handle: String,
+    },
+    SignOut,
+    /// Who, the plan, and about how many builds are left.
+    AccountSummary,
+    /// A checkout for Pro, opened in the default browser.
+    ProCheckout,
 }
 
 impl Request {
@@ -227,10 +326,21 @@ impl Request {
             Request::Settings => "settings",
             Request::SharePeek { .. } => "share_peek",
             Request::ShareInstall { .. } => "share_install",
+            Request::ExploreList => "explore_list",
+            Request::ExploreImage { .. } => "explore_image",
+            Request::ExploreInstall { .. } => "explore_install",
+            Request::ExploreLink { .. } => "explore_link",
             Request::Models { .. } => "models",
             Request::Connect { .. } => "connect",
             Request::SettingsSet { .. } => "settings_set",
             Request::LimitsSet { .. } => "limits_set",
+            Request::AccountStatus => "account_status",
+            Request::SignInStart { .. } => "sign_in_start",
+            Request::SignInVerify { .. } => "sign_in_verify",
+            Request::SetProfile { .. } => "set_profile",
+            Request::SignOut => "sign_out",
+            Request::AccountSummary => "account_summary",
+            Request::ProCheckout => "pro_checkout",
         }
     }
 
@@ -302,7 +412,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             let apps: Vec<Value> = make::list()?
                 .into_iter()
                 .map(|i| {
-                    let icon = std::fs::read(paths::apps().join(&i.id).join("icon.png")).ok().map(|b| format!("data:image/png;base64,{}", b64(&b)));
+                    let icon = std::fs::read(paths::apps().join(&i.id).join("icon.png")).ok().map(|b| format!("data:image/png;base64,{}", openvaffel_platform::base64(&b)));
                     json!({ "id": i.id, "name": i.name, "model": i.model, "created": i.created, "installed": i.installed, "icon": icon })
                 })
                 .collect();
@@ -317,11 +427,17 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         }
         Request::Settings => {
             let s = model::settings();
-            // Whether a key is set, never the key.
+            let signed_in = account::signed_in(&account::Keychain);
+            // Whether a key is set, never the key. OpenVaffel's own model
+            // has none: it needs a session.
             let providers: Vec<Value> = model::providers()?
                 .into_iter()
                 .map(|(id, p)| {
-                    let has_key = p.key_env.as_ref().map(|v| model::key_for(&id, v).is_some()).unwrap_or(true);
+                    let has_key = if id == account::PROVIDER {
+                        signed_in
+                    } else {
+                        p.key_env.as_ref().map(|v| model::key_for(&id, v).is_some()).unwrap_or(true)
+                    };
                     json!({ "id": id, "name": p.name, "needs_key": p.key_env.is_some(), "has_key": has_key,
                             "base_url": p.base_url, "kind": p.kind, "key_url": p.key_url })
                 })
@@ -334,25 +450,93 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             Ok(
                 json!({ "provider": s.provider, "build_model": s.build_model, "providers": providers, "ready": ready,
                        "first_run": !configured, "monthly_limit": s.monthly_limit, "app_limit": s.app_limit,
-                       "spent_this_month": openvaffel_core::agent::spent_this_month() }),
+                       "spent_this_month": openvaffel_core::agent::spent_this_month(), "signed_in": signed_in }),
             )
         }
         Request::SharePeek { file } => {
             let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
+            // A file Explore lists (got from its page) says so, with the
+            // listing's maker and permissions, never the file's own claims.
+            let listed = explore_listing(&file).map(|e| json!({ "id": e.id, "maker": e.maker, "version": e.version, "powers": e.powers }));
             Ok(
-                json!({ "name": r.name, "made_with": r.made_with, "icon": openvaffel_core::share::icon(&r), "files": openvaffel_core::share::code(&r) }),
+                json!({ "name": r.name, "made_with": r.made_with, "icon": openvaffel_core::share::icon(&r), "files": openvaffel_core::share::code(&r), "explore": listed }),
             )
         }
         Request::ShareInstall { file, name } => {
-            let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
-            let info = openvaffel_core::share::install(&r, &name)?;
+            let info = match explore_listing(&file) {
+                Some(entry) => explore::install_verified(&entry, &std::fs::read(&file)?, &name)?,
+                None => {
+                    let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
+                    openvaffel_core::share::install(&r, &name)?
+                }
+            };
             if let Some(app) = &info.installed {
                 let _ = openvaffel_platform::launch(app, false);
             }
             Ok(json!({ "id": info.id, "name": info.name }))
         }
+        Request::ExploreList => {
+            let (_, apps) = explore::list()?;
+            Ok(json!({ "apps": explore_view(apps, &make::list()?) }))
+        }
+        Request::ExploreImage { id, screenshot } => {
+            let (source, apps) = explore::list()?;
+            let e = apps
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| anyhow!("Explore has no app called {id}"))?;
+            Ok(json!({ "src": explore::image(&source, e, screenshot)? }))
+        }
+        Request::ExploreInstall { id, shown, prompt } => {
+            let words = explore::clean_words(&prompt)?;
+            let server = account::Server::current()?;
+            match account::get_app(
+                &server,
+                &account::Keychain,
+                &id,
+                Some(&shown),
+                explore::install_listed,
+            )? {
+                // The window signs in, then presses Get again.
+                account::Gate::NeedsSignIn => Ok(json!({ "needs_sign_in": true })),
+                // The window shows the listing as it is now, for Get again.
+                account::Gate::Changed(entry) => Ok(json!({
+                    "changed": explore_view(vec![*entry], &make::list()?).pop(),
+                })),
+                account::Gate::Done(info) => {
+                    // Installed either way; the window may still fail to open.
+                    let opened = open_with_words(&info, &words).is_ok();
+                    Ok(json!({ "id": info.id, "name": info.name, "opened": opened }))
+                }
+            }
+        }
+        Request::ExploreLink { link } => {
+            let link = explore::Link::parse(&link)?;
+            match explore::follow(&link)? {
+                explore::Followed::Open(info) => {
+                    open_with_words(&info, &link.prompt)?;
+                    Ok(
+                        json!({ "opened": true, "id": info.id, "name": info.name, "words": !link.prompt.is_empty() }),
+                    )
+                }
+                explore::Followed::Offer(entry) => Ok(json!({
+                    "opened": false,
+                    "listing": explore_view(vec![entry], &make::list()?).pop(),
+                    "prompt": link.prompt,
+                })),
+            }
+        }
         Request::Models { provider, key } => {
             // The ids a provider offers, with this key (or the saved one); never the key itself.
+            if provider == account::PROVIDER {
+                // The tiers this account may use.
+                return Ok(
+                    match account::models(&account::Server::current()?, &account::Keychain)? {
+                        Some(m) => json!({ "models": m }),
+                        None => json!({ "models": [], "message": account::SIGNED_OUT }),
+                    },
+                );
+            }
             let p = model::providers()?
                 .get(&provider)
                 .cloned()
@@ -382,6 +566,25 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             // Try the provider with this key (or the saved one) and model;
             // save both only if it answers.
             let model_id = model_id.trim().to_string();
+            if provider == account::PROVIDER {
+                // No key and no trial request (that would spend a build):
+                // signed in, and a tier this account may use.
+                let offered = account::models(&account::Server::current()?, &account::Keychain)?;
+                let refused = match offered {
+                    None => Some(account::SIGNED_OUT),
+                    Some(m) if m.contains(&model_id) => None,
+                    Some(_) if model_id == account::BEST => Some(account::PRO_ONLY),
+                    Some(_) => Some("OpenVaffel doesn't offer that model."),
+                };
+                if let Some(why) = refused {
+                    return Ok(json!({ "connected": false, "message": why }));
+                }
+                let mut s = model::settings();
+                s.provider = provider;
+                s.build_model = model_id;
+                model::save_settings(&s)?;
+                return Ok(json!({ "connected": true }));
+            }
             let fresh = typed_key(key);
             let p = model::providers()?
                 .get(&provider)
@@ -435,6 +638,47 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             s.app_limit = per_app;
             model::save_settings(&s)?;
             Ok(json!({ "saved": true }))
+        }
+        Request::AccountStatus => {
+            Ok(json!({ "signed_in": account::signed_in(&account::Keychain) }))
+        }
+        Request::SignInStart { email } => {
+            account::start(&account::Server::current()?, &email)?;
+            Ok(json!({ "sent": true }))
+        }
+        Request::SignInVerify { email, code } => {
+            let server = account::Server::current()?;
+            let (a, created) = account::verify(&server, &account::Keychain, &email, &code)?;
+            let mut v = a.view();
+            v["created"] = json!(created);
+            Ok(v)
+        }
+        Request::SetProfile { name, handle } => {
+            let server = account::Server::current()?;
+            Ok(account::set_profile(&server, &account::Keychain, &name, &handle)?.view())
+        }
+        Request::SignOut => {
+            let had = account::Keychain.get().is_some();
+            let revoked = account::sign_out(&account::Server::current()?, &account::Keychain);
+            // Forgotten here either way; said plainly when the server wasn't told.
+            let note = (had && !revoked).then_some(account::SIGNED_OUT_HERE);
+            Ok(json!({
+                "signed_in": account::Keychain.get().is_some(),
+                "revoked": revoked,
+                "note": note,
+            }))
+        }
+        Request::AccountSummary => {
+            let server = account::Server::current()?;
+            Ok(match account::summary(&server, &account::Keychain)? {
+                Some(a) => a.view(),
+                None => json!({ "signed_in": false }),
+            })
+        }
+        Request::ProCheckout => {
+            let url = account::checkout(&account::Server::current()?, &account::Keychain)?;
+            openvaffel_platform::open_url(&url);
+            Ok(json!({ "url": url }))
         }
     }
 }
@@ -537,6 +781,16 @@ fn read_request(conn: &Conn) -> Result<Option<String>> {
 }
 
 pub fn serve() -> Result<()> {
+    // A downloaded OpenVaffel opened from the disk image or a translocated
+    // copy never serves: the real Helper keeps running, and its window says
+    // to move it.
+    let shipped = openvaffel_platform::shipped();
+    if shipped
+        .as_ref()
+        .is_some_and(|s| openvaffel_platform::temporary_place(&s.app))
+    {
+        bail!(openvaffel_platform::MOVE_TO_APPLICATIONS);
+    }
     let listener = match Listener::bind(&paths::root()) {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => bail!("a Helper is already running"),
         r => r.context("opening the Helper's socket")?,
@@ -549,6 +803,13 @@ pub fn serve() -> Result<()> {
         exe,
         pid: std::process::id(),
     };
+    // A downloaded OpenVaffel is the manager wherever it is now (moved, or
+    // updated in place), before its window's first request is answered.
+    if let Some(shipped) = &shipped {
+        if let Err(e) = crate::own_shipped(&paths::root(), shipped, false) {
+            eprintln!("{e}");
+        }
+    }
     let helper = Arc::new(Shared {
         listener,
         me,
@@ -687,6 +948,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_downloaded_openvaffel_in_a_temporary_place_is_told_to_move() {
+        let tmp = std::env::temp_dir().join(format!("ov-untrusted-{}", std::process::id()));
+        let app = tmp.join("AppTranslocation/0A1B/d/OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        // Not a downloaded OpenVaffel (no Helper): a stranger, wherever it is.
+        assert!(untrusted(&app).to_string().contains("is not an app"));
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        assert_eq!(
+            untrusted(&app).to_string(),
+            openvaffel_platform::MOVE_TO_APPLICATIONS
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn requests_are_read_into_their_shapes() {
         let r: Request =
             serde_json::from_value(json!({ "op": "restore", "app": "plants", "version": 3 }))
@@ -702,11 +979,66 @@ mod tests {
             panic!()
         };
         assert_eq!(typed_key(key), None);
+        // A link from the website is read by the Helper, not the window.
+        let r: Request = serde_json::from_value(
+            json!({ "op": "explore_link", "link": "openvaffel://explore/a" }),
+        )
+        .unwrap();
+        assert_eq!((r.op(), r.app()), ("explore_link", None));
+        assert!(!allowed(&Caller::App("a".into()), r.op(), None));
+        // Get, with or without a link's words.
+        let shown = json!({ "version": 1, "sha256": "ab", "powers": [] });
+        let r: Request =
+            serde_json::from_value(json!({ "op": "explore_install", "id": "a", "shown": shown }))
+                .unwrap();
+        assert!(matches!(&r, Request::ExploreInstall { prompt, .. } if prompt.is_empty()));
+        // Never without what the sheet showed.
+        assert!(
+            serde_json::from_value::<Request>(json!({ "op": "explore_install", "id": "a" }))
+                .is_err()
+        );
         // Missing fields and unknown ops are refused before anything runs.
         assert!(
             serde_json::from_value::<Request>(json!({ "op": "restore", "app": "plants" })).is_err()
         );
         assert!(serde_json::from_value::<Request>(json!({ "op": "format_disk" })).is_err());
+    }
+
+    #[test]
+    fn the_explore_view_finds_each_listings_installed_copy() {
+        let entry = |id: &str| -> explore::Entry {
+            serde_json::from_value(json!({ "id": id, "name": id, "tagline": "", "category": "", "maker": "",
+                "licence": "MIT", "version": 1, "published": "", "powers": [], "file": "", "sha256": "",
+                "size": 0, "icon": "", "screenshot": "" }))
+            .unwrap()
+        };
+        let here = |id: &str, from: &str, installed: bool| -> make::AppInfo {
+            serde_json::from_value(
+                json!({ "id": id, "name": id, "provider": "", "model": "", "created": 0,
+                "installed": installed.then_some("/Applications/x.app"),
+                "explore": { "id": from, "version": 1, "sha256": "", "powers": [], "code": "" } }),
+            )
+            .unwrap()
+        };
+        // Newest first: the newest installed copy is the one to open; a copy
+        // not installed (or from another listing) doesn't count.
+        let v = explore_view(
+            vec![entry("tally"), entry("oslo-weather")],
+            &[
+                here("tally-3", "tally", false),
+                here("tally-2", "tally", true),
+                here("tally", "tally", true),
+            ],
+        );
+        assert_eq!(
+            (&v[0]["app"], &v[0]["installed"]),
+            (&json!("tally-2"), &json!(true))
+        );
+        assert_eq!(
+            (&v[1]["app"], &v[1]["installed"]),
+            (&Value::Null, &json!(false))
+        );
+        assert_eq!(v[1]["id"], "oslo-weather");
     }
 
     #[test]
@@ -731,11 +1063,27 @@ mod tests {
     }
 
     #[test]
-    fn base64_matches_the_standard() {
-        assert_eq!(b64(b""), "");
-        assert_eq!(b64(b"f"), "Zg==");
-        assert_eq!(b64(b"fo"), "Zm8=");
-        assert_eq!(b64(b"foo"), "Zm9v");
-        assert_eq!(b64(b"foobar"), "Zm9vYmFy");
+    fn only_openvaffels_window_may_use_the_account() {
+        let ops = [
+            json!({ "op": "account_status" }),
+            json!({ "op": "sign_in_start", "email": "a@b.co" }),
+            json!({ "op": "sign_in_verify", "email": "a@b.co", "code": "123456" }),
+            json!({ "op": "set_profile", "name": "Ada", "handle": "ada" }),
+            json!({ "op": "sign_out" }),
+            json!({ "op": "account_summary" }),
+            json!({ "op": "pro_checkout" }),
+            json!({ "op": "explore_install", "id": "plants", "shown": { "version": 1, "sha256": "ab", "powers": [] } }),
+        ];
+        let app = Caller::App("plants".into());
+        for req in ops {
+            let r: Request = serde_json::from_value(req.clone()).unwrap();
+            assert_eq!(r.op(), req["op"], "{req}");
+            assert!(!allowed(&app, r.op(), r.app()), "{req}");
+            assert!(allowed(&Caller::Manager, r.op(), r.app()), "{req}");
+            // Refused before anything runs (no keychain, no server).
+            let say = |_: &str| {};
+            let e = handle(&app, &req, &make::Events::lines(&say)).unwrap_err();
+            assert_eq!(e.to_string(), format!("not allowed: {}", r.op()));
+        }
     }
 }

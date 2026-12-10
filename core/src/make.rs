@@ -31,6 +31,10 @@ pub struct AppInfo {
     /// Came from someone else as a shared file: it can never get full access.
     #[serde(default)]
     pub shared: bool,
+    /// Installed from Explore: which listing, as the catalog said
+    /// (`explore::Origin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explore: Option<crate::explore::Origin>,
 }
 
 impl AppInfo {
@@ -104,6 +108,20 @@ pub(crate) fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// The UTC day of a time in seconds, as `YYYY-MM-DD` (civil from days).
+pub(crate) fn day_of(t: u64) -> String {
+    let z = (t / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y}-{m:02}-{d:02}")
 }
 
 fn slug(name: &str) -> String {
@@ -241,6 +259,7 @@ pub fn install_draft(dir: &Path, name: &str) -> Result<AppInfo> {
         cdhash: None,
         runner: None,
         shared: false,
+        explore: None,
     };
     let app = install::install(&folder, &id, name, &svg)?;
     info.set_installed(app);
@@ -474,7 +493,7 @@ fn put_back(folder: &Path, dir: &Path) -> Result<()> {
 }
 
 /// Writes a file whole or not at all, so an open window never loads half of it.
-fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
@@ -482,8 +501,9 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 }
 
 /// A private place to try a new version: the new file and a copy of the data,
-/// so the load check sees real data while the live app (maybe open) is
-/// untouched. Removed when dropped, also when a model call fails midway.
+/// so the load check sees the app's state while the live app (maybe open) is
+/// untouched (whether the check may show it: `check::seed`). Removed when
+/// dropped, also when a model call fails midway.
 struct Stage(PathBuf);
 
 impl Stage {
@@ -616,7 +636,10 @@ pub fn check_folder(folder: &Path) -> Result<Vec<String>> {
     let html = std::fs::read_to_string(folder.join("app/index.html")).unwrap_or_default();
     let mut problems = extract::static_problems(&html);
     if problems.is_empty() {
-        problems.extend(check::run(folder)?.problems());
+        // The problems go to a chat client whose model may be anywhere, so
+        // the check never shows real saved data (`check::seed`).
+        let seed = check::seed(folder, false)?;
+        problems.extend(check::run(folder, seed.as_deref())?.problems());
     }
     Ok(problems)
 }
@@ -641,6 +664,7 @@ pub fn create_from(html: &str, svg: Option<&str>, source: &str) -> Result<Outcom
         cdhash: None,
         runner: None,
         shared: false,
+        explore: None,
     };
     if !problems.is_empty() {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -703,29 +727,8 @@ pub fn format_spec() -> &'static str {
 
 // ---- The internet switch (read by the Runner, `runner/src/powers/net.rs`) ----
 
-/// The version an answer belongs to, worked out exactly as the Runner does:
-/// a change being tried is its own version (when `.pending` was made), else
-/// the saved version's time, else "first".
-pub fn version_key(folder: &Path) -> String {
-    let pending = folder.join(".pending");
-    if pending.join("app/index.html").exists() {
-        let made = std::fs::metadata(&pending)
-            .and_then(|m| m.created().or_else(|_| m.modified()))
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        return format!("pending-{made}");
-    }
-    saved_key(folder)
-}
-
-fn saved_key(folder: &Path) -> String {
-    std::fs::read_to_string(folder.join("version.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("t").map(|t| t.to_string()))
-        .unwrap_or_else(|| "first".into())
-}
+/// The version an answer belongs to: the same functions the Runner uses.
+pub use openvaffel_platform::{saved_version_key as saved_key, version_key};
 
 fn read_net(folder: &Path) -> Option<Value> {
     std::fs::read_to_string(folder.join("permissions.json"))
@@ -928,6 +931,7 @@ mod tests {
             cdhash: None,
             runner: runner.map(str::to_string),
             shared: false,
+            explore: None,
         };
         assert!(stale(&app(Some(&copy), Some("old")), Some("new")));
         // Made before copies recorded their key: brought up to date once.
@@ -966,6 +970,7 @@ mod tests {
             cdhash: None,
             runner: None,
             shared: false,
+            explore: None,
         };
         write_info(&folder, &info).unwrap();
         let html = |n: usize| format!("<html>v{n}</html>");

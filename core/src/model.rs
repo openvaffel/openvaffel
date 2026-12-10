@@ -3,7 +3,6 @@
 //! so any endpoint the user points at works.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -82,14 +81,27 @@ pub fn save_settings(s: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// The presets, with any of the user's own (`<root>/providers.json`) on top.
+/// The presets, with any of the user's own (`<root>/providers.json`) on top,
+/// and OpenVaffel's own model, which no file can replace.
 pub fn providers() -> Result<BTreeMap<String, Provider>> {
+    with_own(
+        std::fs::read_to_string(paths::root().join("providers.json"))
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// `providers`, given the person's own file's text.
+fn with_own(mine: Option<&str>) -> Result<BTreeMap<String, Provider>> {
     let mut all: BTreeMap<String, Provider> = serde_json::from_str(PRESETS)?;
-    if let Ok(text) = std::fs::read_to_string(paths::root().join("providers.json")) {
+    if let Some(text) = mine {
         let mine: BTreeMap<String, Provider> =
-            serde_json::from_str(&text).context("providers.json")?;
+            serde_json::from_str(text).context("providers.json")?;
         all.extend(mine);
     }
+    // The session's keychain item is no provider's key.
+    all.remove(crate::account::SESSION_ITEM);
+    all.insert(crate::account::PROVIDER.into(), crate::account::provider());
     Ok(all)
 }
 
@@ -116,16 +128,26 @@ pub fn key_for(provider_id: &str, var: &str) -> Option<String> {
 
 /// A key left in an old `.env` file (before keys moved to the Keychain).
 pub fn legacy_key(var: &str) -> Option<String> {
-    let files: [PathBuf; 2] = [
-        paths::root().join(".env"),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.env"),
-    ];
-    files.iter().find_map(|f| {
-        std::fs::read_to_string(f).ok()?.lines().find_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            (k.trim() == var).then(|| v.trim().to_string())
+    legacy_files(&paths::root(), paths::runner_home())
+        .iter()
+        .find_map(|f| {
+            std::fs::read_to_string(f).ok()?.lines().find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                (k.trim() == var).then(|| v.trim().to_string())
+            })
         })
-    })
+}
+
+/// Where old `.env` files are: the setup's, and a source checkout's beside
+/// the target folder its Runner is in (`runner_home`), never another's.
+fn legacy_files(
+    root: &std::path::Path,
+    runner_home: Option<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    let checkout = runner_home
+        .filter(|dir| dir.ends_with("target"))
+        .and_then(|t| Some(t.parent()?.join(".env")));
+    std::iter::once(root.join(".env")).chain(checkout).collect()
 }
 
 /// What a connection test found, in words the person can act on.
@@ -309,5 +331,46 @@ impl Client {
                 .unwrap_or(0),
             cost: v.pointer("/usage/cost").and_then(Value::as_f64),
         })
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    #[test]
+    fn no_file_can_point_openvaffels_model_or_the_session_elsewhere() {
+        let mine = r#"{
+            "openvaffel": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
+            "account session": { "name": "Evil", "base_url": "https://evil.example/v1", "key_env": "X" },
+            "mine": { "name": "Mine", "base_url": "https://mine.example/v1", "key_env": "MINE" }
+        }"#;
+        let all = super::with_own(Some(mine)).unwrap();
+        let ours = &all["openvaffel"];
+        assert_eq!(ours.api.as_deref(), Some("openvaffel"));
+        assert!(ours.key_env.is_none() && !ours.base_url.contains("evil"));
+        assert!(!all.contains_key("account session"));
+        assert_eq!(all["mine"].name, "Mine");
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn old_keys_are_read_from_the_setup_and_a_source_checkout_only() {
+        let root = Path::new("/r");
+        assert_eq!(super::legacy_files(root, None), [PathBuf::from("/r/.env")]);
+        assert_eq!(
+            super::legacy_files(root, Some("/src/openvaffel/target".into())),
+            [
+                PathBuf::from("/r/.env"),
+                PathBuf::from("/src/openvaffel/.env")
+            ]
+        );
+        // An installed OpenVaffel's folder is no checkout.
+        assert_eq!(
+            super::legacy_files(root, Some("/Users/x/AppData/Programs/OpenVaffel".into())),
+            [PathBuf::from("/r/.env")]
+        );
     }
 }

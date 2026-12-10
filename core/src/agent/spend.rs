@@ -60,15 +60,7 @@ pub(super) fn ledger_path() -> PathBuf {
 
 /// "2026-11" for a Unix time, in UTC (civil-from-days, Howard Hinnant).
 pub(super) fn month_of(t: u64) -> String {
-    let z = (t / 86_400) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y}-{m:02}")
+    crate::make::day_of(t)[..7].to_string()
 }
 
 /// What was spent this calendar month, from the per-step log. A log that

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 
+use crate::explore::{MAX_ATTRIBUTES, MAX_DECLARATIONS, MAX_ICON, MAX_VALUE};
+
 use crate::paths;
 
 /// `com.openvaffel.<slug>`: stable for the app's folder, so reinstalling keeps
@@ -43,12 +45,134 @@ fn is_old_id_of(id: &str, app_id: &str) -> bool {
         .is_some_and(|rest| rest == app_id || rest.ends_with(&format!(".{app_id}")))
 }
 
+/// Whether `svg` may be handed to an XML reader at all, within the limits
+/// the account server holds icons to (`explore::MAX_ICON` and the rest):
+/// at most `MAX_ICON` bytes, no entity declarations, no document type with
+/// declarations of its own, at most `MAX_ATTRIBUTES` attributes on any
+/// element, `MAX_DECLARATIONS` namespace declarations in all, and values of
+/// at most `MAX_VALUE` (pictures and namespaces are measured exactly by
+/// `icon_is_inert`). One pass over the text: comments, CDATA and processing
+/// instructions are skipped whole, and in a tag each `=` outside quotes
+/// starts an attribute. Every parse of an icon is behind this. (The XML
+/// reader checks each attribute against the others first, so thousands on
+/// one element would take minutes.)
+pub fn icon_parsable(svg: &str) -> bool {
+    // Entities are declared only so; an icon needs none.
+    if svg.len() as u64 > MAX_ICON || svg.contains("<!ENTITY") {
+        return false;
+    }
+    let b = svg.as_bytes();
+    let find = |from: usize, end: &str| {
+        svg.get(from..)
+            .and_then(|rest| rest.find(end))
+            .map(|k| from + k + end.len())
+    };
+    let (mut i, mut declarations) = (0, 0usize);
+    while let Some(k) = svg[i..].find('<') {
+        let at = i + k;
+        let rest = &svg[at..];
+        let skipped = if rest.starts_with("<!--") {
+            find(at + 4, "-->")
+        } else if rest.starts_with("<![CDATA[") {
+            find(at + 9, "]]>")
+        } else if rest.starts_with("<?") {
+            find(at + 2, "?>")
+        } else if rest.starts_with("<!") {
+            // <!DOCTYPE …>: only without its own declarations ([…]), to
+            // its `>`, quoted names taken whole (they may hold a `>`).
+            let mut quote = None;
+            let mut end = None;
+            for (k, c) in rest.bytes().enumerate().skip(2) {
+                match quote {
+                    Some(q) if c == q => quote = None,
+                    Some(_) => {}
+                    None => match c {
+                        b'"' | b'\'' => quote = Some(c),
+                        b'[' => return false,
+                        b'>' => {
+                            end = Some(at + k + 1);
+                            break;
+                        }
+                        _ => {}
+                    },
+                }
+            }
+            end
+        } else {
+            // An element's tag: to its `>`, quoted values taken whole.
+            let (mut j, mut attributes) = (at + 1, 0usize);
+            loop {
+                let Some(&c) = b.get(j) else { break Some(j) };
+                match c {
+                    b'"' | b'\'' => {
+                        let Some(close) = svg[j + 1..].find(c as char).map(|k| j + 1 + k) else {
+                            break None;
+                        };
+                        let value = &svg[j + 1..close];
+                        // Pictures and namespaces are measured by `icon_is_inert`.
+                        if value.encode_utf16().count() > MAX_VALUE
+                            && !value.starts_with("data:image/")
+                            && !is_declaration(name_before(b, at, j))
+                        {
+                            return false;
+                        }
+                        j = close + 1;
+                    }
+                    b'=' => {
+                        attributes += 1;
+                        if attributes > MAX_ATTRIBUTES {
+                            return false;
+                        }
+                        if is_declaration(name_before(b, at, j)) {
+                            declarations += 1;
+                            if declarations > MAX_DECLARATIONS {
+                                return false;
+                            }
+                        }
+                        j += 1;
+                    }
+                    b'>' => break Some(j + 1),
+                    _ => j += 1,
+                }
+            }
+        };
+        let Some(next) = skipped else {
+            return false;
+        };
+        i = next;
+    }
+    true
+}
+
+/// The attribute name just before position `end` of a tag starting at
+/// `start` (the `=` or the value's opening quote), spaces around it skipped.
+fn name_before(b: &[u8], start: usize, end: usize) -> &[u8] {
+    let mut k = end;
+    // Back over the `=` and spaces, when called at the quote.
+    while k > start && (b[k - 1].is_ascii_whitespace() || b[k - 1] == b'=') {
+        k -= 1;
+    }
+    let stop = k;
+    while k > start && !b[k - 1].is_ascii_whitespace() && !matches!(b[k - 1], b'<' | b'"' | b'\'') {
+        k -= 1;
+    }
+    &b[k..stop]
+}
+
+/// Whether an attribute name declares a namespace (`xmlns`, `xmlns:x`).
+fn is_declaration(name: &[u8]) -> bool {
+    name == b"xmlns" || name.starts_with(b"xmlns:")
+}
+
 /// The icon as macOS draws app icons: the artwork inside the system's rounded
 /// shape (a superellipse, 824 of 1024 points, centred) with a soft shadow,
 /// so every app sits in the Dock like any other Mac app. The model draws
 /// square artwork edge to edge; the shape is ours.
 pub fn shaped(svg: &str, px: u32) -> Result<resvg::tiny_skia::Pixmap> {
     use resvg::tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
+    if !icon_parsable(svg) {
+        bail!("the icon is too big to draw");
+    }
     let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
         .context("reading the icon")?;
     let u = px as f32 / 1024.0;
@@ -223,30 +347,17 @@ fn helper() -> Option<PathBuf> {
         .map(|exe| paths::helper_exe(&exe))
 }
 
-/// Apps opened from the Finder or Start menu get no environment, so a
-/// non-default setup (a test root) travels in the copy and on to the Helper
-/// it starts.
-fn carried_env() -> Vec<(String, String)> {
-    openvaffel_platform::CARRIED_ENV
-        .iter()
-        .filter_map(|var| {
-            let name = var.strip_prefix("OPENVAFFEL_")?;
-            Some((var.to_string(), openvaffel_platform::names::env(name)?))
-        })
-        .collect()
-}
-
 /// What a copy installed now is made from: the Runner's program (its bytes),
 /// the Helper it points at and the settings it carries. A copy whose
 /// recorded key differs is out of date (an update brought a new Runner, or
 /// OpenVaffel now runs from another folder). None when the Runner is missing.
 pub fn copy_key() -> Option<String> {
-    let runner = openvaffel_platform::file_sha256(&paths::runner_exe())?;
+    let runner = openvaffel_platform::file_sha256(&paths::runner_exe().ok()?)?;
     let helper = helper().map(|h| h.to_string_lossy().into_owned());
     let made_from = serde_json::json!({
         "runner": runner,
         "helper": helper,
-        "env": carried_env(),
+        "env": openvaffel_platform::carried_env(),
     });
     Some(openvaffel_platform::sha256(
         made_from.to_string().as_bytes(),
@@ -266,7 +377,7 @@ pub fn install_as(
     svg: &str,
     manager: bool,
 ) -> Result<PathBuf> {
-    let runner = paths::runner_bundle();
+    let runner = paths::runner_bundle()?;
     if !runner.exists() {
         bail!(
             "no Runner at {} (build it first: see the README)",
@@ -277,8 +388,7 @@ pub fn install_as(
     std::fs::create_dir_all(&dest_dir)?;
     let safe_name = clean_name(name);
     let app = openvaffel_platform::install_path(&dest_dir, &safe_name);
-    // Only ever replace this app's own copy, never another app of that name.
-    if app.exists() && !owned_by(&app, folder) {
+    if app.exists() && !may_replace(&app, folder) {
         bail!("An app called \u{201c}{safe_name}\u{201d} is already installed");
     }
     // The model's icon, or a plain one when it won't draw.
@@ -292,8 +402,11 @@ pub fn install_as(
         name: safe_name.clone(),
         id: id_for(&app, folder, app_id),
         helper: helper(),
+        helper_team: helper().and_then(|h| openvaffel_platform::signing_team(&h)),
         manager,
-        env: carried_env(),
+        // Apps opened from the Finder get no environment, so a non-default
+        // setup (a test root) travels in the copy, on to the Helper it starts.
+        env: openvaffel_platform::carried_env(),
     };
     let icon = |px: u32| -> Result<Vec<u8>> { Ok(shaped(&svg, px)?.encode_png()?) };
     openvaffel_platform::make_copy(&runner, &app, &who, &icon)?;
@@ -301,9 +414,106 @@ pub fn install_as(
     Ok(app)
 }
 
+/// Whether installing the app kept in `folder` may replace what is at
+/// `app`: only its own copy, never another app of that name, and never a
+/// downloaded OpenVaffel (it is sealed, and may be running).
+fn may_replace(app: &Path, folder: &Path) -> bool {
+    owned_by(app, folder) && openvaffel_platform::shipped_in(app).is_none()
+}
+
+/// OpenVaffel.app as it is downloaded, before scripts/release_mac.sh puts
+/// the Helper and the Runner inside it and signs it: the manager made from
+/// `runner` with no setup written in, as it finds the person's own when it
+/// runs.
+pub fn ship(runner: &Path, dest: &Path, svg: &str) -> Result<()> {
+    let icon = |px: u32| -> Result<Vec<u8>> { Ok(shaped(svg, px)?.encode_png()?) };
+    openvaffel_platform::make_copy(runner, dest, &shipped_identity(), &icon)
+}
+
+/// The downloaded OpenVaffel's identity: the manager, with no folder, no
+/// Helper and no settings (it finds them where it runs).
+fn shipped_identity() -> openvaffel_platform::Identity {
+    openvaffel_platform::Identity {
+        name: "OpenVaffel".into(),
+        id: bundle_id("manager"),
+        manager: true,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An icon too big, or with too many attributes on one element, is
+    /// refused at once, before any XML reader sees it (one with 20,000
+    /// attributes took minutes to read); an ordinary one still draws.
+    #[test]
+    fn a_huge_icon_is_refused_at_once() {
+        let attrs = |n: usize| (0..n).map(|i| format!(" a{i}=\"x>y\"")).collect::<String>();
+        let many = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"{}/>",
+            attrs(20_000)
+        );
+        assert!((many.len() as u64) < MAX_ICON);
+        let big = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!--{}--></svg>",
+            "x".repeat(MAX_ICON as usize)
+        );
+        let start = std::time::Instant::now();
+        for svg in [&many, &big] {
+            assert!(!icon_parsable(svg));
+            assert!(shaped(svg, 64).is_err());
+            assert!(!crate::explore::icon_is_inert(svg));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // Many attributes spread over many elements are fine.
+        let spread = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1024 1024\">{}</svg>",
+            "<rect x=\"1\" y=\"1\" width=\"9\" height=\"9\"/>".repeat(500)
+        );
+        assert!(icon_parsable(&spread));
+        assert!(shaped(&spread, 64).is_ok());
+        // The server's limits: 64 attributes on an element (the namespace
+        // one counted), 16 namespace declarations, values of 16 KiB.
+        let svg_ns = "xmlns=\"http://www.w3.org/2000/svg\"";
+        assert!(icon_parsable(&format!("<svg {svg_ns}{}/>", attrs(63))));
+        assert!(!icon_parsable(&format!("<svg {svg_ns}{}/>", attrs(64))));
+        let ns = |n: usize| {
+            (0..n)
+                .map(|i| format!(" xmlns:n{i} = 'u{i}'"))
+                .collect::<String>()
+        };
+        assert!(icon_parsable(&format!("<svg {svg_ns}{}/>", ns(15))));
+        assert!(!icon_parsable(&format!(
+            "<svg><g {svg_ns}{}/></svg>",
+            ns(16)
+        )));
+        let value = |n: usize| format!("<svg {svg_ns}><path d=\"{}\"/></svg>", "M".repeat(n));
+        assert!(icon_parsable(&value(MAX_VALUE)));
+        assert!(!icon_parsable(&value(MAX_VALUE + 1)));
+        assert!(!crate::explore::icon_is_inert(&value(MAX_VALUE + 1)));
+        // Comments, CDATA and declarations can't hide an element's
+        // attributes from the count, and entities aren't read at all.
+        for hidden in [
+            format!("<!-- ' --><svg{}/><!-- ' -->", attrs(300)),
+            format!("<svg><![CDATA[ \" ]]><g{}/><!-- \" --></svg>", attrs(300)),
+            format!("<?x ' ?><svg{}/>", attrs(300)),
+            "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>".to_string(),
+            format!(
+                "<!DOCTYPE svg SYSTEM \"a>\" [<!ENTITY e \"<g{}/>\">]><svg>&e;</svg>",
+                attrs(300).replace('"', "'")
+            ),
+            "<!DOCTYPE svg SYSTEM \"a>[\"><svg/><!ENTITY e \"x\">".to_string(),
+            "<svg><!-- never closed".to_string(),
+        ] {
+            assert!(!icon_parsable(&hidden), "{hidden}");
+        }
+        assert!(icon_parsable(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+             \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg><!-- a=b --><g a=\"1\"/></svg>"
+        ));
+    }
 
     #[test]
     fn names_lose_path_and_invisible_characters() {
@@ -340,6 +550,40 @@ mod tests {
         // Not an OpenVaffel app at all.
         assert!(!owned_by(&tmp.join("Nope.app"), Path::new("/x/apps/mine")));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// An install never replaces a downloaded OpenVaffel, even one that
+    /// reads as this setup's manager.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_install_never_replaces_a_downloaded_openvaffel() {
+        let tmp = std::env::temp_dir().join(format!("ov-replace-{}", std::process::id()));
+        let app = tmp.join("OpenVaffel.app");
+        let helpers = app.join("Contents/Helpers");
+        std::fs::create_dir_all(helpers.join("Runner.app")).unwrap();
+        let folder = tmp.join("apps/manager");
+        let mut d = plist::Dictionary::new();
+        d.insert(
+            "OAAppFolder".into(),
+            plist::Value::String(folder.to_string_lossy().into_owned()),
+        );
+        plist::Value::Dictionary(d)
+            .to_file_xml(app.join("Contents/Info.plist"))
+            .unwrap();
+        assert!(may_replace(&app, &folder));
+        std::fs::write(helpers.join("openvaffel"), "").unwrap();
+        assert!(!may_replace(&app, &folder));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_downloaded_openvaffel_carries_no_setup() {
+        let who = shipped_identity();
+        assert!(who.manager);
+        assert_eq!(who.name, "OpenVaffel");
+        assert!(who.id.ends_with("manager"));
+        assert_eq!(who.folder, PathBuf::new());
+        assert_eq!((who.helper, who.env), (None, vec![]));
     }
 
     #[test]

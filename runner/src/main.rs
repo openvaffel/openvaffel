@@ -79,24 +79,53 @@ use serve::*;
 use talk::*;
 pub(crate) use who::{Draft, Who};
 
-/// `.vaffel` files (or `.openas`, from before the rename) named on a command
-/// line (how Windows opens a shared app with OpenVaffel).
 /// A shared app's file: `.vaffel`, or `.openas` from before the rename.
 fn is_shared_file(p: &std::path::Path) -> bool {
     p.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("vaffel") || x.eq_ignore_ascii_case("openas"))
 }
 
+/// A link to OpenVaffel (`openvaffel://…`, from the website). Only its
+/// scheme and size are looked at here; the Helper reads the rest.
+fn is_link(s: &str) -> bool {
+    let scheme = openvaffel_platform::names::LINK_SCHEME;
+    s.len() <= 16 << 10
+        && s.get(..scheme.len() + 1)
+            .is_some_and(|p| p.eq_ignore_ascii_case(&format!("{scheme}:")))
+}
+
+/// Shared files and links named on a command line (how Windows opens them
+/// with OpenVaffel). A link comes alone, as the first argument; anything
+/// after it is the link's, not more to open. Files on other machines
+/// (`\\server\share`) are never opened.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn shared_files(args: &[String]) -> Vec<String> {
+    if let Some(link) = args.get(1).filter(|a| is_link(a)) {
+        return vec![link.clone()];
+    }
     args.iter()
         .skip(1)
-        .filter(|a| is_shared_file(std::path::Path::new(a)) && std::path::Path::new(a).is_file())
+        .filter(|a| {
+            let p = std::path::Path::new(a);
+            !remote_path(a) && is_shared_file(p) && p.is_file()
+        })
         .cloned()
         .collect()
 }
 
-/// Shared files arrived: the home window shows them.
+/// Whether a path names another machine's file (`\\server\share`,
+/// `//server/share`, `\\?\UNC\server`) or a device (`\\.\`), with either
+/// kind of slash. A local long path (`\\?\C:\…`) is not.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remote_path(a: &str) -> bool {
+    let n = a.replace('\\', "/").to_ascii_lowercase();
+    match n.strip_prefix("//?/") {
+        Some(rest) => rest.starts_with("unc/"),
+        None => n.starts_with("//"),
+    }
+}
+
+/// Shared files or links arrived: the home window shows them.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn take_shared(app: &tauri::AppHandle, files: Vec<String>) {
     if files.is_empty() || !app.state::<App>().manager {
@@ -124,13 +153,29 @@ fn main() {
         snap::run(&args[2..], context);
     }
     let me = which_app();
+    // The Helper as it is now (OpenVaffel may have moved since this copy was made).
+    powers::files::close_own_code(helper::helper_path(&me).as_deref());
     // Windows: the process is this app on the taskbar (its shortcut's id).
     if let Some(id) = &me.id {
         openvaffel_platform::adopt_identity(id);
     }
     let checking = me.check.clone();
     let manager = me.manager;
-    let store = load_store(&me.folder, checking.is_none());
+    let store = if checking.is_some() {
+        // The Helper names the data to check with when the saved data
+        // mustn't be shown (core's `check::seed`).
+        let given = args
+            .windows(2)
+            .find(|w| w[0] == "--seed")
+            .map(|w| std::path::PathBuf::from(&w[1]));
+        let online = openvaffel_platform::network_switch(&me.folder);
+        app::check_store(
+            &me.folder,
+            &snap::seed(&me.folder, online, given.as_deref()),
+        )
+    } else {
+        load_store(&me.folder, true)
+    };
     let root_dir = me.folder.join("app");
     let folder = me.folder.clone();
     let index = root_dir.join("index.html");
@@ -212,7 +257,7 @@ fn main() {
             "share" => {
                 // One file with the app's code and icon (never its data), shown in Finder.
                 let me = app.state::<App>();
-                let (Some(helper), id, env) = (me.helper.clone(), me.app_id(), me.env.clone()) else { return };
+                let (Some(helper), id, env) = (helper::helper_path(&me), me.app_id(), me.env.clone()) else { return };
                 std::thread::spawn(move || {
                     let out = std::process::Command::new(&helper).arg("share").arg(&id).envs(env).output();
                     match out {
@@ -228,7 +273,8 @@ fn main() {
                 // Only the person, from the app's own menu, changes this
                 // (for the code that runs now, like an answer to the ask).
                 let me = app.state::<App>();
-                let on = !online(&me);
+                // An Explore app goes online only if its listing says so.
+                let on = !online(&me) && powers::listed(&me.folder, "internet");
                 let _ = set_net(&me.folder, on);
                 powers::apply(app, on);
             }
@@ -287,9 +333,11 @@ fn main() {
             macro_rules! wire {
                 ($b:expr) => {{
                     let (net_nav, net_win, net_load, dl) = (net_nav.clone(), net_win.clone(), net_nav.clone(), dl.clone());
-                    // The first page, too, starts with no peer connections.
+                    // The first page, too, starts with no peer connections. A
+                    // check's store is its own and kept nowhere (incognito: this
+                    // configuration, not the builder's flag, decides that here).
                     #[cfg(target_os = "macos")]
-                    let b = match powers::no_peers_config(false, online(&net_load)) {
+                    let b = match powers::no_peers_config(checking.is_some(), online(&net_load)) {
                         Some(c) => $b.with_webview_configuration(c),
                         None => $b,
                     };
@@ -359,7 +407,9 @@ fn main() {
             }
             b = if manager { b.initialization_script(oa_bridge("OpenVaffel")) } else { b.initialization_script(bridge()) };
             if let Some(report) = checking.clone() {
-                b = b.initialization_script(CHECK).initialization_script(FRAMES).visible(false).focused(false).skip_taskbar(true);
+                // Incognito: nothing the page stores outlives the check (no data carried
+                // from one check, or app, into the next). On macOS `wire!` sets it.
+                b = b.initialization_script(CHECK).initialization_script(FRAMES).visible(false).focused(false).skip_taskbar(true).incognito(true);
                 // A page that never finishes loading still gets a report.
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -384,7 +434,7 @@ fn main() {
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
                 let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));
                 win.add_child(tb, tauri::LogicalPosition::new(start_w, 0.0), tauri::LogicalSize::new(TALK_W, start_h))?;
-                app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk) });
+                app.manage(Talk { open: std::sync::atomic::AtomicBool::new(open_talk), prefill: Mutex::default() });
                 win
             } else if manager && checking.is_none() {
                 // OpenVaffel's window: Home, and in its place an app being made
@@ -449,7 +499,7 @@ fn main() {
             let undo = MenuItem::with_id(h, "undo-change", "Undo Last Change", !manager && has_history(&folder), None::<&str>)?;
             let versions = MenuItem::with_id(h, "versions", "Versions…", !manager, None::<&str>)?;
             let share = MenuItem::with_id(h, "share", "Share…", !manager, None::<&str>)?;
-            let internet = tauri::menu::CheckMenuItem::with_id(h, "internet", "Allow Internet Access", !manager, online(&app.state::<App>()), None::<&str>)?;
+            let internet = tauri::menu::CheckMenuItem::with_id(h, "internet", "Allow Internet Access", !manager && powers::listed(&app.state::<App>().folder, "internet"), online(&app.state::<App>()), None::<&str>)?;
             // While an app is being made, its menu is about the draft: save it
             // as an app once it's done, or discard it.
             let save_app = MenuItem::with_id(h, "save-app", "Save as App", false, None::<&str>)?;
@@ -517,6 +567,7 @@ fn main() {
                     }
                     if now.0.is_some() && now != seen {
                         seen = now;
+                        powers::forget_fingerprint(&watch);
                         reload_at = Some(std::time::Instant::now());
                     }
                     if making {
@@ -566,6 +617,16 @@ fn main() {
                         }
                     }
                     let _ = undo.set_enabled(!manager && !making && has_history(&watch));
+                    // A link's words, left by the Helper: the conversation
+                    // column opens with them in its box, unsent.
+                    if !making {
+                        if let Some(words) = take_prefill(&watch) {
+                            if let Some(talk) = handle.try_state::<Talk>() {
+                                *talk.prefill.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(words);
+                                show_talk(&handle, true);
+                            }
+                        }
+                    }
                 }
             });
             Ok(())
@@ -582,11 +643,13 @@ fn main() {
                     let _ = w.set_focus();
                 }
             }
-            // A shared app file opened with OpenVaffel: the home window shows it.
+            // A shared app file or a link opened with OpenVaffel: the home
+            // window shows it.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &e {
-                let files: Vec<String> = urls.iter().filter_map(|u| u.to_file_path().ok()).filter(|p| is_shared_file(p)).map(|p| p.to_string_lossy().into_owned()).collect();
-                take_shared(app, files);
+                let files = urls.iter().filter_map(|u| u.to_file_path().ok()).filter(|p| is_shared_file(p)).map(|p| p.to_string_lossy().into_owned());
+                let links = urls.iter().map(|u| u.as_str()).filter(|u| is_link(u)).map(str::to_string);
+                take_shared(app, files.chain(links).collect());
             }
             // The app's own icon in the Dock. The Runner is built without
             // Tauri's custom-protocol feature, and in that mode Tauri sets the
@@ -624,4 +687,54 @@ fn main() {
             }
             let _ = (app, e);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_shared_files_come_from_the_command_line() {
+        assert!(is_link("openvaffel://explore/a?prompt=x"));
+        assert!(is_link("OpenVaffel:x"));
+        assert!(!is_link("https://openvaffel.com/explore/a"));
+        assert!(!is_link("openvaffe"));
+        assert!(!is_link(&format!("openvaffel://{}", "a".repeat(16 << 10))));
+        let dir = std::env::temp_dir().join(format!("ov-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Tea.vaffel");
+        std::fs::write(&file, b"x").unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let args = |a: &[&str]| -> Vec<String> {
+            std::iter::once("OpenVaffel")
+                .chain(a.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        // A link is taken alone, only as the first argument.
+        assert_eq!(
+            shared_files(&args(&["openvaffel://explore/a", &file])),
+            ["openvaffel://explore/a"]
+        );
+        assert_eq!(
+            shared_files(&args(&[&file, "openvaffel://explore/a"])),
+            [file]
+        );
+        assert!(remote_path("\\\\server\\share\\Tea.vaffel"));
+        assert!(remote_path("//server/share/Tea.vaffel"));
+        assert!(remote_path("\\/server/share/Tea.vaffel"));
+        assert!(remote_path("\\\\?\\UNC\\server\\share\\Tea.vaffel"));
+        assert!(remote_path("\\\\.\\pipe\\x"));
+        assert!(!remote_path("\\\\?\\C:\\Users\\me\\Tea.vaffel"));
+        assert!(!remote_path("C:\\Users\\me\\Tea.vaffel"));
+        assert!(!remote_path("/Users/me/Tea.vaffel"));
+        // Only shared files that exist here; never ones on other machines.
+        assert!(shared_files(&args(&[
+            "\\\\server\\share\\Tea.vaffel",
+            "//server/share/Tea.vaffel",
+            "/no/such/Tea.vaffel"
+        ]))
+        .is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

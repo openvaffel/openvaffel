@@ -11,6 +11,8 @@ pub(crate) struct App {
     pub(crate) check: Option<PathBuf>,
     /// The `openvaffel` binary that runs the Helper.
     pub(crate) helper: Option<PathBuf>,
+    /// The Helper's signing team when this copy was installed, if any.
+    pub(crate) helper_team: Option<String>,
     pub(crate) manager: bool,
     /// A draft being made: the column shows the making and can't be closed.
     pub(crate) making: bool,
@@ -49,6 +51,7 @@ pub(crate) fn which_app() -> App {
             id: Some(who.id).filter(|i| !i.is_empty() && !RUNNER_IDS.contains(&i.as_str())),
             check: None,
             helper: who.helper,
+            helper_team: who.helper_team,
             manager: who.manager,
             making: false,
             env: who.env,
@@ -89,6 +92,7 @@ pub(crate) fn which_app() -> App {
         helper: openvaffel_platform::names::var("HELPER")
             .ok()
             .map(PathBuf::from),
+        helper_team: None,
         manager: false,
         making,
         env: vec![],
@@ -104,6 +108,21 @@ pub(crate) fn root(me: &App) -> PathBuf {
         .find(|(k, _)| k == "OPENVAFFEL_ROOT")
         .map(|(_, v)| PathBuf::from(v))
         .unwrap_or_else(openvaffel_platform::names::data_root)
+}
+
+/// The load check's store: what `snap::seed` gives (the same rule as the
+/// screenshot check), kept in memory only.
+pub(crate) fn check_store(folder: &Path, seed: &str) -> Store {
+    Store {
+        file: folder.join("data/store.json"),
+        map: Mutex::new(
+            serde_json::from_str::<Value>(seed)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+        ),
+        persist: false,
+    }
 }
 
 pub(crate) fn load_store(folder: &Path, persist: bool) -> Store {

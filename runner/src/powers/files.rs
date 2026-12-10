@@ -2,6 +2,115 @@ use super::*;
 
 // ---- Paths ---------------------------------------------------------------------
 
+/// OpenVaffel's own code: the downloaded OpenVaffel.app (its window, Helper
+/// and Runner), or for a source install the checkout and the target folder
+/// the Helper and the Runner every app is copied from are built in. No app
+/// may reach it through its folder: a folder inside it, or one that holds it
+/// (like ~/Developer, or /Applications), can't be chosen, since moving a
+/// folder above it, or adding build settings beside it, would get around any
+/// rule on the paths inside. File calls refuse paths inside it under full
+/// access too, but full access can run programs, so it isn't a boundary
+/// there; shared apps never get it.
+static OWN_CODE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// Called once at start with the Helper this app talks to.
+pub fn close_own_code(helper: Option<&Path>) {
+    let home = openvaffel_platform::canonical(&dirs::home_dir().unwrap_or_default());
+    let exe = std::env::current_exe().unwrap_or_default();
+    let own = own_code(&exe, helper, &home);
+    if own.is_empty() {
+        eprintln!("OpenVaffel's own code wasn't found: folders holding it aren't refused");
+    }
+    let _ = OWN_CODE.set(own);
+}
+
+/// The folders to close for the Runner program at `exe` talking to `helper`:
+/// - the downloaded OpenVaffel.app either is part of (the window itself, the
+///   Runner it carries, or the Helper an installed app talks to);
+/// - otherwise (a source install) the checkout this Runner was built from
+///   (saved apps' copies carry the same path), and the one holding the
+///   Helper (the nearest folder above it with a Cargo.toml, else the
+///   Helper's own folder);
+/// - the folder holding the prebuilt Runner beside the Helper (a target
+///   folder outside the checkout, or an install folder on Windows), and the
+///   prebuilt Runner this program runs from, if it is one.
+///
+/// Never home or a folder above it, which a stray Cargo.toml could
+/// otherwise make.
+pub(crate) fn own_code(exe: &Path, helper: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+    use openvaffel_platform::{bundle_of, canonical, runner_bundle_in, runner_home_of};
+    let exe = canonical(exe);
+    let helper = helper.map(canonical);
+    let shipped: Vec<PathBuf> = std::iter::once(exe.as_path())
+        .chain(helper.as_deref())
+        .filter_map(|p| openvaffel_platform::shipped_around(p).map(|s| s.app))
+        .collect();
+    // Where a source build was made; a downloaded one was built elsewhere,
+    // so the path means nothing here.
+    let built_in = shipped
+        .is_empty()
+        .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+    let helper_checkout = helper
+        .as_deref()
+        .filter(|h| openvaffel_platform::shipped_around(h).is_none())
+        .map(|h| {
+            h.ancestors()
+                .skip(1)
+                .take_while(|d| !home.starts_with(d))
+                .find(|d| d.join("Cargo.toml").is_file())
+                .or_else(|| h.parent())
+                .map_or_else(|| h.to_path_buf(), Path::to_path_buf)
+        });
+    let runner_home = helper.as_deref().and_then(runner_home_of);
+    // The prebuilt Runner itself (a load check runs it as it is).
+    let own_runner =
+        bundle_of(&exe).filter(|b| b.parent().is_some_and(|dir| runner_bundle_in(dir) == *b));
+    let mut out: Vec<PathBuf> = vec![];
+    for d in shipped
+        .into_iter()
+        .chain(built_in)
+        .chain(helper_checkout)
+        .chain(runner_home)
+        .chain(own_runner)
+    {
+        let d = canonical(&d);
+        if !d.exists() || home.starts_with(&d) || d.parent().is_none() {
+            continue;
+        }
+        // Windows: paths resolved by std keep a \\?\ prefix; match both.
+        for form in [d.canonicalize().ok(), Some(d)].into_iter().flatten() {
+            if !out.contains(&form) {
+                out.push(form);
+            }
+        }
+    }
+    out
+}
+
+fn own() -> &'static [PathBuf] {
+    OWN_CODE.get().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// Whether `p` (already resolved) is inside OpenVaffel's own code.
+pub fn is_own_code(p: &Path) -> bool {
+    own().iter().any(|d| p.starts_with(d))
+}
+
+/// Whether `p` (already resolved) holds OpenVaffel's own code.
+pub fn holds_own_code(p: &Path) -> bool {
+    own().iter().any(|d| d.starts_with(p))
+}
+
+fn not_own_code(p: PathBuf, rel: &str) -> Result<PathBuf, String> {
+    if is_own_code(&p) {
+        Err(format!(
+            "“{rel}” is part of OpenVaffel itself, so apps can't open it"
+        ))
+    } else {
+        Ok(p)
+    }
+}
+
 /// Resolves a page's relative path inside `root`. `must_exist` paths are
 /// resolved fully; a new path's parent must exist and be inside.
 pub fn resolve(root: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, String> {
@@ -31,14 +140,14 @@ pub fn resolve(root: &Path, rel: &str, must_exist: bool) -> Result<PathBuf, Stri
             .canonicalize()
             .map_err(|_| format!("“{rel}” doesn't exist"))?;
         inside(&c)?;
-        return Ok(c);
+        return not_own_code(c, rel);
     }
     let parent = p.parent().ok_or("bad path")?;
     let pc = parent
         .canonicalize()
         .map_err(|_| format!("the folder for “{rel}” doesn't exist"))?;
     inside(&pc)?;
-    Ok(pc.join(p.file_name().ok_or("bad path")?))
+    not_own_code(pc.join(p.file_name().ok_or("bad path")?), rel)
 }
 
 pub(crate) fn entry(root: &Path, p: &Path) -> Value {
@@ -152,10 +261,11 @@ pub fn file_op(root: &Path, op: &str, a: &Value) -> Result<Value, String> {
                     continue;
                 }
                 // A link that leads outside the folder isn't shown at all.
+                // Nor is OpenVaffel's own code.
                 if !e
                     .path()
                     .canonicalize()
-                    .is_ok_and(|c| c.starts_with(&root_c))
+                    .is_ok_and(|c| c.starts_with(&root_c) && !is_own_code(&c))
                 {
                     continue;
                 }

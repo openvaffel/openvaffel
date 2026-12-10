@@ -2,7 +2,7 @@
 //! run for a moment, and report what went wrong. It catches broken and empty
 //! apps; it doesn't click through them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -66,14 +66,51 @@ pub fn wanted_hosts(problems: &[String]) -> Vec<String> {
     hosts
 }
 
-pub fn run(folder: &Path) -> Result<Report> {
+/// Whether checks of the app in `folder` may show its real saved data. The
+/// checks' screenshots, script results and errors go to the model, so only a
+/// model on this computer sees real data, and only while the app's internet
+/// switch is off: real data and the internet never meet in a check, where
+/// new, unreviewed code runs. Otherwise the checks get a stand-in (`seed`).
+pub fn shows_real_data(folder: &Path, model_is_local: bool) -> bool {
+    model_is_local && !openvaffel_platform::network_switch(folder)
+}
+
+/// The data both checks of `folder` start with when they mustn't show its
+/// saved data (`shows_real_data`): a stand-in with the same shape and none of
+/// its values (`sample::stand_in`), written beside it as `.check-seed.json`.
+/// `None` when nothing is saved, or the real data may be shown. Unreadable
+/// data gives an empty store, never the file itself.
+pub fn seed(folder: &Path, model_is_local: bool) -> Result<Option<PathBuf>> {
+    let store = folder.join("data/store.json");
+    let out = folder.join(".check-seed.json");
+    let _ = std::fs::remove_file(&out);
+    if !store.exists() || shows_real_data(folder, model_is_local) {
+        return Ok(None);
+    }
+    let v = std::fs::read_to_string(&store)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map(|v| crate::sample::stand_in(&v, &crate::sample::code_of(&folder.join("app"))))
+        .unwrap_or_else(|| serde_json::json!({}));
+    std::fs::write(&out, v.to_string())?;
+    Ok(Some(out))
+}
+
+/// The load check of the app in `folder`, with the saved data replaced by
+/// `seed` when given (see `seed`).
+pub fn run(folder: &Path, seed: Option<&Path>) -> Result<Report> {
     let report = folder.join(".check.json");
     let _ = std::fs::remove_file(&report);
-    let mut child = Command::new(paths::runner_exe())
+    let mut child = Command::new(paths::runner_exe()?)
         .arg("--check")
         .arg(folder)
         .arg("--report")
         .arg(&report)
+        .args(
+            seed.map(|s| [std::ffi::OsStr::new("--seed"), s.as_os_str()])
+                .into_iter()
+                .flatten(),
+        )
         // Never onto our stdout: the MCP server speaks JSON-RPC there.
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -108,6 +145,55 @@ pub fn run(folder: &Path) -> Result<Report> {
 
 #[cfg(test)]
 mod tests {
+
+    /// An app with saved data and its internet switch `on` or off.
+    fn app(tag: &str, on: bool) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("oa-checkseed-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        std::fs::create_dir_all(d.join("app")).unwrap();
+        std::fs::write(d.join("app/app.js"), "app.store.get('entries')").unwrap();
+        std::fs::write(
+            d.join("data/store.json"),
+            format!(r#"{{"entries":[{{"text":"{SECRET}"}}]}}"#),
+        )
+        .unwrap();
+        std::fs::write(d.join("permissions.json"), format!(r#"{{"network":{on}}}"#)).unwrap();
+        d
+    }
+
+    const SECRET: &str = "Dear diary, the code is 4471";
+
+    #[test]
+    fn real_data_only_for_a_local_model_offline() {
+        let d = app("local-off", false);
+        assert!(super::seed(&d, true).unwrap().is_none());
+        for (tag, local, on) in [
+            ("cloud-off", false, false),
+            ("cloud-on", false, true),
+            ("local-on", true, true),
+        ] {
+            let d = app(tag, on);
+            let seed = super::seed(&d, local).unwrap().expect(tag);
+            let t = std::fs::read_to_string(seed).unwrap();
+            assert!(!t.contains(SECRET), "{tag}: {t}");
+            assert!(t.contains("entries"), "{tag}: the shape is kept: {t}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unreadable_or_missing_data_never_shows() {
+        let d = app("broken", false);
+        std::fs::write(d.join("data/store.json"), format!("{{not json {SECRET}")).unwrap();
+        let t = std::fs::read_to_string(super::seed(&d, false).unwrap().unwrap()).unwrap();
+        assert_eq!(t, "{}");
+        std::fs::remove_file(d.join("data/store.json")).unwrap();
+        assert!(super::seed(&d, false).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn hosts_come_from_blocked_requests_only() {
         let p = vec![

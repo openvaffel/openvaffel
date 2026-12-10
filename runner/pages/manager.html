@@ -71,7 +71,7 @@ textarea::placeholder{color:var(--faint)}
 /* First run: choose who builds your apps */
 #setup .lead{margin-bottom:26px}
 .pick{width:min(520px,100%)}
-.seg{display:grid;grid-template-columns:repeat(3,1fr);padding:3px;border-radius:11px;background:var(--line2);margin-bottom:18px}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);padding:3px;border-radius:11px;background:var(--line2);margin-bottom:18px}
 .seg button{font:500 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:var(--mute);background:transparent;border:0;border-radius:8px;padding:7px 0;cursor:default}
 .seg button.on{background:var(--seg-on);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.12)}
 .provs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
@@ -105,14 +105,59 @@ textarea::placeholder{color:var(--faint)}
 .cont{display:block;width:100%;margin-top:18px;padding:10px 0;font-size:13.5px}
 .foot2{display:flex;justify-content:space-between;margin-top:10px;color:var(--faint);font-size:12px}
 .back{color:var(--mute)}.back:hover{color:var(--fg)}.back:hover{color:var(--fg)}
+/* Explore: apps anyone can get */
+.under .go-explore svg{opacity:.7}
+.topbar .back{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+.pan{width:min(760px,100%)}
+.pan img:not([src]),.sheet img:not([src]){background:var(--line2)}
+.feat{display:grid;grid-template-columns:1.4fr 1fr;background:var(--card);border:1px solid var(--line2);border-radius:20px;overflow:hidden;box-shadow:var(--shadow)}
+.feat:hover{border-color:var(--line)}
+.feat .shot{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-right:1px solid var(--line2)}
+.feat .txt{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:22px;min-width:0}
+.feat .txt img{width:56px;height:56px;border-radius:13px;margin:10px 0 12px}
+.feat b{font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.01em}
+.feat p{margin:0;color:var(--mute);font-size:13.5px;line-height:20px}
+.feat small,.pcard small{color:var(--faint);font-size:12px}
+.pan h2{font-size:13px;line-height:18px;font-weight:500;color:var(--mute);margin:28px 8px 6px}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px}
+.pcard{display:flex;gap:12px;align-items:center;padding:12px;border-radius:16px;min-width:0}
+.pcard:hover{background:var(--line2)}
+.pcard img{width:52px;height:52px;border-radius:12px;flex:none}
+.pcard div{min-width:0;display:flex;flex-direction:column}
+.pcard b{font-weight:500;font-size:13.5px;line-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pcard p{margin:1px 0 2px;color:var(--mute);font-size:12.5px;line-height:17px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.sheet.wide{width:min(600px,calc(100% - 40px));max-height:calc(100vh - 40px);overflow:auto}
+.sheet .top div{flex:1;min-width:0}
+.sheet .top b{display:block;font-size:16px;font-weight:600;line-height:22px}
+.sheet .shot{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-radius:12px;border:1px solid var(--line2);margin-top:16px}
+.sheet .about{margin:14px 0 0;font-size:13.5px;line-height:20px;white-space:pre-line;-webkit-user-select:text;user-select:text}
+.sheet .facts{margin-top:10px;color:var(--mute);font-size:12.5px}
+.sheet .top .go{min-height:34px;padding:0 18px;border-radius:10px;font-size:14px;flex:none}
+/* The account: one sign-in form, moved to wherever it's asked for */
+.keyline .signin{flex:1;min-width:0}
+.signin .keyline:first-child{margin-top:0}
+.signin .keyline input{font:13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;margin:0;width:auto;min-width:0;flex:1;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;outline:0}
+.signin .keyline input:focus{border-color:var(--accent);background:var(--card)}
+.signin .usd{flex:1;min-width:0;display:flex;align-items:center;gap:2px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 0 0 10px;color:var(--mute)}
+.signin .usd:focus-within{border-color:var(--accent)}
+.signin .usd input,.signin .usd input:focus{border:0;padding-left:0;background:transparent}
+.signin .go,.acct .go{min-height:34px;padding:0 16px;border-radius:10px;font-size:14px;flex:none}
+.hint.bad{color:var(--bad)}
+#pdSign .signin{margin-top:14px}
+#acBody:empty{display:none}
 </style></head><body>
-<div class="topbar" data-tauri-drag-region></div>
+<div class="topbar" data-tauri-drag-region><span class="back" id="pBack" role="button" tabindex="0" hidden><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6.5 2l-3 3 3 3"/></svg>Back</span></div>
 <main id="setup" hidden>
 <h1>Choose who builds your apps</h1>
-<p class="lead">OpenVaffel uses a model you bring. Your key stays in your Mac's Keychain.</p>
+<p class="lead" id="lead"></p>
 <div class="pick">
+  <div class="list" id="choose" hidden>
+    <button class="opt" id="chOurs"><span class="dot"></span><span><b>Use OpenVaffel's model (free to start)</b><small>Sign in with your email. No key needed.</small></span></button>
+    <button class="opt" id="chOwn"><span class="dot"></span><span><b>Use your own key</b><small>Claude, open models, or a model on this Mac. No account needed.</small></span></button>
+  </div>
+  <div id="picker">
   <div class="seg" role="tablist">
-    <button data-kind="claude" role="tab">Claude</button><button data-kind="cloud" role="tab">Open models</button><button data-kind="local" role="tab">On this Mac</button>
+    <button data-kind="openvaffel" role="tab">OpenVaffel</button><button data-kind="claude" role="tab">Claude</button><button data-kind="cloud" role="tab">Open models</button><button data-kind="local" role="tab">On this Mac</button>
   </div>
   <div class="provs" id="prov" role="radiogroup"></div>
   <div class="list" id="opts" role="radiogroup"></div>
@@ -121,6 +166,12 @@ textarea::placeholder{color:var(--faint)}
   <button class="go cont" id="connect">Continue</button>
   <div class="foot2"><span id="note">You see what each app cost when it's done.</span><span class="back" id="back" role="button" tabindex="0">Back</span></div>
   <div class="msg" id="cs"></div>
+  <section class="spend acct" aria-label="Account">
+    <div class="sh"><b>Account</b><span id="acNow"></span><span class="grow"></span><span class="link" id="acIn" role="button" tabindex="0" hidden>Sign in</span><span class="link" id="acOut" role="button" tabindex="0" hidden>Sign out</span></div>
+    <div class="keyline" id="acPlan" hidden><span id="acLeft"></span><span class="grow"></span><button class="go" id="acPro">Get Pro ($15/month)</button></div>
+    <div class="keyline" id="acBody"></div>
+    <div class="hint" id="acHint"></div>
+  </section>
   <section class="spend" aria-label="Spending">
     <div class="sh"><b>Spending</b><span id="spNow"></span><span class="grow"></span><span class="link" id="spEdit" role="button" tabindex="0">Change limits</span></div>
     <div class="sf" id="spForm" hidden>
@@ -128,10 +179,18 @@ textarea::placeholder{color:var(--faint)}
       <label>Per app<span class="usd">$<input id="limA" type="number" min="1" step="1" aria-label="Limit per app in dollars"></span></label>
       <button class="go" id="limSave">Save</button>
     </div>
-    <div class="hint" id="spHint">Building stops at these limits, so a build that goes wrong can't keep spending. Models on this Mac are free and have no limit.</div>
+    <div class="hint" id="spHint">Building stops at these limits, so a build that goes wrong can't keep spending. Models on this Mac are free and have no limit. OpenVaffel's model counts its own builds.</div>
   </section>
+  </div>
 </div>
 </main>
+<div id="park" hidden><div class="signin" id="signin">
+  <div class="keyline" id="siMail"><input id="siEmail" type="email" autocomplete="email" spellcheck="false" placeholder="Your email" aria-label="Email"><button class="go" id="siSend">Send code</button></div>
+  <div class="keyline" id="siCodeRow" hidden><input id="siCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false" placeholder="6-digit code" aria-label="Code from the email"><button class="go" id="siVerify">Sign in</button></div>
+  <div class="keyline" id="siProf" hidden><input id="siName" maxlength="35" spellcheck="false" placeholder="Your name" aria-label="Name"><span class="usd">@<input id="siHandle" maxlength="20" spellcheck="false" autocapitalize="off" placeholder="handle" aria-label="Handle"></span><button class="go" id="siSave">Save</button></div>
+  <div class="hint" id="siMsg"></div>
+  <div class="foot2" id="siFoot"><span class="back" id="siBack" role="button" tabindex="0" hidden>Use another email</span><span class="back" id="siLater" role="button" tabindex="0" hidden>Not now</span></div>
+</div></div>
 <div class="veil" id="shareVeil" hidden><div class="sheet" role="dialog" aria-label="Shared app">
   <div class="top"><img id="shIcon" alt=""><div style="flex:1;min-width:0"><input id="shName" spellcheck="false" aria-label="App name"><div class="from" id="shFrom"></div></div></div>
   <div class="safe">Shared with you. It starts with no permissions and asks like any app you make. It can never get full access to your Mac. Once it's yours, you can change it by asking.</div>
@@ -147,13 +206,32 @@ textarea::placeholder{color:var(--faint)}
   <textarea id="t" autofocus placeholder="An app that…"></textarea>
   <div class="foot"><span class="grow"></span><button class="go" id="g" disabled>Make</button></div>
 </div>
-<div class="under"><span class="model" id="pill" role="button" tabindex="0" title="Choose who builds your apps"><span class="dot"></span><span id="pillText"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></span></div>
+<div class="under"><span class="model" id="pill" role="button" tabindex="0" title="Choose who builds your apps"><span class="dot"></span><span id="pillText"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg></span><span class="grow"></span><span class="model go-explore" id="toExplore" role="button" tabindex="0" title="Apps anyone can get"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1" y="1" width="4" height="4" rx="1"/><rect x="7" y="1" width="4" height="4" rx="1"/><rect x="1" y="7" width="4" height="4" rx="1"/><rect x="7" y="7" width="4" height="4" rx="1"/></svg>Explore</span></div>
 <div class="msg" id="s"></div>
 <div class="ideas" id="ideas" hidden></div>
 </div>
 <div class="shelf" id="shelf" hidden><div class="sh2"><h2>Your apps</h2><span class="grow"></span><span class="all" id="all" role="button" tabindex="0" hidden></span></div><div class="apps one" id="list"></div></div>
 <p class="note">Apps live in your Applications folder. Their data stays on this Mac.</p>
-</main><script>
+</main>
+<main id="explore" hidden><div class="pan">
+<h1>Explore</h1>
+<p class="lead">Apps people made with OpenVaffel. Get one, then change it by asking.</p>
+<div class="feat" id="feat" role="button" tabindex="0" hidden><img class="shot" id="fShot" alt=""><div class="txt"><small>Featured</small><img id="fIcon" alt=""><b id="fName"></b><p id="fTag"></p><small id="fBy"></small></div></div>
+<h2 id="pAll" hidden>All apps</h2>
+<div class="pgrid" id="pgrid"></div>
+<div class="msg" id="pMsg"></div>
+</div>
+<p class="note">Each app is checked against Explore before it's installed, and starts with no permissions.</p>
+</main>
+<div class="veil" id="exploreVeil" hidden><div class="sheet wide" role="dialog" aria-label="Explore app">
+  <div class="top"><img id="pdIcon" alt=""><div><b id="pdName"></b><div class="from" id="pdTag"></div></div><button class="go" id="pdGet">Get</button></div>
+  <img class="shot" id="pdShot" alt="">
+  <p class="about" id="pdText"></p>
+  <div class="facts" id="pdFacts"></div>
+  <div class="safe" id="pdAsks"></div>
+  <div id="pdSign"></div>
+  <div class="row2"><span class="msg" id="pdMsg" style="margin:0;text-align:left;min-height:0"></span><span class="grow"></span><span class="back" id="pdClose" role="button" tabindex="0">Close</span></div>
+</div></div><script>
 const $ = id => document.getElementById(id);
 const IDEAS = ["A journal with a mood for each day", "An editor for my photos", "A budget for this month", "Flashcards to learn Spanish"];
 const run = req => new Promise(async res => {
@@ -235,17 +313,22 @@ $("g").onclick = async () => {
 };
 // ---- Who builds the apps ---------------------------------------------------
 let S = null, kind = "claude", provId = "anthropic", model = "", replacing = false;
-const CLAUDE = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5" };
+const CLAUDE = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
+  openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" };
 // Suggested models per provider, with a warning where one is needed; "other" lets you type any id.
 const SUGGEST = {
+  openvaffel: [["openvaffel", "OpenVaffel's model", "Free to start"], ["openvaffel-best", "OpenVaffel's best model", "Comes with Pro ($15/month)"]],
   anthropic: [["claude-opus-5-5", "Opus 5.5", ""], ["claude-sonnet-5-5", "Sonnet 5.5", ""], ["claude-haiku-5-5", "Haiku 5.5", ""]],
   huggingface: [["deepseek-ai/DeepSeek-V4.1-Flash:cheapest", "DeepSeek V4.1 Flash", "Experimental: careful, but may not finish"], ["zai-org/GLM-5.3:cheapest", "GLM 5.3", "Experimental: can't look at screenshots while checking"]],
   openrouter: [["deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "Experimental: careful, but may not finish"], ["z-ai/glm-5.3", "GLM 5.3", "Experimental: can't look at screenshots while checking"]],
 };
-const ORDER = ["anthropic", "openrouter", "huggingface", "together", "groq", "fireworks", "ollama", "lmstudio", "vllm"];
+const ORDER = ["openvaffel", "anthropic", "openrouter", "huggingface", "together", "groq", "fireworks", "ollama", "lmstudio", "vllm"];
 const nice = m => CLAUDE[m] || String(m || "").split(":")[0].split("/").pop();
 const usd = x => x >= 10 ? "$" + x.toFixed(0) : x >= 1 ? "$" + x.toFixed(2) : x > 0 ? Math.max(1, Math.round(x * 100)) + "¢" : "free";
 const prov = id => S && S.providers.find(p => p.id === id);
+// Kinds that name their own models: no provider row, no "Another model".
+const OWN_MODELS = ["claude", "openvaffel"];
+const LEAD = "OpenVaffel's model, or a model you bring. Your key stays in your Mac's Keychain.";
 const dollars = x => "$" + (Number(x) || 0).toFixed(2).replace(/\.00$/, "");
 function drawSpend() {
   $("spNow").textContent = "This month " + dollars(S.spent_this_month) + " of " + dollars(S.monthly_limit) + " · " + dollars(S.app_limit) + " per app";
@@ -261,19 +344,28 @@ $("limSave").onclick = async () => {
   $("spHint").textContent = "Saved. Building stops at these limits, so a build that goes wrong can't keep spending.";
 };
 function showSetup(first) {
+  parkSignIn();
   $("home").hidden = true; $("setup").hidden = false; $("back").hidden = !!first; $("cs").textContent = ""; replacing = false;
   $("connect").textContent = makeAfter ? "Continue and make the app" : "Continue";
+  // The first time: OpenVaffel's model or your own key, then the details.
+  const choosing = S.first_run && !S.ready;
+  $("choose").hidden = !choosing; $("picker").hidden = choosing;
+  $("lead").textContent = choosing ? "Start free with OpenVaffel's model, or bring your own key." : LEAD;
   const p = prov(S.provider) || prov("anthropic");
   pick(p.kind || "claude", p.id, S.build_model);
   drawSpend(); $("spForm").hidden = true;
+  loadAccount();
 }
+const chose = (k, id, m) => { $("choose").hidden = true; $("picker").hidden = false; $("lead").textContent = LEAD; pick(k, id, m); };
+$("chOurs").onclick = () => chose("openvaffel", "openvaffel", "openvaffel");
+$("chOwn").onclick = () => chose("claude");
 function pick(k, provider, m) {
   kind = k;
   document.querySelectorAll(".seg button").forEach(b => b.classList.toggle("on", b.dataset.kind === k));
   const list = S.providers.filter(p => (p.kind || "cloud") === k).sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
   provId = provider && list.some(p => p.id === provider) ? provider : list[0].id;
-  $("prov").hidden = k === "claude";
-  $("prov").innerHTML = list.map(p => `<button class="prov" role="radio" data-id="${p.id}">${p.name}</button>`).join("");
+  $("prov").hidden = OWN_MODELS.includes(k);
+  $("prov").innerHTML = list.map(p => `<button class="prov" role="radio" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join("");
   $("prov").querySelectorAll(".prov").forEach(b => b.onclick = () => { provId = b.dataset.id; replacing = false; drawProvider(); });
   model = m || ""; drawProvider();
 }
@@ -283,7 +375,7 @@ function drawProvider() {
   if (!rows.some(r => r[0] === model) && !(model && p.id === S.provider)) model = rows.length ? rows[0][0] : "";
   const other = !rows.some(r => r[0] === model);
   let h = rows.map(([id, name, what]) => `<button class="opt${id === model ? " on" : ""}" role="radio" data-m="${id}"><span class="dot"></span><span><b>${name}</b>${what ? `<small>${what}</small>` : ""}</span></button>`).join("");
-  if (p.kind !== "claude") h += `<div class="opt${other ? " on" : ""}" role="radio" data-m=""><span class="dot"></span><span><b>${rows.length ? "Another model" : "Model"}</b><small>${p.kind === "local" ? "The model's name, as " + p.name + " lists it" : "Any model id " + p.name + " offers"}</small>${other ? `<input id="mdl" spellcheck="false" placeholder="${p.kind === "local" ? "e.g. qwen3-coder" : "Model id"}" value="${other ? esc(model) : ""}">` : ""}</span></div>`;
+  if (!OWN_MODELS.includes(p.kind)) h += `<div class="opt${other ? " on" : ""}" role="radio" data-m=""><span class="dot"></span><span><b>${rows.length ? "Another model" : "Model"}</b><small>${p.kind === "local" ? "The model's name, as " + esc(p.name) + " lists it" : "Any model id " + esc(p.name) + " offers"}</small>${other ? `<input id="mdl" spellcheck="false" placeholder="${p.kind === "local" ? "e.g. qwen3-coder" : "Model id"}" value="${other ? esc(model) : ""}">` : ""}</span></div>`;
   $("opts").innerHTML = h;
   $("opts").querySelectorAll(".opt").forEach(o => o.onclick = e => {
     if (e.target.tagName === "INPUT") return;
@@ -291,11 +383,22 @@ function drawProvider() {
     drawProvider(); if (!o.dataset.m && $("mdl")) $("mdl").focus();
   });
   if ($("mdl")) $("mdl").oninput = () => { model = $("mdl").value.trim(); };
+  const k = $("keyLine");
+  // OpenVaffel's model needs no key: signing in, or who is signed in.
+  if (p.id === "openvaffel") {
+    k.hidden = false;
+    if (p.has_key) { parkFrom(k); k.replaceChildren(Object.assign(document.createElement("span"), { textContent: "Signed in to OpenVaffel" })); }
+    else if (!k.contains($("signin"))) { A = { signed_in: false }; k.replaceChildren(); signIn(k, () => $("connect").click()); }
+    $("hint").textContent = "Free to start, then a few builds a day. Pro is $15/month: about 40-50 builds a month, with the best model.";
+    $("hint").hidden = false;
+    return;
+  }
+  parkFrom(k);
   // The key: one line when it's saved; a field when it's missing or being replaced.
-  const k = $("keyLine"); k.hidden = !p.needs_key;
+  k.hidden = !p.needs_key;
   if (p.needs_key) k.innerHTML = p.has_key && !replacing
-    ? `<span>${p.name} key · saved in your Keychain</span><span class="grow"></span><span class="link" role="button" tabindex="0" id="replace">Replace</span>`
-    : `<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your ${p.name} key">${p.key_url ? `<a href="${p.key_url}" target="_blank">Get a key</a>` : ""}`;
+    ? `<span>${esc(p.name)} key · saved in your Keychain</span><span class="grow"></span><span class="link" role="button" tabindex="0" id="replace">Replace</span>`
+    : `<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your ${esc(p.name)} key">${/^https:\/\//.test(p.key_url || "") ? `<a href="${esc(p.key_url)}" target="_blank">Get a key</a>` : ""}`;
   if ($("replace")) $("replace").onclick = () => { replacing = true; drawProvider(); $("key").focus(); };
   $("hint").textContent = p.kind === "local" ? "Start " + p.name + " first. Building an app takes a capable model that can use tools: a 30B coding model or larger works best." : "";
   $("hint").hidden = !$("hint").textContent;
@@ -308,7 +411,7 @@ $("all").onclick = () => { $("list").classList.toggle("one"); $("all").textConte
 $("connect").onclick = async () => {
   const p = prov(provId);
   if (!model) { $("cs").className = "msg bad"; $("cs").textContent = "Choose a model first."; return; }
-  $("connect").disabled = true; $("cs").className = "msg"; $("cs").textContent = "Trying " + p.name + " with one tiny request…";
+  $("connect").disabled = true; $("cs").className = "msg"; $("cs").textContent = p.id === "openvaffel" ? "Checking your account…" : "Trying " + p.name + " with one tiny request…";
   const r = await run({ op: "connect", provider: p.id, model, key: $("key") ? $("key").value : "" });
   $("connect").disabled = false;
   if (r.error || !(r.ok && r.ok.connected)) { $("cs").className = "msg bad"; $("cs").textContent = r.error || r.ok.message; return; }
@@ -320,14 +423,119 @@ async function loadSettings() {
   if (r.error) { $("home").hidden = false; $("s").className = "msg bad"; $("s").textContent = "OpenVaffel couldn't start its helper: " + r.error; return; }
   S = r.ok;
   const p = prov(S.provider);
-  $("pillText").textContent = S.ready ? nice(S.build_model) + (p && p.kind !== "claude" ? " · " + p.name : "") : "Choose a model";
+  $("pillText").textContent = S.ready ? nice(S.build_model) + (p && !OWN_MODELS.includes(p.kind) ? " · " + p.name : "") : "Choose a model";
   $("pill").classList.toggle("unset", !S.ready);
-  if ($("setup").hidden) $("home").hidden = false;
+  if ($("setup").hidden && $("explore").hidden) $("home").hidden = false;
 }
+// ---- The account -------------------------------------------------------------
+// Needed for Explore and OpenVaffel's model, never for your own key. One
+// sign-in form, moved to wherever it's asked for (the Account section, the
+// OpenVaffel tab, an Explore app's sheet); `after` runs once signed in.
+// A: the account as last heard (null until asked); AErr: why it couldn't be.
+let A = null, AErr = "", siEmailNow = "", siAfter = null;
+// Starts at the email, or (`step`) at choosing a handle while signed in.
+function signIn(where, after, step) {
+  siAfter = after || null; where.append($("signin"));
+  siStep(step || "email");
+}
+function parkSignIn() { siAfter = null; $("park").append($("signin")); drawAccount(); }
+const parkFrom = el => { if (el.contains($("signin"))) parkSignIn(); };
+function siStep(step) {
+  $("siMail").hidden = step !== "email"; $("siCodeRow").hidden = step !== "code"; $("siProf").hidden = step !== "profile";
+  $("siBack").hidden = step !== "code"; $("siLater").hidden = step !== "profile"; $("siFoot").hidden = step === "email";
+  $("siMsg").className = "hint";
+  $("siMsg").textContent = step === "code" ? "We sent a 6-digit code to " + siEmailNow + ". It works for 10 minutes."
+    : step === "profile" ? "Choose a name and @handle. They show on apps you publish." : "";
+  $("siMsg").hidden = !$("siMsg").textContent;
+  const f = $({ email: "siEmail", code: "siCode", profile: "siName" }[step]);
+  setTimeout(() => f.focus());
+}
+const siSay = t => { $("siMsg").className = "hint bad"; $("siMsg").textContent = t; $("siMsg").hidden = false; };
+async function siRun(button, req) {
+  $(button).disabled = true; const r = await run(req); $(button).disabled = false;
+  if (r.error) siSay(r.error);
+  return r.error ? null : r.ok;
+}
+$("siSend").onclick = async () => {
+  const email = $("siEmail").value.trim();
+  if (!email) return siSay("Type your email first.");
+  if (!await siRun("siSend", { op: "sign_in_start", email })) return;
+  siEmailNow = email; $("siCode").value = ""; siStep("code");
+};
+$("siVerify").onclick = async () => {
+  const code = $("siCode").value.trim();
+  if (!/^\d{6}$/.test(code)) return siSay("The code is the 6 digits in the email.");
+  const ok = await siRun("siVerify", { op: "sign_in_verify", email: siEmailNow, code });
+  if (!ok) return;
+  A = ok; drawAccount();
+  if (!A.account.handle) siStep("profile"); else signedIn();
+};
+$("siSave").onclick = async () => {
+  const name = $("siName").value.trim(), handle = $("siHandle").value.trim();
+  if (!name || !handle) return siSay("Fill in both, or choose Not now.");
+  const ok = await siRun("siSave", { op: "set_profile", name, handle });
+  if (ok) { A = ok; drawAccount(); signedIn(); }
+};
+$("siLater").onclick = () => signedIn();
+$("siBack").onclick = () => siStep("email");
+const onEnter = (ids, button) => ids.forEach(id => $(id).addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $(button).click(); } }));
+onEnter(["siEmail"], "siSend"); onEnter(["siCode"], "siVerify"); onEnter(["siName", "siHandle"], "siSave");
+async function signedIn() {
+  const after = siAfter; parkSignIn();
+  await loadSettings();
+  if (!$("setup").hidden) drawProvider();
+  drawAccount();
+  if (after) after();
+}
+async function loadAccount() {
+  const r = await run({ op: "account_summary" });
+  if (r.error) AErr = r.error; else { A = r.ok; AErr = ""; }
+  drawAccount();
+  // The session ended elsewhere: the model choice hears it too.
+  if (A && !A.signed_in && S && S.signed_in) { await loadSettings(); if (!$("setup").hidden) drawProvider(); }
+}
+const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.email;
+function drawAccount() {
+  const on = !!(A && A.signed_in), a = on ? A.account : null, pro = on && a.plan === "pro";
+  $("acNow").textContent = on ? who(a) + " · " + (pro ? "Pro" : "Free") : AErr ? "OpenVaffel can't be reached right now" : A ? "Not signed in" : "";
+  $("acOut").hidden = !on;
+  // Sign in, or choose a handle later; hidden while the form is open anywhere.
+  $("acIn").textContent = on ? "Choose a handle" : "Sign in";
+  $("acIn").hidden = !A || (on && !!a.handle) || !$("park").contains($("signin"));
+  $("acPlan").hidden = !on; $("acLeft").textContent = on ? A.left : ""; $("acPro").hidden = pro;
+  $("acHint").className = "hint";
+  $("acHint").textContent = A && !on ? "Free to start. Needed to get apps from Explore and to build with OpenVaffel's model. Your own key needs no account."
+    : on && !pro ? "Pro is about 40-50 builds a month, with the best model." : "";
+  $("acHint").hidden = !$("acHint").textContent;
+}
+$("acIn").onclick = () => { signIn($("acBody"), loadAccount, A && A.signed_in ? "profile" : "email"); $("acIn").hidden = true; };
+$("acOut").onclick = async () => {
+  parkFrom($("acBody"));
+  const r = await run({ op: "sign_out" });
+  A = { signed_in: false }; AErr = ""; drawAccount();
+  await loadSettings();
+  if (!$("setup").hidden) drawProvider();
+  // Last, so redrawing the account doesn't take it away.
+  const note = r.error || (r.ok && r.ok.note);
+  if (note) { $("acHint").className = "hint bad"; $("acHint").textContent = note; $("acHint").hidden = false; }
+};
+$("acPro").onclick = async () => {
+  $("acPro").disabled = true; const r = await run({ op: "pro_checkout" }); $("acPro").disabled = false;
+  $("acHint").className = "hint" + (r.error ? " bad" : ""); $("acHint").hidden = false;
+  $("acHint").textContent = r.error || "The checkout is open in your browser. Pro shows here once it's paid.";
+};
+// Back from the browser (a checkout): the plan as it is now.
+window.addEventListener("focus", () => { if (!$("setup").hidden && A && A.signed_in) loadAccount(); });
 // ---- Shared apps someone sent (opened with OpenVaffel) ---------------------------
 let shQueue = [], shFile = null;
 const svgUrl = svg => "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
-window.__shared = async () => { try { shQueue.push(...await oa.shared()); } catch (e) {} if (!shFile) nextShared(); };
+// Links from the website come the same way (`openvaffel://…`).
+window.__shared = async () => {
+  let got = []; try { got = await oa.shared(); } catch (e) {}
+  for (const x of got) (/^openvaffel:/i.test(x) ? links : shQueue).push(x);
+  if (!shFile) nextShared();
+  nextLink();
+};
 async function nextShared() {
   shFile = shQueue.shift() || null; $("shareVeil").hidden = !shFile; if (!shFile) return;
   $("shMsg").textContent = ""; $("shCode").hidden = true; $("shInstall").disabled = false; $("shShow").textContent = "Show code";
@@ -348,5 +556,150 @@ $("shInstall").onclick = async () => {
   load(); nextShared();
 };
 $("shName").addEventListener("keydown", e => { if (e.key === "Enter") $("shInstall").click(); });
+// ---- Explore: apps anyone can get -----------------------------------------
+const ASKS = { internet: "the internet", folder: "a folder you choose", notifications: "notifications", "menu-bar": "the menu bar", shortcuts: "keyboard shortcuts", overlay: "drawing over other windows" };
+const and = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+const plain = e => /couldn't reach Explore/.test(e) ? "Explore can't be reached right now." : String(e).charAt(0).toUpperCase() + String(e).slice(1);
+const say = (el, text, bad) => { el.className = "msg" + (bad ? " bad" : ""); el.textContent = text; };
+let explore = [], shown = null;
+const getting = new Set();
+// Each picture is asked for once, when it first comes into view, then kept.
+const pics = new Map(), got = new Map(), wants = new WeakMap();
+const picKey = (e, shot) => e.id + "@" + e.version + (shot ? ".png" : ".svg");
+function pic(e, shot) {
+  const k = picKey(e, shot);
+  if (!pics.has(k)) pics.set(k, run({ op: "explore_image", id: e.id, screenshot: shot }).then(r => {
+    if (r.ok) got.set(k, r.ok.src); else pics.delete(k);
+    return r.ok ? r.ok.src : "";
+  }));
+  return pics.get(k);
+}
+const seen = new IntersectionObserver(xs => xs.forEach(x => {
+  if (!x.isIntersecting) return;
+  seen.unobserve(x.target);
+  const [k, e, shot] = wants.get(x.target);
+  pic(e, shot).then(src => { if (src && wants.get(x.target)[0] === k) x.target.src = src; });
+}));
+// An <img> shows `e`'s icon (or screenshot): at once if it's been got, else
+// once it's on screen.
+function lazy(img, e, shot) {
+  const k = picKey(e, shot);
+  if (wants.has(img) && wants.get(img)[0] === k) return;
+  wants.set(img, [k, e, shot]);
+  if (got.has(k)) { seen.unobserve(img); img.src = got.get(k); return; }
+  img.removeAttribute("src"); seen.observe(img);
+}
+const by = e => "By " + e.maker + (e.app ? " · Installed" : "");
+function drawExplore() {
+  const [top, ...rest] = explore;
+  $("feat").hidden = !top; $("pAll").hidden = !rest.length;
+  if (top) {
+    lazy($("fShot"), top, true); lazy($("fIcon"), top, false);
+    $("fName").textContent = top.name; $("fTag").textContent = top.tagline; $("fBy").textContent = by(top);
+    $("feat").onclick = () => detail(top);
+  }
+  $("pgrid").replaceChildren(...rest.map(e => {
+    const d = document.createElement("div"); d.className = "pcard"; d.setAttribute("role", "button"); d.tabIndex = 0;
+    d.innerHTML = "<img alt=\"\"><div><b></b><p></p><small></small></div>";
+    d.querySelector("b").textContent = e.name; d.querySelector("p").textContent = e.tagline; d.querySelector("small").textContent = by(e);
+    lazy(d.querySelector("img"), e, false);
+    d.onclick = () => detail(e);
+    return d;
+  }));
+}
+async function openExplore() {
+  $("home").hidden = true; $("explore").hidden = false; $("pBack").hidden = false; scrollTo(0, 0);
+  if (!explore.length) say($("pMsg"), "Opening Explore…");
+  const r = await run({ op: "explore_list" });
+  if (r.error) return say($("pMsg"), plain(r.error), true);
+  explore = r.ok.apps;
+  say($("pMsg"), explore.length ? "" : "Nothing in Explore yet.");
+  drawExplore();
+}
+function detail(e) {
+  if (!shown || shown.id !== e.id) parkFrom($("pdSign"));
+  shown = e;
+  lazy($("pdIcon"), e, false); lazy($("pdShot"), e, true);
+  $("pdName").textContent = e.name; $("pdTag").textContent = e.tagline;
+  $("pdText").textContent = e.description; $("pdText").hidden = !e.description;
+  $("pdFacts").textContent = ["By " + e.maker, e.category, e.licence + " licence", "Version " + e.version].filter(Boolean).join(" · ");
+  $("pdAsks").textContent = "Asks for: " + (e.powers.length ? and(e.powers.map(p => ASKS[p] || p)) : "nothing");
+  if (held && held.id !== e.id) held = null;
+  say($("pdMsg"), held ? (held.prompt ? "From a link. After Get, it opens with these words in its change box, unsent: \u201c" + held.prompt + "\u201d" : "From a link.") : ""); drawGet();
+  $("exploreVeil").hidden = false;
+}
+// Words a link brought for the app in the sheet, until Get or Close.
+let held = null;
+function drawGet() {
+  const busy = getting.has(shown.id);
+  // A link's words go into a fresh copy: the one here was changed.
+  $("pdGet").disabled = busy; $("pdGet").textContent = busy ? "Getting…" : shown.app && !held ? "Open" : "Get";
+}
+$("pdGet").onclick = async () => {
+  const e = shown;
+  if (e.app && !held) { const r = await run({ op: "open", app: e.app }); if (r.error && shown === e) say($("pdMsg"), plain(r.error), true); return; }
+  if (getting.has(e.id)) return;
+  const wasHeld = !!(held && held.id === e.id), prompt = wasHeld ? held.prompt : "";
+  held = null;
+  getting.add(e.id); drawGet(); say($("pdMsg"), "Downloading it and checking it…");
+  const r = await run({ op: "explore_install", id: e.id, shown: { version: e.version, sha256: e.sha256, powers: e.powers }, prompt });
+  getting.delete(e.id);
+  // Explore's listing changed since the sheet showed it: show it as it is
+  // now, for the person to look at and Get again.
+  if (r.ok && r.ok.changed) {
+    const now = r.ok.changed;
+    if (wasHeld) held = { id: e.id, prompt };
+    explore = explore.map(x => x.id === now.id ? now : x); drawExplore();
+    if (!shown || shown.id !== e.id || $("exploreVeil").hidden) return;
+    detail(now); say($("pdMsg"), "This app changed since you opened it. Check what it asks for, then Get.", true);
+    return;
+  }
+  // Getting needs an account: sign in here, then Get again by itself.
+  if (r.ok && r.ok.needs_sign_in) {
+    if (wasHeld) held = { id: e.id, prompt };
+    A = { signed_in: false };
+    if (!shown || shown.id !== e.id) return;
+    drawGet(); say($("pdMsg"), "Getting apps needs a free OpenVaffel account.");
+    if (!$("pdSign").contains($("signin"))) signIn($("pdSign"), () => { if (shown && shown.id === e.id && !$("exploreVeil").hidden) $("pdGet").click(); });
+    return;
+  }
+  handled.set(e.id, Date.now());
+  parkFrom($("pdSign"));
+  // The sheet may show the same app by now through another object (a link's
+  // listing): it's matched by id, so its button never stays on Getting….
+  if (!r.error) { for (const x of [e, shown, ...explore]) if (x && x.id === e.id) x.app = r.ok.id; drawExplore(); load(); }
+  if (!shown || shown.id !== e.id) return;
+  drawGet();
+  say($("pdMsg"), r.error ? plain(r.error) : r.ok.opened
+    ? r.ok.name + " is in your Applications. It's opening now." + (prompt ? " The link's words will be in its change box." : "")
+    : r.ok.name + " is in your Applications, but it couldn't be opened. Open it from your apps.", !!r.error);
+};
+// ---- "Make your own" links from the website ---------------------------------
+// A link never installs by itself. With an unchanged copy here, the Helper
+// opens it with the link's words in its change box; otherwise the app's
+// sheet opens, holding the words, and only Get installs it. Nothing is sent:
+// the person reads the words and sends them in the app's own window. A link
+// for an app being got, held in the sheet, or just handled is ignored, so a
+// page firing links can't stack windows or copies.
+let links = [], linking = false;
+const handled = new Map();
+const linkId = l => ((/^openvaffel:\/\/explore\/([^/?#]*)/i.exec(l) || [])[1] || l).toLowerCase();
+async function nextLink() {
+  if (linking || !links.length) return;
+  const link = links.shift(), id = linkId(link);
+  if (getting.has(id) || (held && held.id === id && !$("exploreVeil").hidden) || Date.now() - (handled.get(id) || 0) < 5000) return nextLink();
+  linking = true; handled.set(id, Date.now());
+  const el = $("explore").hidden ? $("s") : $("pMsg");
+  const r = await run({ op: "explore_link", link });
+  if (r.error) say(el, plain(r.error), true);
+  else if (r.ok.opened) { say(el, r.ok.name + " is open." + (r.ok.words ? " The link's words are in its change box: send them when you're ready." : "")); load(); }
+  else if (r.ok.listing) { held = { id: r.ok.listing.id, prompt: r.ok.prompt }; detail(r.ok.listing); }
+  handled.set(id, Date.now());
+  linking = false; nextLink();
+}
+$("toExplore").onclick = openExplore;
+$("pBack").onclick = () => { $("explore").hidden = true; $("pBack").hidden = true; $("home").hidden = false; };
+$("pdClose").onclick = () => { held = null; parkFrom($("pdSign")); $("exploreVeil").hidden = true; };
+$("exploreVeil").onclick = e => { if (e.target === $("exploreVeil")) $("pdClose").onclick(); };
 loadSettings().then(load).then(window.__shared); setInterval(load, 5000);
 </script></body></html>

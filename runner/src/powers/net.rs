@@ -154,7 +154,7 @@ pub(crate) fn online(me: &App) -> bool {
     if me.making {
         return preview_mark(&me.folder).exists();
     }
-    net_state(&me.folder) == Grant::Yes
+    net_state(&me.folder) == Grant::Yes && super::listed(&me.folder, "internet")
 }
 
 /// Called as each page starts: an app without the internet has no peer
@@ -355,6 +355,7 @@ mod tests {
             id: None,
             check: check.then(|| folder.join("report.json")),
             helper: None,
+            helper_team: None,
             manager: false,
             making,
             env: vec![],

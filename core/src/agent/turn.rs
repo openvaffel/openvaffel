@@ -82,7 +82,18 @@ impl Backend {
         matches!(self, Backend::Open(o) if o.price == (0.0, 0.0))
     }
 
-    fn for_model(m: &str) -> Result<Self> {
+    /// Whether what the builder sends stays on this Mac.
+    fn is_local(&self) -> bool {
+        matches!(self, Backend::Open(o) if o.is_local())
+    }
+
+    /// OpenVaffel's own model: its server meters what it costs.
+    fn is_account(&self) -> bool {
+        matches!(self, Backend::Open(o) if o.is_account())
+    }
+
+    /// The backend for model `m`, for the build `build` (`account::new_build_id`).
+    fn for_model(m: &str, build: &str) -> Result<Self> {
         if m.starts_with("claude-") {
             let key = crate::model::key_for("anthropic", "ANTHROPIC_API_KEY").ok_or_else(|| {
                 anyhow!("No Anthropic key yet. Choose a model in OpenVaffel first.")
@@ -97,6 +108,16 @@ impl Backend {
             return Ok(Backend::Open(crate::oai::Oai::new(base, key, m)));
         }
         let id = crate::model::settings().provider;
+        if id == crate::account::PROVIDER {
+            use crate::account::Vault;
+            let session = crate::account::Keychain
+                .get()
+                .ok_or_else(|| anyhow!(crate::account::SIGNED_OUT))?;
+            let base = crate::account::Server::current()?.model_base();
+            return Ok(Backend::Open(crate::oai::Oai::for_account(
+                base, session, m, build,
+            )));
+        }
         let p = crate::model::providers()?
             .get(&id)
             .cloned()
@@ -122,6 +143,9 @@ impl Backend {
     fn cost(&self, m: &str, u: &Value) -> f64 {
         match self {
             Backend::Claude(_) => claude::cost(m, u),
+            // Not the person's money: its server meters the account's
+            // budget. Any cost it reports stays in the usage, for the record.
+            Backend::Open(o) if o.is_account() => 0.0,
             Backend::Open(o) => {
                 let _ = m;
                 crate::oai::cost(o.price, u)
@@ -138,9 +162,15 @@ pub(super) fn run_live(
     live: &Live,
 ) -> Result<Finished> {
     let (cap, app_cap) = limits();
-    let client = Backend::for_model(&model())?;
-    // A model on this Mac costs nothing, so no limit applies to it.
-    let free = client.is_free();
+    let client = Backend::for_model(&model(), &crate::account::new_build_id())?;
+    // A model on this Mac costs nothing, so no limit applies to it. Nor to
+    // OpenVaffel's model: its server meters the account's budget, and none
+    // of it counts towards the person's own limits.
+    let free = client.is_free() || client.is_account();
+    // Whether what the checks show goes to a model on this computer, and so
+    // whether they may show the app's saved data (`check::shows_real_data`).
+    let local = client.is_local();
+    let hidden = ws.join("data/store.json").exists() && !crate::check::shows_real_data(ws, local);
     std::fs::create_dir_all(ws.join("app"))?;
     let log_path = ws.join("agent.jsonl");
     let log = |v: &Value| {
@@ -155,7 +185,7 @@ pub(super) fn run_live(
     };
     let existing = ws.join("app/index.html").exists();
     let first = if existing {
-        format!("This app already exists (use `list` and `view` to see it). The person asks for this change:\n\n{request}\n\nMake the change carefully, keep everything else working and keep the person's saved data (same store keys). Check it, then call finish (keep the name unless the person asked otherwise).")
+        format!("This app already exists (use `list` and `view` to see it). The person asks for this change:\n\n{request}\n\nMake the change carefully, keep everything else working and keep the person's saved data (same store keys). Check it, then call finish (keep the name unless the person asked otherwise).{}", if hidden { "\n\nThe saved data in your checks is a stand-in: the same keys and shape as the person's, with made-up values (their real data stays on their computer). Don't change how data is stored to suit it." } else { "" })
     } else {
         format!("The person describes the app they want:\n\n{request}")
     };
@@ -264,11 +294,16 @@ pub(super) fn run_live(
         let dollars = client.cost(&model(), &t.usage);
         job_spent = add_spend(job, dollars, &t.usage)?;
         usd += dollars;
-        live.set("usd", json!((usd * 100.0).round() / 100.0));
-        (ev.say)(&format!(
-            "Step {turn} done · this app ${job_spent:.2} · this month ${:.2}",
-            spent_this_month()
-        ));
+        // OpenVaffel's model costs the person nothing here: no "$0.00".
+        if client.is_account() {
+            (ev.say)(&format!("Step {turn} done"));
+        } else {
+            live.set("usd", json!((usd * 100.0).round() / 100.0));
+            (ev.say)(&format!(
+                "Step {turn} done · this app ${job_spent:.2} · this month ${:.2}",
+                spent_this_month()
+            ));
+        }
         log(
             &json!({ "turn": turn, "stop": t.stop_reason, "usd": dollars, "usage": t.usage,
                      "content": t.content.iter().map(|b| { let mut b = b.clone(); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
@@ -305,7 +340,7 @@ pub(super) fn run_live(
             let id = c.get("id").cloned().unwrap_or(Value::Null);
             let name = c.get("name").and_then(Value::as_str).unwrap_or("");
             let input = c.get("input").cloned().unwrap_or(json!({}));
-            let r = run_tool(ws, name, &input, &mut finished, ev, live);
+            let r = run_tool(ws, name, &input, &mut finished, ev, live, local);
             if r.is_ok() && matches!(name, "create" | "replace" | "insert") {
                 changed = true;
                 let part = input
@@ -408,6 +443,32 @@ pub(super) fn keep_what_was_made(ws: &Path, new_app: bool, why: &str) -> Result<
         summary: String::new(),
         unfinished: Some(why.to_string()),
     })
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::Backend;
+    use serde_json::json;
+
+    #[test]
+    fn openvaffels_model_costs_nothing_here_whatever_it_reports() {
+        let u = json!({ "input_tokens": 1000, "output_tokens": 100, "cost": 0.5 });
+        let ours = Backend::Open(crate::oai::Oai::for_account(
+            "http://127.0.0.1:1/v1".into(),
+            String::new(),
+            "openvaffel",
+            "b",
+        ));
+        assert!(ours.is_account() && !ours.is_local());
+        assert_eq!(ours.cost("openvaffel", &u), 0.0);
+        // Your own provider is still counted by its price.
+        let mine = Backend::Open(crate::oai::Oai::new(
+            "http://127.0.0.1:1/v1".into(),
+            String::new(),
+            "m",
+        ));
+        assert!(!mine.is_account());
+    }
 }
 
 #[cfg(test)]
