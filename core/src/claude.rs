@@ -35,24 +35,30 @@ pub struct Claude {
     agent: ureq::Agent,
     /// Where the calls go: `API`, or a test server.
     api: String,
+    /// How long Claude may send nothing before a call is given up.
+    idle: std::time::Duration,
 }
 
 impl Claude {
     pub fn new(key: String) -> Self {
+        let idle = crate::stream::idle(false);
         Claude {
             key,
-            agent: crate::stream::agent(crate::stream::IDLE, true, 0),
+            agent: crate::stream::agent(idle, true, 0),
             api: API.into(),
+            idle,
         }
     }
 
     /// Claude at a test server's address.
     #[cfg(test)]
     pub(crate) fn at(api: String) -> Self {
+        let idle = crate::stream::IDLE;
         Claude {
             key: "k".into(),
-            agent: crate::stream::agent(crate::stream::IDLE, false, 0),
+            agent: crate::stream::agent(idle, false, 0),
             api,
+            idle,
         }
     }
 
@@ -108,12 +114,11 @@ impl Claude {
                 Ok(l) => l,
                 Err(crate::stream::End::Done) => break,
                 Err(crate::stream::End::Cut { silent: true }) => {
-                    bail!("{}", crate::stream::cut_words(true, crate::stream::IDLE))
+                    bail!("{}", crate::stream::cut_words(true, self.idle))
                 }
                 Err(crate::stream::End::Cut { silent: false }) => {
                     return Err(crate::stream::Retry::cut(crate::stream::cut_words(
-                        false,
-                        crate::stream::IDLE,
+                        false, self.idle,
                     ))
                     .into())
                 }
@@ -236,11 +241,9 @@ impl Claude {
         }
         // Closed before the end of the message: cut off, not finished.
         if !ended {
-            return Err(crate::stream::Retry::cut(crate::stream::cut_words(
-                false,
-                crate::stream::IDLE,
-            ))
-            .into());
+            return Err(
+                crate::stream::Retry::cut(crate::stream::cut_words(false, self.idle)).into(),
+            );
         }
         // A tool_use whose input never closed (cut off) still needs an input.
         for (i, b) in blocks.iter_mut().enumerate() {

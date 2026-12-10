@@ -13,10 +13,25 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 
 /// How long a model's server may send nothing before the call is given up.
-/// A model on this computer may take far longer to read a long conversation
-/// before it writes its first word.
-pub(crate) const IDLE: Duration = Duration::from_secs(120);
+/// A reasoning model may think for minutes without a word, and OpenVaffel's
+/// server passes on only the lines that carry the answer; a model on this
+/// computer may take far longer still to read a long conversation before it
+/// writes its first word.
+pub(crate) const IDLE: Duration = Duration::from_secs(300);
 pub(crate) const IDLE_LOCAL: Duration = Duration::from_secs(600);
+
+/// How long a call may wait in silence: OPENVAFFEL_IDLE_SECS when set (any
+/// model), else `IDLE`, or `IDLE_LOCAL` for a model on this computer.
+pub(crate) fn idle(local: bool) -> Duration {
+    idle_from(openvaffel_platform::names::var("IDLE_SECS").ok(), local)
+}
+
+fn idle_from(set: Option<String>, local: bool) -> Duration {
+    set.and_then(|v| v.trim().parse().ok())
+        .filter(|&s: &u64| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(if local { IDLE_LOCAL } else { IDLE })
+}
 /// How often a waiting call looks at Stop.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -322,6 +337,16 @@ pub(crate) mod tests {
 
     fn call(base: &str, idle: Duration) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
         agent(idle, false, 0).post(&format!("{base}/x"))
+    }
+
+    #[test]
+    fn the_silence_allowed_is_minutes_and_can_be_set() {
+        assert_eq!(idle_from(None, false), Duration::from_secs(300));
+        assert_eq!(idle_from(None, true), Duration::from_secs(600));
+        assert_eq!(idle_from(Some("45".into()), false), Duration::from_secs(45));
+        assert_eq!(idle_from(Some("45".into()), true), Duration::from_secs(45));
+        assert_eq!(idle_from(Some("x".into()), false), IDLE);
+        assert_eq!(idle_from(Some("0".into()), true), IDLE_LOCAL);
     }
 
     #[test]

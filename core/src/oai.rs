@@ -266,15 +266,7 @@ impl Oai {
         let vision = sees_images(model);
         let price = price(&base, model);
         let forwarded = forwarded(model);
-        let idle = openvaffel_platform::names::var("IDLE_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .map(Duration::from_secs)
-            .unwrap_or(if local_base(&base) && !forwarded {
-                crate::stream::IDLE_LOCAL
-            } else {
-                crate::stream::IDLE
-            });
+        let idle = crate::stream::idle(local_base(&base) && !forwarded);
         Oai {
             base,
             key,
