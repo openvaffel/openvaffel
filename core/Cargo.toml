@@ -30,6 +30,8 @@ getrandom = "0.3"
 minisign = "=0.11.0"
 semver = "1"
 sha2 = "0.10"
+# Change Icon…: a PNG or JPEG of the person's own, read and made square.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

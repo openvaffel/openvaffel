@@ -910,11 +910,23 @@ pub fn reinstall(app: &str) -> Result<AppInfo> {
 
 /// `reinstall`, for a caller holding the app's lock.
 fn reinstall_held(folder: &Path) -> Result<AppInfo> {
-    let folder = folder.to_path_buf();
-    let mut info = read_info(&folder)?;
+    let info = read_info(folder)?;
     let svg = std::fs::read_to_string(folder.join("icon.svg"))
         .unwrap_or_else(|_| install::fallback_icon(&info.id));
-    let path = install::install(&folder, &info.id, &info.name, &svg)?;
+    reinstall_with(folder, info, &svg, &install::install)
+}
+
+/// Installs the app kept in `folder` (`info`) again, with `svg` as its
+/// icon and `install` making the copy (tests give a stand-in), and records
+/// the new copy. For a caller holding the app's lock.
+pub(crate) fn reinstall_with(
+    folder: &Path,
+    mut info: AppInfo,
+    svg: &str,
+    install: &dyn Fn(&Path, &str, &str, &str) -> Result<PathBuf>,
+) -> Result<AppInfo> {
+    let folder = folder.to_path_buf();
+    let path = install(&folder, &info.id, &info.name, svg)?;
     // A copy in the install folder from before the rename (Windows moved it
     // from Programs\OpenAs) goes once the new one is in place.
     if let Some(old) = info

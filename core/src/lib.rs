@@ -10,6 +10,7 @@ pub mod extract;
 pub mod install;
 pub mod keys;
 pub mod make;
+pub mod manage;
 pub mod model;
 pub mod oai;
 pub mod paths;
