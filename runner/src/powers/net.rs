@@ -73,9 +73,11 @@ pub fn set_net(folder: &Path, on: bool) -> Result<(), String> {
     std::fs::rename(&tmp, dir.join("permissions.json")).map_err(|e| e.to_string())
 }
 
-/// What only an app with the internet has, besides the content policy:
-/// peer connections (their STUN step) and link preconnects (a lookup of any
-/// host name). Sets them on `prefs`; true if anything changed.
+/// What only an app with the internet has, besides the content policy: link
+/// preconnects (a lookup of any host name). Peer connections are off even
+/// online: their TURN and STUN steps go past the gate and the rules, to any
+/// address (calls between apps aren't something an app can do yet). Sets
+/// them on `prefs`; true if anything changed.
 #[cfg(target_os = "macos")]
 unsafe fn web_extras(prefs: &objc2::runtime::AnyObject, on: bool) -> bool {
     use objc2::{class, msg_send, runtime::AnyObject, sel};
@@ -83,8 +85,8 @@ unsafe fn web_extras(prefs: &objc2::runtime::AnyObject, on: bool) -> bool {
     let can: bool = msg_send![prefs, respondsToSelector: sel!(_setPeerConnectionEnabled:)];
     if can {
         let was: bool = msg_send![prefs, _peerConnectionEnabled];
-        if was != on {
-            let _: () = msg_send![prefs, _setPeerConnectionEnabled: on];
+        if was {
+            let _: () = msg_send![prefs, _setPeerConnectionEnabled: false];
             changed = true;
         }
     }
