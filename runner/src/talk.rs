@@ -25,6 +25,13 @@ pub(crate) fn take_prefill(folder: &Path) -> Option<String> {
         .filter(|w| !w.is_empty())
 }
 
+/// The only page a "talk" webview may show: the column itself, built in.
+/// The label is what lets a page ask for the column's commands, so it
+/// never goes anywhere else (the app's own page among them).
+pub(crate) fn is_talk_page(u: &tauri::Url) -> bool {
+    (u.scheme() == "app" || u.host_str() == Some("app.localhost")) && u.path() == "/__oa/talk.html"
+}
+
 pub(crate) fn only_talk(webview: &tauri::Webview) -> Result<(), String> {
     if webview.label() == "talk" {
         Ok(())

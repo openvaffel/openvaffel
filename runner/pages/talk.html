@@ -479,6 +479,9 @@ function render() {
   // Share: the saved app, or a finished draft (saved first); never one
   // still being built, saved or thrown away.
   const sb = $("tbShare");
+  // The saved app opened its own sheet; a little later the bar may share again
+  // (that sheet was closed, or couldn't open).
+  if (savedToShare && S.moved && !savedClear) savedClear = setTimeout(() => { savedToShare = false; render(); }, SAVED_SHARE_HOLD);
   sb.disabled = sharing || !(shareSaved() || shareFirst(m));
   sb.title = m && !S.moved && m.phase !== "done" ? "It can be shared once it's ready" : "Share";
   sb.setAttribute("aria-label", sb.title);
@@ -655,7 +658,8 @@ $("tbSave").onclick = () => oa.ask(true);
 // File Explorer shows it.
 // `savedToShare`: the save was made with Share, so the saved app shares
 // itself; the bar doesn't open a second sheet beside it.
-let sharing = false, savedToShare = false;
+let sharing = false, savedToShare = false, savedClear = 0;
+let SAVED_SHARE_HOLD = 10000; // `let`: the page checks shorten it
 const shareSaved = () => !!(S && S.moved && S.moved.id) && !savedToShare;
 const shareFirst = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
 $("tbShare").onclick = async () => {

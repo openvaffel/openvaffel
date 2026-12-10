@@ -433,8 +433,9 @@ mod tests {
     }
 
     /// A link inside the sharing folder is followed before the check: one
-    /// pointing out is refused; a sharing folder reached through a link (as
-    /// the data folder is, after the rename) still works.
+    /// pointing out is refused; a sharing folder that is itself a link is
+    /// refused, but one inside a data folder reached through a link (as it
+    /// is after the rename) works.
     #[test]
     #[cfg(unix)]
     fn links_are_resolved_before_the_check() {
@@ -451,6 +452,10 @@ mod tests {
         // anywhere); a file reached through a link to the real one is fine.
         assert!(exported_file(&root.join("alias"), &sharing.join("1/Tea.vaffel")).is_err());
         assert!(exported_file(&sharing, &root.join("alias/1/Tea.vaffel")).is_ok());
+        // The data folder reached through a link, its sharing folder real.
+        let data = root.join("data");
+        symlink(&root, &data).unwrap();
+        assert!(exported_file(&data.join("sharing"), &data.join("sharing/1/Tea.vaffel")).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
 

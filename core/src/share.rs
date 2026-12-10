@@ -74,10 +74,11 @@ pub fn export_for_sheet(app_folder: &Path, sharing: &Path) -> Result<PathBuf> {
     }
     sweep(sharing, KEEP_SHARED, std::time::SystemTime::now());
     // A folder of its own: `create_dir` fails rather than share one.
+    let mut tries = 0;
     let dir = loop {
         let dir = sharing.join(unique());
         match std::fs::create_dir(&dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
             r => break r.map(|()| dir)?,
         }
     };
@@ -262,11 +263,19 @@ fn is_unique_name(n: &str) -> bool {
     })
 }
 
+/// `<pid>-<nanos>`, the nanos at least one more than the last one this
+/// process gave, so two never repeat even with a coarse or wrong clock.
 fn unique() -> String {
-    let n = std::time::SystemTime::now()
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX - 1));
+    let n = LAST
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            Some(now.max(last.saturating_add(1)))
+        })
+        .map_or(now, |last| now.max(last.saturating_add(1)));
     format!("{}-{n}", std::process::id())
 }
 
@@ -440,6 +449,12 @@ mod tests {
 
     /// Only what's older than the time kept goes; links are removed, and
     /// what they point to stays.
+    #[test]
+    fn share_folder_names_never_repeat() {
+        let names: std::collections::HashSet<_> = (0..1000).map(|_| unique()).collect();
+        assert_eq!(names.len(), 1000);
+    }
+
     #[test]
     fn share_folder_names_are_recognised() {
         assert!(is_unique_name(&unique()));

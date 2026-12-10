@@ -140,8 +140,9 @@ new version; the app's saved data is never touched.
 
 ## Sharing
 
-**Share…** in an app's menu, or in the menu on its tile in OpenVaffel (right-click
-it, or its "···"), makes `<App>.vaffel` (its code and icon, never its data) and
+**Share…** in an app's menu, the Share button in its column (or in the bar while
+it's being made), or the menu on its tile in OpenVaffel (right-click it, or its
+"···"), makes `<App>.vaffel` (its code and icon, never its data) and
 opens the Mac's share sheet with it; on Windows the file goes to Downloads. Opening that file in OpenVaffel shows the app and its code before you save it.
 A shared app starts with no permissions and can never get full access.
 

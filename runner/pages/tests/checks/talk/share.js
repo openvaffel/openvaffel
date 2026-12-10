@@ -115,6 +115,7 @@ PC.test("talkshare", "thrown away: nothing to share", W => { W.talk = draft("don
 
 PC.test("talkshare", "after Save and Share the saved app shares itself: the bar doesn't open a second sheet", W => { W.talk = draft("done"); }, async t => {
   await t.until("ready", () => !btn().disabled);
+  SAVED_SHARE_HOLD = 2500;
   t.click(btn());
   await t.until("it asks to save, with share", () => asks().length === 1);
   window.__oaChose(true, "Tea Timer", true);
@@ -124,6 +125,10 @@ PC.test("talkshare", "after Save and Share the saved app shares itself: the bar 
   t.click(btn());
   await t.settle(300);
   t.ok("no second export or sheet", t.count("share_export") === 0 && PCSTUB.calls("share_sheet").length === 0);
+  // A while later (its own sheet closed, or it couldn't open), the bar shares again.
+  await t.until("Share comes back", () => !btn().disabled, 6000);
+  t.click(btn());
+  await t.until("the sheet opens", () => PCSTUB.calls("share_sheet").length === 1);
 });
 
 PC.test("talkshare", "a plain Save as App, then Share: the sheet opens", W => { W.talk = draft("done"); }, async t => {

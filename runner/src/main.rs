@@ -447,7 +447,10 @@ fn main() {
                 // Not while it is being made: half-written files throw as they land.
                 let ab = if making { ab } else { ab.initialization_script(GUARD) };
                 win.add_child(ab, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(start_w, start_h))?;
-                let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html")).initialization_script(oa_bridge(&title));
+                let tb = tauri::webview::WebviewBuilder::new("talk", url("/__oa/talk.html"))
+                    .initialization_script(oa_bridge(&title))
+                    .on_navigation(talk::is_talk_page)
+                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
                 // On Windows both pages are http://app.localhost: the column
                 // keeps a profile of its own (it stores nothing), so nothing
                 // the app's page leaves there (a service worker) reaches it.
