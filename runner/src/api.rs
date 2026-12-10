@@ -57,9 +57,9 @@ fn put(map: &mut Map<String, Value>, key: String, value: Value) -> Result<Vec<u8
         return Err("too-big: one value can be at most 5 MB; keep big files with app.files".into());
     }
     let old = map.insert(key.clone(), value);
-    let grew = old.as_ref().map_or(true, |o| {
-        serde_json::to_vec(o).map_or(0, |b| b.len()) < size
-    });
+    let grew = old
+        .as_ref()
+        .is_none_or(|o| serde_json::to_vec(o).map_or(0, |b| b.len()) < size);
     let bytes = serde_json::to_vec(&*map).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_STORE && grew {
         match old {
