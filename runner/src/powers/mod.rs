@@ -804,6 +804,37 @@ mod tests {
     }
 
     #[test]
+    fn full_paths_are_read_as_written() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(full_path("notes.txt", &home), None);
+        assert_eq!(full_path("sub/a.txt", &home), None);
+        #[cfg(unix)]
+        {
+            let h = home.to_string_lossy().trim_start_matches('/').to_string();
+            assert_eq!(
+                full_path("/etc/hosts", &home),
+                Some(("/".into(), "etc/hosts".into()))
+            );
+            assert_eq!(full_path("~", &home), Some(("/".into(), h.clone())));
+            assert_eq!(
+                full_path("~/a.txt", &home),
+                Some(("/".into(), format!("{h}/a.txt")))
+            );
+            assert_eq!(full_path("~\\a.txt", &home), None);
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                full_path(r"C:\Users\me\x.txt", &home),
+                Some((r"C:\".into(), r"Users\me\x.txt".into()))
+            );
+            assert_eq!(full_path(r"D:\", &home), Some((r"D:\".into(), "".into())));
+            assert!(full_path(r"~\Documents", &home).is_some());
+            assert!(full_path("~/Documents", &home).is_some());
+        }
+    }
+
+    #[test]
     fn rates_hold() {
         use std::time::{Duration, Instant};
         static LIMITS: [(usize, Duration); 2] =

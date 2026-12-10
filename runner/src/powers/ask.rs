@@ -500,34 +500,33 @@ pub async fn files_op(
     if me.check.is_some() || me.making {
         return Err("no-folder: no folder has been chosen yet".into());
     }
-    // With full access, a path may be absolute (/…) or start at home (~/…).
-    let abs = |v: &Value| {
-        v.as_str()
-            .is_some_and(|p| p.starts_with('/') || p == "~" || p.starts_with("~/"))
-    };
-    if ["path", "from", "to"]
-        .iter()
-        .any(|k| args.get(k).is_some_and(abs))
-    {
+    // With full access, a path may be absolute (/…, C:\…) or start at home (~/…).
+    let home = dirs::home_dir().unwrap_or_default();
+    if ["path", "from", "to"].iter().any(|k| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|p| full_path(p, &home).is_some())
+    }) {
         need(&me, "full").map_err(|_| "not-allowed: full paths need full access; call app.permissions.request(['full']) from a click, or use a path inside the chosen folder".to_string())?;
-        let home = dirs::home_dir().unwrap_or_default();
         let mut a = args.clone();
+        let mut root: Option<PathBuf> = None;
         for k in ["path", "from", "to"] {
             if let Some(p) = args.get(k).and_then(Value::as_str) {
-                let full = if p == "~" {
-                    home.clone()
-                } else if let Some(r) = p.strip_prefix("~/") {
-                    home.join(r)
-                } else {
-                    PathBuf::from(p)
-                };
-                a[k] = json!(full.to_string_lossy().trim_start_matches('/'));
+                let (r, rel) = full_path(p, &home).ok_or_else(|| {
+                    format!("“{p}” needs to be a full path too, like the other one")
+                })?;
+                if root.as_ref().is_some_and(|x| *x != r) {
+                    return Err("both paths need to be on the same disk".into());
+                }
+                a[k] = json!(rel);
+                root = Some(r);
             }
         }
+        let root = root.unwrap_or_else(|| PathBuf::from("/"));
         if op == "folder" {
-            return Ok(json!({ "name": "/" }));
+            return Ok(json!({ "name": root.to_string_lossy() }));
         }
-        return file_op(Path::new("/"), &op, &a);
+        return file_op(&root, &op, &a);
     }
     let root = match (state(&me.folder, "folder"), load(&me.folder).get("folder").and_then(Value::as_str)) {
         (Grant::Yes, Some(p)) => {
@@ -546,6 +545,41 @@ pub async fn files_op(
         return Ok(json!({ "name": folder_name(&root.to_string_lossy()) }));
     }
     file_op(&root, &op, &args)
+}
+
+/// A full path an app gives (with full access): absolute, or from home
+/// ("~", "~/…", and "~\\…" on Windows). The disk it starts at, and the rest
+/// as a path inside it; None for a path inside the chosen folder.
+pub(crate) fn full_path(p: &str, home: &Path) -> Option<(PathBuf, String)> {
+    let full = if p == "~" {
+        home.to_path_buf()
+    } else if let Some(r) = p
+        .strip_prefix("~/")
+        .or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows)))
+    {
+        home.join(r)
+    } else if Path::new(p).is_absolute()
+        || p.starts_with('/')
+        || cfg!(windows) && p.starts_with('\\')
+    {
+        PathBuf::from(p)
+    } else {
+        return None;
+    };
+    let mut root = PathBuf::new();
+    let mut rest = PathBuf::new();
+    for c in full.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir if rest.as_os_str().is_empty() => {
+                root.push(c)
+            }
+            _ => rest.push(c),
+        }
+    }
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    Some((root, rest.to_string_lossy().into_owned()))
 }
 
 pub(crate) fn need(me: &App, name: &str) -> Result<(), String> {
