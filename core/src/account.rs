@@ -489,7 +489,7 @@ pub fn get_app<T>(
         .ok()
         .filter(|e| e.valid() && e.id == id)
         .ok_or_else(|| {
-            anyhow!("Wander sent a listing that isn't valid, so nothing was installed.")
+            anyhow!("The Gallery sent a listing that isn't valid, so nothing was installed.")
         })?;
     if shown.is_some_and(|s| !s.covers(&entry)) {
         return Ok(Gate::Changed(Box::new(entry)));
