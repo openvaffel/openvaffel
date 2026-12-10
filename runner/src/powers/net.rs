@@ -430,7 +430,9 @@ pub(crate) enum PageWeb {
     /// straight to whatever a name points at, this computer included, and
     /// could read the answer: it fetches with `app.fetch`, which checks
     /// every address, and has no live feeds (wss) of its own. Pictures and
-    /// the like still go straight to the address a name gives.
+    /// the like still go straight to the address a name gives. (Only a Mac
+    /// ever needs it.)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Pictures,
     /// Through the gate (any https and wss).
     On,
