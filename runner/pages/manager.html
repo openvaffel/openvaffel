@@ -279,7 +279,7 @@ svg.av{border-radius:0}
 </div></div>
 <div class="veil" id="shareVeil" hidden><div class="sheet" role="dialog" aria-label="Shared app">
   <div class="top"><img id="shIcon" alt=""><div style="flex:1;min-width:0"><input id="shName" spellcheck="false" aria-label="App name"><div class="from" id="shFrom"></div></div></div>
-  <div class="safe">Shared with you. It starts with no permissions and asks like any app you make. It can never get full access to your Mac. Once it's yours, you can change it by asking.</div>
+  <div class="safe">Shared with you. It starts with no permissions and asks like any app you make. It can never get full access to this computer. Once it's yours, you can change it by asking.</div>
   <div id="shCode" hidden><div class="tabs" id="shTabs"></div><pre id="shSrc"></pre></div>
   <div class="row2"><button class="go" id="shInstall">Save as App</button><span class="back" id="shShow" role="button" tabindex="0">Show code</span><span class="grow"></span><span class="back" id="shCancel" role="button" tabindex="0">Cancel</span></div>
   <div class="msg" id="shMsg" style="text-align:left;min-height:0"></div>
@@ -489,9 +489,11 @@ function buildsLeft() {
   const a = A && A.signed_in && A.account;
   if (!(a && a.left && a.left.builds)) return null;
   // Pro: the server's count of the period's builds (`pro_builds`), when it sends one.
-  const p = a.plan === "pro" && a.pro_builds || {}, n = x => typeof x === "number" ? x : null;
-  const b = { low: a.left.builds.low, high: a.left.builds.high, pro: a.plan === "pro", of: n(p.of), bestLeft: n(p.best_left), bestOf: n(p.best_of), ends: n(p.period_end) };
-  if (n(p.left) !== null) b.low = b.high = p.left;
+  // Never fewer than none: a count past zero (builds still going when the
+  // period's last one was taken) means none left.
+  const p = a.plan === "pro" && a.pro_builds || {}, n = x => typeof x === "number" ? x : null, left = x => n(x) === null ? x : Math.max(0, x);
+  const b = { low: left(a.left.builds.low), high: left(a.left.builds.high), pro: a.plan === "pro", of: n(p.of), bestLeft: left(n(p.best_left)), bestOf: n(p.best_of), ends: n(p.period_end) };
+  if (n(p.left) !== null) b.low = b.high = left(p.left);
   return b;
 }
 // Pro: "12 of 30 builds left this month · 3 with the best model".
