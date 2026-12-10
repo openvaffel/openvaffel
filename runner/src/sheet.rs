@@ -114,6 +114,11 @@ fn open_card(app: &AppHandle, name: &str, icon: Option<String>) -> bool {
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     #[cfg(windows)]
     let b = b.additional_browser_args(&crate::powers::browser_args());
+    #[cfg(windows)]
+    let b = match crate::powers::profile() {
+        Some(d) => b.data_directory(d),
+        None => b,
+    };
     let Ok(card) = win.add_child(
         b,
         tauri::LogicalPosition::new(0.0, 0.0),
