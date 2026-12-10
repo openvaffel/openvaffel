@@ -202,3 +202,12 @@ PC.test("build", "the shelf: ideas when empty, tiles once there are apps", W => 
   t.click([...document.querySelectorAll("#list .app")].find(a => a.textContent.startsWith("App 6")));
   await t.until("a tile opens its app", () => t.sent("open").some(r => r.app === "a6"));
 });
+
+PC.test("build", "Escape closes the sign-in card, like its close", null, async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.wait(() => t.vis("signVeil"));
+  t.key(document.activeElement, "Escape");
+  t.ok("closed", !t.vis("signVeil"));
+  t.eq("the words stay", t.$("t").value, "A budget");
+});

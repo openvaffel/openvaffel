@@ -106,3 +106,22 @@ PC.test("gallery", "a Make your own link opens the app's sheet, holding its word
   await t.settle(100);
   t.eq("the same link again is let go", t.count("explore_link"), 1);
 });
+
+PC.test("gallery", "a card's sheet: focus goes in, Tab stays inside, Escape closes it and focus comes back", six, async t => {
+  await openGallery(t);
+  const card = cardOf("App f");
+  card.focus();
+  t.key(card, "Enter");
+  t.ok("open", t.vis("exploreVeil"));
+  t.eq("marked modal", document.querySelector("#exploreVeil [role=dialog]").getAttribute("aria-modal"), "true");
+  await t.until("focus moves into the sheet", () => t.$("exploreVeil").contains(document.activeElement));
+  const inside = [...t.$("exploreVeil").querySelectorAll('button:not(:disabled), input:not(:disabled), textarea, a[href], [tabindex="0"]')].filter(e => e.getClientRects().length);
+  inside.at(-1).focus();
+  t.key(inside.at(-1), "Tab");
+  t.ok("Tab from the last goes to the first", document.activeElement === inside[0]);
+  t.key(inside[0], "Tab", { shift: true });
+  t.ok("Shift-Tab from the first goes to the last", document.activeElement === inside.at(-1));
+  t.key(document.activeElement, "Escape");
+  t.ok("Escape closes it", !t.vis("exploreVeil"));
+  await t.until("focus back on the card", () => document.activeElement === card);
+});

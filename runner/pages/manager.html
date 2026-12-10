@@ -374,14 +374,14 @@ svg.av{border-radius:0}
   <div class="hint" id="siMsg"></div>
   <div class="foot2" id="siFoot"><span class="back" id="siAgain" role="button" tabindex="0" hidden>Send a new code</span><span class="back" id="siBack" role="button" tabindex="0" hidden>Use a different email</span><span class="back" id="siLater" role="button" tabindex="0" hidden>Not now</span><span class="back" id="siOther" role="button" tabindex="0" hidden>Other ways to sign in</span></div>
 </div></div>
-<div class="veil" id="shareVeil" hidden><div class="sheet" role="dialog" aria-label="Shared app">
+<div class="veil" id="shareVeil" hidden><div class="sheet" aria-modal="true" role="dialog" aria-label="Shared app">
   <div class="top"><img id="shIcon" alt=""><div style="flex:1;min-width:0"><input id="shName" spellcheck="false" aria-label="App name"><div class="from" id="shFrom"></div></div></div>
   <div class="safe">Shared with you. It starts with no permissions and asks like any app you make. It can never get full access to this computer. Once it's yours, you can change it by asking.</div>
   <div id="shCode" hidden><div class="tabs" id="shTabs"></div><pre id="shSrc"></pre></div>
   <div class="row2"><button class="go" id="shInstall">Save as App</button><span class="back" id="shShow" role="button" tabindex="0">Show code</span><span class="grow"></span><span class="back" id="shCancel" role="button" tabindex="0">Cancel</span></div>
   <div class="msg" id="shMsg" style="text-align:left;min-height:0"></div>
 </div></div>
-<div class="veil" id="signVeil" hidden><div class="sheet auth" role="dialog" aria-labelledby="svTitle">
+<div class="veil" id="signVeil" hidden><div class="sheet auth" aria-modal="true" role="dialog" aria-labelledby="svTitle">
   <button class="x" id="svClose" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
   <svg class="svmark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="240" fill="#F6B93B"/><rect x="312.3" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/><rect x="599" y="378.9" width="112.6" height="204.8" rx="56.3" fill="#2A1D0A"/></svg>
   <h2 id="svTitle">Create your account</h2>
@@ -389,7 +389,7 @@ svg.av{border-radius:0}
   <div id="svForm"></div>
   <div class="svfoot"><span id="svSwap"><span id="svSwapQ"></span> <span class="act" id="svSwapGo" role="button" tabindex="0"></span></span><span class="act q" id="svOwn" role="button" tabindex="0">Use your own AI key instead</span></div>
 </div></div>
-<div class="veil" id="outVeil" hidden><div class="sheet sm" role="dialog" aria-labelledby="ouTitle">
+<div class="veil" id="outVeil" hidden><div class="sheet sm" aria-modal="true" role="dialog" aria-labelledby="ouTitle">
   <button class="x" id="ouClose" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
   <h2 id="ouTitle">No free builds left today</h2>
   <p class="sub" id="ouWhen"></p>
@@ -401,7 +401,7 @@ svg.av{border-radius:0}
   </div>
   <div class="foot3"><span class="back" id="ouWait" role="button" tabindex="0">Wait for tomorrow</span></div>
 </div></div>
-<div class="veil" id="rmVeil" hidden><div class="sheet sm" role="alertdialog" aria-labelledby="rmTitle" aria-describedby="rmSub">
+<div class="veil" id="rmVeil" hidden><div class="sheet sm" aria-modal="true" role="alertdialog" aria-labelledby="rmTitle" aria-describedby="rmSub">
   <h2 id="rmTitle"></h2>
   <p class="sub" id="rmSub"></p>
   <div class="buttons end"><button class="btn2" id="rmCancel">Cancel</button><button class="go sm danger" id="rmGo">Remove</button></div>
@@ -434,7 +434,7 @@ svg.av{border-radius:0}
 <div class="msg" id="pMsg"></div>
 </div>
 </main>
-<div class="veil" id="exploreVeil" hidden><div class="sheet pd" role="dialog" aria-labelledby="pdName">
+<div class="veil" id="exploreVeil" hidden><div class="sheet pd" aria-modal="true" role="dialog" aria-labelledby="pdName">
   <div class="frame"><img id="pdShot" alt=""></div>
   <div class="side">
     <div class="who"><span id="pdAv"></span><span id="pdBy"></span><button class="x" id="pdClose" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></div>
@@ -1108,6 +1108,42 @@ function rmCancel() {
 $("rmCancel").onclick = rmCancel;
 $("rmVeil").onclick = e => { if (e.target === $("rmVeil")) rmCancel(); };
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("rmVeil").hidden) { e.preventDefault(); rmCancel(); } });
+// The sheets: Escape closes the one on top (as its own close does), Tab
+// stays inside it, and focus goes in when it opens and back when it closes.
+// (rmVeil has its own Escape above.)
+const SHEETS = [["exploreVeil", "pdClose"], ["shareVeil", "shCancel"], ["outVeil", "ouClose"], ["signVeil", "svClose"], ["rmVeil", null]];
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea, a[href], [tabindex="0"]';
+const topSheet = () => SHEETS.map(([v, x]) => [$(v), x]).filter(([v]) => !v.hidden).pop();
+const onScreen = el => el.getClientRects().length > 0;
+document.addEventListener("keydown", e => {
+  const top = topSheet();
+  if (!top || e.defaultPrevented) return;
+  const [veil, close] = top;
+  if (e.key === "Escape" && close && !e.isComposing) { e.preventDefault(); $(close).click(); return; }
+  if (e.key !== "Tab") return;
+  const all = [...veil.querySelectorAll(FOCUSABLE)].filter(onScreen);
+  if (!all.length) return;
+  const first = all[0], last = all[all.length - 1];
+  if (!veil.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+{
+  const back = new Map();
+  const watch = new MutationObserver(list => { for (const m of list) {
+    const veil = m.target;
+    if (!veil.hidden) {
+      if (back.has(veil)) continue;
+      back.set(veil, document.activeElement);
+      // A sheet that focused something itself keeps it.
+      requestAnimationFrame(() => { if (!veil.hidden && !veil.contains(document.activeElement)) { const f = [...veil.querySelectorAll(FOCUSABLE)].filter(onScreen)[0]; if (f) f.focus(); } });
+    } else {
+      const was = back.get(veil); back.delete(veil);
+      if (veil.contains(document.activeElement) || document.activeElement === document.body) { if (was && was.isConnected && onScreen(was)) was.focus(); }
+    }
+  } });
+  for (const [v] of SHEETS) watch.observe($(v), { attributes: true, attributeFilter: ["hidden"] });
+}
 $("rmGo").onclick = async () => {
   const p = rmFor; if (!p || $("rmGo").disabled) return;
   $("rmGo").disabled = true;
