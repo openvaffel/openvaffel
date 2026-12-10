@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 
+use crate::explore::{MAX_ATTRIBUTES, MAX_DECLARATIONS, MAX_ICON, MAX_VALUE};
+
 use crate::paths;
 
 /// `com.openvaffel.<slug>`: stable for the app's folder, so reinstalling keeps
@@ -43,20 +45,17 @@ fn is_old_id_of(id: &str, app_id: &str) -> bool {
         .is_some_and(|rest| rest == app_id || rest.ends_with(&format!(".{app_id}")))
 }
 
-/// The largest icon.svg read at all (an app's icon is a few kilobytes).
-pub const MAX_ICON: u64 = 256 * 1024;
-
-/// The most attributes one element of an icon may have. The XML reader
-/// checks each attribute against the others before it does anything else,
-/// so thousands on one element would take minutes.
-const MAX_ATTRIBUTES: usize = 256;
-
-/// Whether `svg` may be handed to an XML reader at all: at most `MAX_ICON`
-/// bytes, no document type with declarations of its own (entities), and
-/// at most `MAX_ATTRIBUTES` attributes on any element, found by one pass
-/// over the text: comments, CDATA and processing instructions are skipped
-/// whole, and in a tag each `=` outside quotes starts an attribute. Every
-/// parse of an icon is behind this.
+/// Whether `svg` may be handed to an XML reader at all, within the limits
+/// the account server holds icons to (`explore::MAX_ICON` and the rest):
+/// at most `MAX_ICON` bytes, no entity declarations, no document type with
+/// declarations of its own, at most `MAX_ATTRIBUTES` attributes on any
+/// element, `MAX_DECLARATIONS` namespace declarations in all, and values of
+/// at most `MAX_VALUE` (pictures and namespaces are measured exactly by
+/// `icon_is_inert`). One pass over the text: comments, CDATA and processing
+/// instructions are skipped whole, and in a tag each `=` outside quotes
+/// starts an attribute. Every parse of an icon is behind this. (The XML
+/// reader checks each attribute against the others first, so thousands on
+/// one element would take minutes.)
 pub fn icon_parsable(svg: &str) -> bool {
     // Entities are declared only so; an icon needs none.
     if svg.len() as u64 > MAX_ICON || svg.contains("<!ENTITY") {
@@ -68,7 +67,7 @@ pub fn icon_parsable(svg: &str) -> bool {
             .and_then(|rest| rest.find(end))
             .map(|k| from + k + end.len())
     };
-    let mut i = 0;
+    let (mut i, mut declarations) = (0, 0usize);
     while let Some(k) = svg[i..].find('<') {
         let at = i + k;
         let rest = &svg[at..];
@@ -100,25 +99,40 @@ pub fn icon_parsable(svg: &str) -> bool {
             }
             end
         } else {
-            // An element's tag: to its `>`, quotes taken whole.
-            let (mut j, mut quote, mut count) = (at + 1, None, 0usize);
+            // An element's tag: to its `>`, quoted values taken whole.
+            let (mut j, mut attributes) = (at + 1, 0usize);
             loop {
                 let Some(&c) = b.get(j) else { break Some(j) };
-                j += 1;
-                match quote {
-                    Some(q) if c == q => quote = None,
-                    Some(_) => {}
-                    None => match c {
-                        b'"' | b'\'' => quote = Some(c),
-                        b'=' => {
-                            count += 1;
-                            if count > MAX_ATTRIBUTES {
+                match c {
+                    b'"' | b'\'' => {
+                        let Some(close) = svg[j + 1..].find(c as char).map(|k| j + 1 + k) else {
+                            break None;
+                        };
+                        let value = &svg[j + 1..close];
+                        // Pictures and namespaces are measured by `icon_is_inert`.
+                        if value.encode_utf16().count() > MAX_VALUE
+                            && !value.starts_with("data:image/")
+                            && !is_declaration(name_before(b, at, j))
+                        {
+                            return false;
+                        }
+                        j = close + 1;
+                    }
+                    b'=' => {
+                        attributes += 1;
+                        if attributes > MAX_ATTRIBUTES {
+                            return false;
+                        }
+                        if is_declaration(name_before(b, at, j)) {
+                            declarations += 1;
+                            if declarations > MAX_DECLARATIONS {
                                 return false;
                             }
                         }
-                        b'>' => break Some(j),
-                        _ => {}
-                    },
+                        j += 1;
+                    }
+                    b'>' => break Some(j + 1),
+                    _ => j += 1,
                 }
             }
         };
@@ -128,6 +142,26 @@ pub fn icon_parsable(svg: &str) -> bool {
         i = next;
     }
     true
+}
+
+/// The attribute name just before position `end` of a tag starting at
+/// `start` (the `=` or the value's opening quote), spaces around it skipped.
+fn name_before(b: &[u8], start: usize, end: usize) -> &[u8] {
+    let mut k = end;
+    // Back over the `=` and spaces, when called at the quote.
+    while k > start && (b[k - 1].is_ascii_whitespace() || b[k - 1] == b'=') {
+        k -= 1;
+    }
+    let stop = k;
+    while k > start && !b[k - 1].is_ascii_whitespace() && !matches!(b[k - 1], b'<' | b'"' | b'\'') {
+        k -= 1;
+    }
+    &b[k..stop]
+}
+
+/// Whether an attribute name declares a namespace (`xmlns`, `xmlns:x`).
+fn is_declaration(name: &[u8]) -> bool {
+    name == b"xmlns" || name.starts_with(b"xmlns:")
 }
 
 /// The icon as macOS draws app icons: the artwork inside the system's rounded
@@ -440,8 +474,25 @@ mod tests {
         );
         assert!(icon_parsable(&spread));
         assert!(shaped(&spread, 64).is_ok());
-        let edge = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"{}/>", attrs(255));
-        assert!(icon_parsable(&edge));
+        // The server's limits: 64 attributes on an element (the namespace
+        // one counted), 16 namespace declarations, values of 16 KiB.
+        let svg_ns = "xmlns=\"http://www.w3.org/2000/svg\"";
+        assert!(icon_parsable(&format!("<svg {svg_ns}{}/>", attrs(63))));
+        assert!(!icon_parsable(&format!("<svg {svg_ns}{}/>", attrs(64))));
+        let ns = |n: usize| {
+            (0..n)
+                .map(|i| format!(" xmlns:n{i} = 'u{i}'"))
+                .collect::<String>()
+        };
+        assert!(icon_parsable(&format!("<svg {svg_ns}{}/>", ns(15))));
+        assert!(!icon_parsable(&format!(
+            "<svg><g {svg_ns}{}/></svg>",
+            ns(16)
+        )));
+        let value = |n: usize| format!("<svg {svg_ns}><path d=\"{}\"/></svg>", "M".repeat(n));
+        assert!(icon_parsable(&value(MAX_VALUE)));
+        assert!(!icon_parsable(&value(MAX_VALUE + 1)));
+        assert!(!crate::explore::icon_is_inert(&value(MAX_VALUE + 1)));
         // Comments, CDATA and declarations can't hide an element's
         // attributes from the count, and entities aren't read at all.
         for hidden in [

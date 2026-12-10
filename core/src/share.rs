@@ -100,7 +100,7 @@ pub fn open(file: &Path) -> Result<Received> {
     }
     // Checked before anything reads it as XML (see `install::icon_parsable`).
     let icon = dir.join("icon.svg");
-    if std::fs::metadata(&icon).is_ok_and(|m| m.len() > install::MAX_ICON) {
+    if std::fs::metadata(&icon).is_ok_and(|m| m.len() > crate::explore::MAX_ICON) {
         bail!("This shared app's icon is too big.");
     }
     if std::fs::read_to_string(&icon).is_ok_and(|svg| !install::icon_parsable(&svg)) {
@@ -166,7 +166,7 @@ pub fn icon(r: &Received) -> String {
     let path = r.dir.join("icon.svg");
     std::fs::metadata(&path)
         .ok()
-        .filter(|m| m.len() <= install::MAX_ICON)
+        .filter(|m| m.len() <= crate::explore::MAX_ICON)
         .and_then(|_| std::fs::read_to_string(&path).ok())
         .filter(|s| s.contains("<svg") && install::icon_parsable(s))
         .unwrap_or_else(|| install::fallback_icon("shared"))
@@ -411,7 +411,10 @@ mod tests {
     fn a_shared_app_with_a_huge_icon_is_refused_at_once() {
         let start = std::time::Instant::now();
         let many: String = (0..20_000).map(|i| format!(" a{i}=\"1\"")).collect();
-        let big = format!("<svg>{}</svg>", "x".repeat(install::MAX_ICON as usize));
+        let big = format!(
+            "<svg>{}</svg>",
+            "x".repeat(crate::explore::MAX_ICON as usize)
+        );
         for (tag, svg, says) in [
             ("many", format!("<svg{many}/>"), "can't be read"),
             ("big", big, "too big"),

@@ -513,10 +513,11 @@ $("acOut").onclick = async () => {
   parkFrom($("acBody"));
   const r = await run({ op: "sign_out" });
   A = { signed_in: false }; AErr = ""; drawAccount();
-  const note = r.error || (r.ok && r.ok.note);
-  if (note) { $("acHint").className = "hint bad"; $("acHint").textContent = note; $("acHint").hidden = false; }
   await loadSettings();
   if (!$("setup").hidden) drawProvider();
+  // Last, so redrawing the account doesn't take it away.
+  const note = r.error || (r.ok && r.ok.note);
+  if (note) { $("acHint").className = "hint bad"; $("acHint").textContent = note; $("acHint").hidden = false; }
 };
 $("acPro").onclick = async () => {
   $("acPro").disabled = true; const r = await run({ op: "pro_checkout" }); $("acPro").disabled = false;

@@ -877,6 +877,17 @@ pub const ICON_ATTRIBUTES: &[&str] = &[
     "color-interpolation-filters",
 ];
 
+/// The limits the account server holds icons to (its `icon.ts`), the same
+/// here: the largest icon.svg, in bytes;
+pub const MAX_ICON: u64 = 256 * 1024;
+/// attributes on one element, namespace declarations included;
+pub const MAX_ATTRIBUTES: usize = 64;
+/// namespace declarations in the whole icon;
+pub const MAX_DECLARATIONS: usize = 16;
+/// and the longest attribute value, in UTF-16 units (an `image`'s embedded
+/// picture excepted: it is checked as a whole).
+pub const MAX_VALUE: usize = 16 * 1024;
+
 /// Whether an icon is plain drawing. It is served from the website, where an
 /// SVG opened by itself could run scripts, so it is checked against an
 /// allowlist, not for known dangers:
@@ -927,6 +938,7 @@ pub fn icon_is_inert(svg: &str) -> bool {
                         } else {
                             a.namespace().is_none()
                                 && ICON_ATTRIBUTES.contains(&a.name())
+                                && a.value().encode_utf16().count() <= MAX_VALUE
                                 && plain_value(a.value())
                         }
                     })

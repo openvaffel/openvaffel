@@ -45,14 +45,32 @@ done
 # folder each time. Paths are remapped to neutral ones, so nothing names the
 # build machine, its user or the checkout. Only files git tracks go (no
 # .env, nothing ignored, nothing new).
+#
+# Tauri writes the Runner's config folder into it as it is (no remap
+# reaches it), so Cargo is given the source through a link with a neutral
+# name, /private/tmp/openvaffel-release, while it runs in the folder of our
+# own (where it looks for settings): the link is made new, must be ours,
+# and can't be moved or replaced by anyone else in /tmp.
 work="$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)openvaffel-release.XXXXXX")"
 work="$(cd -P "$work" && pwd)"
-trap 'rm -rf "$work"' EXIT
+link=/private/tmp/openvaffel-release
+cleanup() {
+  [ ! -L "$link" ] || [ "$(readlink "$link")" != "$work" ] || rm -f "$link"
+  rm -rf "$work"
+}
+trap cleanup EXIT
 [ "$(stat -f '%u %Lp' "$work")" = "$(id -u) 700" ] || fail "$work isn't this user's alone."
 dir="$work"
 while [ "$dir" != / ]; do
   dir="$(dirname "$dir")"
   [ ! -e "$dir/.cargo" ] || fail "There are Cargo settings in $dir/.cargo, above the build folder: remove them first."
+done
+{ [ ! -e "$link" ] && [ ! -L "$link" ]; } || fail "$link is there already (from another build?): remove it first."
+ln -s "$work" "$link"
+{ [ -L "$link" ] && [ "$(readlink "$link")" = "$work" ] && [ "$(stat -f %u "$link")" = "$(id -u)" ]; } ||
+  fail "$link isn't the link this build made."
+for dir in /private/tmp /private /; do
+  [ ! -e "$dir/.cargo" ] || fail "There are Cargo settings in $dir/.cargo: remove them first."
 done
 src="$work/src"
 mkdir "$src"
@@ -65,10 +83,13 @@ export CARGO_TARGET_DIR="$work/target"
 export MACOSX_DEPLOYMENT_TARGET=11.0
 unset RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 # The most specific last: the source is openvaffel, the rest of the build
-# folder (the target, with generated code) openvaffel-release.
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=$work=openvaffel-release"$'\x1f'"--remap-path-prefix=$src=openvaffel"
+# folder (the target, with generated code) openvaffel-release, by either path.
+remap=("$HOME=~" "$work=openvaffel-release" "$link=openvaffel-release" "$src=openvaffel" "$link/src=openvaffel")
+CARGO_ENCODED_RUSTFLAGS="$(printf -- "--remap-path-prefix=%s\x1f" "${remap[@]}")"
+export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS%$'\x1f'}"
 for t in "${triples[@]}"; do
-  (cd "$src" && cargo build --release --locked --target "$t" -p runner -p openvaffel)
+  (cd "$src" && cargo build --release --locked --target "$t" -p runner -p openvaffel \
+    --manifest-path "$link/src/Cargo.toml")
 done
 rm -rf "$stage"
 mkdir -p "$stage/bin"
