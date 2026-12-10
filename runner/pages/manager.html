@@ -323,7 +323,7 @@ svg.av{border-radius:0}
     <div class="ovdrop" id="detOv" hidden>
       <div class="acrow" id="acRow"><div class="acav" id="acAv" aria-hidden="true" hidden></div>
         <div class="actx"><div class="dl" id="acNow"></div><div class="dm" id="ovLeft" hidden></div></div>
-        <div class="acbtns"><button class="btn2" id="acName" hidden>Choose a name</button><button class="btn2" id="acOut" hidden>Sign out</button><button class="btn2" id="acRetry" hidden>Try again</button></div></div>
+        <div class="acbtns"><button class="btn2" id="acName" hidden>Choose a name</button><button class="btn2" id="acIn" hidden>Sign in</button><button class="btn2" id="acNew" hidden>Create account</button><button class="btn2" id="acOut" hidden>Sign out</button><button class="btn2" id="acRetry" hidden>Try again</button></div></div>
       <div class="plans" id="plans" role="radiogroup" aria-label="Plan">
         <div class="plan" data-plan="free" role="radio" aria-checked="true" tabindex="0"><i class="ring"></i><div class="tx"><b>Free</b><span id="planFree">3 builds to start, then 1 a day</span></div></div>
         <div class="plan pro" data-plan="pro" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Pro · $15 a month</b><span id="planPro">30 builds a month</span></div></div>
@@ -672,11 +672,11 @@ $("ouWait").onclick = () => dismiss("outVeil");
 // `why`: "build" (Build was pressed) or "account" (from Settings); `step`: "profile"
 // to choose a name while signed in.
 let svWhy = "build", svNew = true;
-function openSign(after, why, step) {
+function openSign(after, why, step, isNew) {
   svWhy = why || "build";
   $("signVeil").hidden = false; $("svOwn").hidden = svWhy !== "build";
   if ($("svForm").contains($("signin"))) return;
-  svNew = true;
+  svNew = isNew !== false;
   signIn($("svForm"), () => { shut("signVeil"); after(); }, step || "pick", null, { light: svWhy === "build" || (S && S.first_run && step !== "profile"), onStep: svWords });
 }
 function svWords(step) {
@@ -941,7 +941,8 @@ function drawGo() {
   let label = done, get = false, again = false;
   const wantPro = setCard === "ov" && plan === "pro" && !(buildsLeft() || {}).pro;
   $("setGo").classList.toggle("gold", wantPro);
-  if (setCard === "ov") label = !signed ? "Sign in" : wantPro ? "Get Pro" : done;
+  // Signed out, Sign in and Create account are in the row; this one goes on with the card.
+  if (setCard === "ov") label = !signed ? "Continue" : wantPro ? "Get Pro" : done;
   else if (setCard === "key") label = $("okKey").value.trim() || !kSel ? "Add key" : done;
   else if (!olLooking && !olPick) { if (found.length) label = "Check again"; else get = again = true; }
   $("setGo").textContent = label; $("setGo").hidden = get; $("setGo").disabled = goBusy || (setCard === "local" && olLooking);
@@ -1236,7 +1237,7 @@ const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.
 // Our AI's details on the settings page: who's signed in and the builds left, or how to start.
 function drawAccount() {
   const on = !!(A && A.signed_in), a = on ? A.account : null, b = on && buildsLeft();
-  $("acNow").textContent = on ? (a.email || who(a)) : AErr ? "Our AI can't be reached right now." : "Sign in to use our AI.";
+  $("acNow").textContent = on ? (a.email || who(a)) : AErr ? "Our AI can't be reached right now." : "Not signed in";
   $("acAv").hidden = !on; if (on) $("acAv").textContent = ((a.name || a.email || "?").trim()[0] || "?").toUpperCase();
   $("ovLeft").hidden = !b;
   // When the next one comes only matters once none are left.
@@ -1244,8 +1245,10 @@ function drawAccount() {
   // The plans: Free and Pro as cards. On Pro, Pro is the one, with what's left.
   const pro = !!(b && b.pro);
   if (!on || pro || plan === null) plan = pro ? "pro" : plan || "free";
-  $("acRow").hidden = !on && !AErr;
-  $("ovLeft").hidden = true;
+  // Signed out: the row says so, with Sign in and Create account right there.
+  $("acIn").hidden = $("acNew").hidden = on || !!AErr;
+  if (!on) $("ovLeft").textContent = "To build with our AI.";
+  $("ovLeft").hidden = on || !!AErr;
   $("planFree").textContent = on && b && !pro ? (b.high ? builds(count(b)) + " left today" : "None left today · next one at " + nextFree()) : "3 builds to start, then 1 a day";
   $("planPro").textContent = pro ? proLeft(b) : "30 builds a month";
   for (const c of $("plans").children) {
@@ -1258,6 +1261,10 @@ function drawAccount() {
   drawGo();
 }
 $("acRetry").onclick = () => loadAccount();
+// Sign in and Create account in the row: the card, then our AI is set as with the button.
+const signFromRow = isNew => { if (goBusy) return; say($("cs"), ""); openSign(async () => { await loadAccount(); if (!$("setup").hidden && setCard === "ov") $("setGo").click(); }, "account", null, isNew); };
+$("acIn").onclick = () => signFromRow(false);
+$("acNew").onclick = () => signFromRow(true);
 // Picking a plan only shows it; the button below gets it (Get Pro).
 function pickPlan(v) {
   if (goBusy || ((buildsLeft() || {}).pro && v === "free")) return;
