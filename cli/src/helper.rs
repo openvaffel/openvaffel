@@ -183,6 +183,52 @@ fn open_with_words(info: &make::AppInfo, words: &str) -> Result<()> {
     openvaffel_platform::launch(app, false).inspect_err(|_| explore::forget_words(&info.id))
 }
 
+/// The settings as OpenVaffel's window shows them: whether a key is set,
+/// never the key.
+fn settings_view() -> Result<Value> {
+    let s = model::settings();
+    let signed_in = account::signed_in(&account::Keychain);
+    // Whether a key is set, never the key. OpenVaffel's own model
+    // has none: it needs a session.
+    let providers: Vec<Value> = model::providers()?
+        .into_iter()
+        .map(|(id, p)| {
+            let has_key = if id == account::PROVIDER {
+                signed_in
+            } else {
+                p.key_env
+                    .as_ref()
+                    .map(|v| model::key_for(&id, v).is_some())
+                    .unwrap_or(true)
+            };
+            json!({ "id": id, "name": p.name, "needs_key": p.key_env.is_some(), "has_key": has_key,
+                        "base_url": p.base_url, "kind": p.kind, "key_url": p.key_url })
+        })
+        .collect();
+    let configured = model::configured();
+    let ready = configured
+        && providers
+            .iter()
+            .any(|p| p["id"] == json!(s.provider) && p["has_key"] == json!(true));
+    Ok(
+        json!({ "provider": s.provider, "build_model": s.build_model, "providers": providers, "ready": ready,
+                   "first_run": !configured, "monthly_limit": s.monthly_limit,
+                   "spent_this_month": openvaffel_core::agent::spent_this_month(), "signed_in": signed_in }),
+    )
+}
+
+/// The settings once `provider`'s key is gone: if it was the one in use,
+/// OpenVaffel's own model builds instead (asking to sign in at the next
+/// build, if needed). The spending limit stays. Whether it switched.
+fn off_removed_key(s: &mut model::Settings, provider: &str) -> bool {
+    if s.provider != provider {
+        return false;
+    }
+    s.provider = account::PROVIDER.into();
+    s.build_model = account::STANDARD.into();
+    true
+}
+
 fn yes() -> bool {
     true
 }
@@ -281,6 +327,12 @@ pub enum Request {
         #[serde(default)]
         build_model: Option<String>,
     },
+    /// Remove a provider's saved key ("Remove key"). If it was the one in
+    /// use, OpenVaffel's model builds from then on. Answers the settings,
+    /// as `settings` does, and whether it switched.
+    KeyRemove {
+        provider: String,
+    },
     /// The spending limit, in dollars per calendar month (a `per_app` from
     /// an older window is ignored).
     LimitsSet {
@@ -357,6 +409,7 @@ impl Request {
             Request::Models { .. } => "models",
             Request::Connect { .. } => "connect",
             Request::SettingsSet { .. } => "settings_set",
+            Request::KeyRemove { .. } => "key_remove",
             Request::LimitsSet { .. } => "limits_set",
             Request::AccountStatus => "account_status",
             Request::SignInStart { .. } => "sign_in_start",
@@ -458,34 +511,7 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             openvaffel_platform::launch(&path, false)?;
             Ok(json!({ "opened": true }))
         }
-        Request::Settings => {
-            let s = model::settings();
-            let signed_in = account::signed_in(&account::Keychain);
-            // Whether a key is set, never the key. OpenVaffel's own model
-            // has none: it needs a session.
-            let providers: Vec<Value> = model::providers()?
-                .into_iter()
-                .map(|(id, p)| {
-                    let has_key = if id == account::PROVIDER {
-                        signed_in
-                    } else {
-                        p.key_env.as_ref().map(|v| model::key_for(&id, v).is_some()).unwrap_or(true)
-                    };
-                    json!({ "id": id, "name": p.name, "needs_key": p.key_env.is_some(), "has_key": has_key,
-                            "base_url": p.base_url, "kind": p.kind, "key_url": p.key_url })
-                })
-                .collect();
-            let configured = model::configured();
-            let ready = configured
-                && providers
-                    .iter()
-                    .any(|p| p["id"] == json!(s.provider) && p["has_key"] == json!(true));
-            Ok(
-                json!({ "provider": s.provider, "build_model": s.build_model, "providers": providers, "ready": ready,
-                       "first_run": !configured, "monthly_limit": s.monthly_limit,
-                       "spent_this_month": openvaffel_core::agent::spent_this_month(), "signed_in": signed_in }),
-            )
-        }
+        Request::Settings => settings_view(),
         Request::SharePeek { file } => {
             let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
             // A file Explore lists (got from its page) says so, with the
@@ -665,6 +691,31 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             }
             model::save_settings(&s)?;
             Ok(json!({ "saved": true }))
+        }
+        Request::KeyRemove { provider } => {
+            let p = model::providers()?
+                .get(&provider)
+                .cloned()
+                .filter(|p| provider != account::PROVIDER && p.key_env.is_some())
+                .ok_or_else(|| anyhow!("no key to remove for {provider}"))?;
+            openvaffel_core::keys::remove(&provider)?;
+            // Still there (from the environment, or a test setup reading the
+            // person's own item): say so, and keep building with it.
+            if p.key_env
+                .as_ref()
+                .is_some_and(|v| model::key_for(&provider, v).is_some())
+            {
+                bail!(
+                    "{}'s key is still set outside OpenVaffel, so it stays in use",
+                    p.name
+                );
+            }
+            let mut s = model::settings();
+            let switched = model::configured() && off_removed_key(&mut s, &provider);
+            if switched {
+                model::save_settings(&s)?;
+            }
+            Ok(json!({ "settings": settings_view()?, "switched": switched }))
         }
         Request::LimitsSet { monthly } => {
             if !(monthly.is_finite() && monthly > 0.0) {
@@ -1222,11 +1273,40 @@ mod tests {
             "settings",
             "settings_set",
             "connect",
+            "key_remove",
         ] {
             assert!(!allowed(&me, op, Some("plants")), "{op}");
         }
         assert!(allowed(&Caller::Manager, "make", None));
         assert!(allowed(&Caller::Owner, "settings_set", None));
+    }
+
+    #[test]
+    fn removing_the_key_in_use_switches_to_openvaffel() {
+        let mut s = model::Settings {
+            provider: "anthropic".into(),
+            build_model: "claude-opus-5-5".into(),
+            max_tokens: 1000,
+            monthly_limit: 20.0,
+        };
+        // Another key: nothing changes.
+        assert!(!off_removed_key(&mut s, "openrouter"));
+        assert_eq!(
+            (s.provider.as_str(), s.build_model.as_str()),
+            ("anthropic", "claude-opus-5-5")
+        );
+        assert!(off_removed_key(&mut s, "anthropic"));
+        assert_eq!(s.provider, account::PROVIDER);
+        assert_eq!(s.build_model, account::STANDARD);
+        assert_eq!(s.monthly_limit, 20.0);
+    }
+
+    #[test]
+    fn key_remove_is_a_request() {
+        let r: Request =
+            serde_json::from_value(json!({ "op": "key_remove", "provider": "anthropic" })).unwrap();
+        assert_eq!(r.op(), "key_remove");
+        assert!(serde_json::from_value::<Request>(json!({ "op": "key_remove" })).is_err());
     }
 
     #[test]

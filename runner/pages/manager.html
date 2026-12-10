@@ -121,6 +121,9 @@ body.updbar main{padding-bottom:var(--updh,84px)}
 .buttons{display:flex;gap:8px;flex-wrap:wrap}
 .btn2{display:inline-flex;align-items:center;text-decoration:none!important;min-height:32px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:transparent;color:var(--fg);font:500 13px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:default}
 .btn2:hover{background:var(--line2)}
+.sheet.sm .buttons.end{justify-content:flex-end;margin-top:20px}
+.go.sm{min-height:32px;padding:0 14px;border-radius:9px;font-size:13px}
+.go.danger{background:var(--bad);color:var(--on-accent)}
 /* Settings: one list, one choice. Each source is a row; the chosen one is in use. */
 #setup h1{margin-bottom:28px}
 .pick{width:min(520px,100%)}
@@ -346,6 +349,11 @@ svg.av{border-radius:0}
     <div class="buttons"><button class="btn2" id="ouKey">Use your own key</button><button class="btn2" id="ouLocal">Use a model on this computer</button></div>
   </div>
   <div class="foot3"><span class="back" id="ouWait" role="button" tabindex="0">Wait for tomorrow</span></div>
+</div></div>
+<div class="veil" id="rmVeil" hidden><div class="sheet sm" role="alertdialog" aria-labelledby="rmTitle" aria-describedby="rmSub">
+  <h2 id="rmTitle"></h2>
+  <p class="sub" id="rmSub"></p>
+  <div class="buttons end"><button class="btn2" id="rmCancel">Cancel</button><button class="go sm danger" id="rmGo">Remove</button></div>
 </div></div>
 <main id="home" hidden>
 <div class="hero">
@@ -881,6 +889,7 @@ function drawCards() {
     const items = [];
     if (USAGE[p.id]) items.push(["See usage", USAGE[p.id]]);
     items.push(["Replace key", () => openOwn("key", p.id)]);
+    items.push(["Remove key", () => askRemove(p)]);
     r.append(rowMenu("More for your " + p.name + " key", items));
     rows.push(r);
   }
@@ -927,6 +936,36 @@ async function setLocal(p, m) {
   const why = await connect(p.id, m);
   say($("cs"), why || "", !!why); drawCards(); drawChip(); drawSpend();
 }
+// Remove key: asked once. The row goes; if it was in use, OpenVaffel builds from then on.
+let rmFor = null;
+function askRemove(p) {
+  rmFor = p;
+  $("rmTitle").textContent = "Remove your " + p.name + " key from OpenVaffel?";
+  $("rmSub").textContent = "Apps you made keep working. To build with " + p.name + " again, add the key again.";
+  $("rmGo").disabled = false; $("rmVeil").hidden = false; $("rmCancel").focus();
+}
+// Cancelled: back to the row's ··· button.
+function rmCancel() {
+  if ($("rmVeil").hidden) return;
+  const id = rmFor && rmFor.id; rmFor = null; shut("rmVeil");
+  const b = [...$("cards").querySelectorAll(".src")].find(r => r.dataset.key === id);
+  if (b) b.querySelector(".more").focus();
+}
+$("rmCancel").onclick = rmCancel;
+$("rmVeil").onclick = e => { if (e.target === $("rmVeil")) rmCancel(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("rmVeil").hidden) { e.preventDefault(); rmCancel(); } });
+$("rmGo").onclick = async () => {
+  const p = rmFor; if (!p || $("rmGo").disabled) return;
+  $("rmGo").disabled = true;
+  const r = await run({ op: "key_remove", provider: p.id });
+  rmFor = null; shut("rmVeil");
+  if (r.error || !(r.ok && r.ok.settings)) await loadSettings(); else { S = r.ok.settings; drawChip(); }
+  drawCards(); drawSpend();
+  if (r.error) say($("cs"), r.error, true);
+  else say($("cs"), "Your " + p.name + " key is removed." + (r.ok.switched ? " OpenVaffel builds your apps now." : ""));
+  const rads = [...$("cards").querySelectorAll(".rad")];
+  (rads.find(x => x.tabIndex === 0) || rads[0] || $("addSrc")).focus();
+};
 $("addSrc").onclick = () => { say($("cs"), ""); openOwn("choose"); };
 // Text buttons on the settings page work from the keyboard too.
 $("setup").addEventListener("keydown", e => {

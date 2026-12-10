@@ -17,7 +17,8 @@ use std::process::{Command, Stdio};
 const SERVICE: &str = "OpenVaffel";
 /// Where keys were kept when the product was called OpenAs: copied to
 /// `SERVICE` once (`carry_over`), read as a fallback until then. The old
-/// item stays, for copies still running the old code.
+/// item stays, for copies still running the old code, until the key is
+/// removed (`remove`).
 const OPENAS_SERVICE: &str = "OpenAs";
 /// Where keys were kept before that: read as a fallback, never copied.
 #[cfg(target_os = "macos")]
@@ -173,10 +174,22 @@ fn write(service: &str, provider: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// An item of this setup's own (the account's session), with none of
+/// `remove`'s older names.
 #[cfg(target_os = "macos")]
-pub fn remove(provider: &str) {
+pub fn remove_own(item: &str) {
+    delete(&service(), item);
+}
+
+/// The services a provider's key may be read from on a Mac: removing it
+/// clears them all.
+#[cfg(target_os = "macos")]
+const OLD_SERVICES: &[&str] = &[OPENAS_SERVICE, OLD_SERVICE];
+
+#[cfg(target_os = "macos")]
+fn delete(service: &str, provider: &str) {
     let _ = Command::new("/usr/bin/security")
-        .args(["delete-generic-password", "-s", &service(), "-a", provider])
+        .args(["delete-generic-password", "-s", service, "-a", provider])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -232,11 +245,61 @@ fn write(service: &str, provider: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// See the Mac's `remove_own`.
 #[cfg(not(target_os = "macos"))]
-pub fn remove(provider: &str) {
-    if let Some(e) = entry(&service(), provider) {
+pub fn remove_own(item: &str) {
+    delete(&service(), item);
+}
+
+/// See the Mac's `OLD_SERVICES`.
+#[cfg(not(target_os = "macos"))]
+const OLD_SERVICES: &[&str] = &[OPENAS_SERVICE];
+
+#[cfg(not(target_os = "macos"))]
+fn delete(service: &str, provider: &str) {
+    if let Some(e) = entry(service, provider) {
         let _ = e.delete_credential();
     }
+}
+
+/// Removes a provider's saved key: this setup's item, and for the person's
+/// own setup the items under older names too (`get` reads those, so one
+/// left behind would keep the key working). A test setup clears only its
+/// own item, never the person's. The account's session is never touched.
+/// An error if the key can still be read from any of them afterwards.
+pub fn remove(provider: &str) -> Result<()> {
+    if is_session(provider) {
+        bail!("not a provider's key");
+    }
+    let own = !crate::paths::own_root() && service() == SERVICE;
+    clear(&services_to_clear(&service(), own), provider, read, delete)
+}
+
+/// The services `remove` clears: `current` always, the older names only
+/// for the person's own setup (as `carry_over` decides).
+fn services_to_clear(current: &str, own: bool) -> Vec<String> {
+    let mut all = vec![current.to_string()];
+    if own {
+        all.extend(OLD_SERVICES.iter().map(|s| s.to_string()));
+    }
+    all
+}
+
+/// The removal itself: `provider`'s item deleted from each of `services`,
+/// then read back to make sure none is left.
+fn clear(
+    services: &[String],
+    provider: &str,
+    read: impl Fn(&str, &str) -> Option<String>,
+    mut delete: impl FnMut(&str, &str),
+) -> Result<()> {
+    for s in services {
+        delete(s, provider);
+    }
+    if services.iter().any(|s| read(s, provider).is_some()) {
+        bail!("couldn't remove the key");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -307,6 +370,63 @@ mod tests {
         assert_eq!(get("OpenAs", "openai").as_deref(), Some("sk-old"));
         assert_eq!(get("OpenAs", "anthropic").as_deref(), Some("a-old"));
         assert_eq!(get("OpenVaffel", "groq"), None);
+    }
+
+    #[test]
+    fn removing_clears_older_names_only_for_the_persons_own_setup() {
+        let own = services_to_clear(SERVICE, true);
+        assert_eq!(own[0], SERVICE);
+        assert!(own.iter().any(|s| s == OPENAS_SERVICE));
+        #[cfg(target_os = "macos")]
+        assert!(own.iter().any(|s| s == OLD_SERVICE));
+        // A test setup (its own id prefix, or its own root): its item only.
+        for test in [
+            service_for(Some("test.x."), None),
+            service_for(None, Some("/t/root")),
+        ] {
+            assert_eq!(services_to_clear(&test, false), vec![test.clone()]);
+        }
+    }
+
+    #[test]
+    fn a_removed_key_is_gone_from_every_name_and_nothing_else_is() {
+        let kc = store(&[
+            ("OpenVaffel", "anthropic", "a-new"),
+            ("OpenAs", "anthropic", "a-older"),
+            ("Open Apps", "anthropic", "a-oldest"),
+            ("OpenVaffel", "openai", "sk-1"),
+            ("OpenVaffel", "account session", "s"),
+            ("OpenVaffel (test.x.)", "anthropic", "a-test"),
+        ]);
+        let all = ["OpenVaffel", "OpenAs", "Open Apps"].map(String::from);
+        let read = |s: &str, p: &str| kc.borrow().get(&(s.into(), p.into())).cloned();
+        let delete = |s: &str, p: &str| {
+            kc.borrow_mut().remove(&(s.to_string(), p.to_string()));
+        };
+        clear(&all, "anthropic", read, delete).unwrap();
+        let kc = kc.into_inner();
+        for s in all {
+            assert!(!kc.contains_key(&(s, "anthropic".into())));
+        }
+        assert_eq!(kc.len(), 3);
+        assert!(kc.contains_key(&("OpenVaffel".into(), "openai".into())));
+        assert!(kc.contains_key(&("OpenVaffel".into(), "account session".into())));
+        assert!(kc.contains_key(&("OpenVaffel (test.x.)".into(), "anthropic".into())));
+    }
+
+    #[test]
+    fn a_key_that_stays_after_removing_is_an_error() {
+        let kc = store(&[("OpenAs", "anthropic", "locked")]);
+        let read = |s: &str, p: &str| kc.borrow().get(&(s.into(), p.into())).cloned();
+        let services = ["OpenVaffel", "OpenAs"].map(String::from);
+        assert!(clear(&services, "anthropic", read, |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn removing_never_takes_the_session() {
+        // Refused before anything is read or deleted.
+        assert!(remove("account session").is_err());
+        assert!(remove("account session (http://127.0.0.1:8797)").is_err());
     }
 
     #[test]

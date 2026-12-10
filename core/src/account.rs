@@ -190,7 +190,7 @@ impl Vault for Keychain {
     }
     fn remove(&self) {
         if let Ok(base) = base_url() {
-            crate::keys::remove(&session_item(&base))
+            crate::keys::remove_own(&session_item(&base))
         }
     }
 }
