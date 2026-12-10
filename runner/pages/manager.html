@@ -861,7 +861,7 @@ for (const o of $("opts").children) {
     if (step) { e.preventDefault(); const all = [...$("opts").children], n = all[(all.indexOf(o) + step + all.length) % all.length]; pickView(n.dataset.v); n.focus(); }
   };
 }
-function pickView(v) { if (v === setCard) return; setCard = v; say($("cs"), ""); drawCards(); if (v === "local" && !found.length && !olLooking) findLocal(); }
+function pickView(v) { if (goBusy || v === setCard) return; setCard = v; say($("cs"), ""); drawCards(); if (v === "local" && !found.length && !olLooking) findLocal(); }
 // The whole page: which card, its details, the button.
 function drawCards() {
   if (!S) return;
@@ -907,7 +907,7 @@ function keyLine(p) {
   };
   return l;
 }
-function pickKey(id) { kSel = id; say($("cs"), ""); drawCards(); }
+function pickKey(id) { if (goBusy) return; kSel = id; say($("cs"), ""); drawCards(); }
 // The one button: what it says, by the card and what's there.
 function drawGo() {
   if (!S || $("setup").hidden) return;
@@ -938,6 +938,8 @@ async function useOv() {
   say($("cs"), "Getting ready…");
   const why = await connectOv();
   say($("cs"), why || "", !!why);
+  // The session ended on the server: the card asks to sign in again.
+  if (why && !S.signed_in) await loadAccount();
   return !why;
 }
 // A saved key: its model saved as it is if it's the one in use, else tried first.
@@ -959,6 +961,8 @@ async function useKey() {
 // Remove key: asked once. The line goes; if it was in use, our AI builds from then on.
 let rmFor = null;
 function askRemove(p) {
+  // Not while a switch is being tried: it may be trying this key.
+  if (goBusy) return;
   rowMenuClose(); rmFor = p;
   $("rmTitle").textContent = "Remove your " + p.name + " key from OpenVaffel?";
   $("rmSub").textContent = "Apps you made keep working. To build with " + p.name + " again, add the key again.";
@@ -1459,7 +1463,9 @@ async function nextLink() {
 }
 $("toExplore").onclick = openExplore;
 $("pBack").onclick = () => {
-  // Back from settings: nothing changed, and a build that waited for it is dropped.
+  // Back from settings: nothing changed, and a build that waited for it is
+  // dropped. Not while a switch is being tried: it would still be saved.
+  if (!$("setup").hidden && goBusy) return;
   if (!$("setup").hidden) { pending = false; rowMenuClose(); $("setup").hidden = true; }
   $("explore").hidden = true; $("pBack").hidden = true; $("home").hidden = false;
 };
