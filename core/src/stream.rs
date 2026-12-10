@@ -96,10 +96,12 @@ enum Msg {
         body: String,
     },
     Line(String),
-    /// The connection failed or went silent (`silent`).
+    /// The connection failed or went silent (`silent`); `unsent`: before
+    /// any of the request went out.
     Failed {
         error: String,
         silent: bool,
+        unsent: bool,
     },
 }
 
@@ -164,6 +166,24 @@ fn io_timeout(e: &std::io::Error) -> bool {
             .is_some_and(is_timeout)
 }
 
+/// Whether a call failed before any of its request went out: no address,
+/// no connection, or none made in time. Only such a call can be sent again
+/// without perhaps running (and being billed) twice.
+fn unsent(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind as K;
+    match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Timeout(t) => {
+            matches!(t, ureq::Timeout::Connect | ureq::Timeout::Resolve)
+        }
+        ureq::Error::Io(io) => matches!(
+            io.kind(),
+            K::ConnectionRefused | K::HostUnreachable | K::NetworkUnreachable | K::AddrNotAvailable
+        ),
+        _ => false,
+    }
+}
+
 /// Sends `body` (JSON) and waits for the answer's status. A call that never
 /// got an answer (no connection, or none in `idle`) is a `Retry`; Stop ends
 /// the wait at once. The call goes on in the background until its
@@ -183,10 +203,11 @@ pub(crate) fn send(
         let mut resp = match resp {
             Ok(r) => r,
             Err(e) => {
-                let silent = is_timeout(&e);
+                let unsent = unsent(&e);
                 let _ = tx.send(Msg::Failed {
                     error: e.to_string(),
-                    silent,
+                    silent: is_timeout(&e) && !unsent,
+                    unsent,
                 });
                 return;
             }
@@ -221,6 +242,7 @@ pub(crate) fn send(
                 Err(e) => Msg::Failed {
                     silent: io_timeout(&e),
                     error: e.to_string(),
+                    unsent: false,
                 },
             };
             let last = matches!(m, Msg::Failed { .. });
@@ -250,10 +272,24 @@ pub(crate) fn send(
             tries: 0,
         }
         .into()),
-        Some(Msg::Failed { error, .. }) => Err(Retry::soon(
+        Some(Msg::Failed {
+            error,
+            unsent: true,
+            ..
+        }) => Err(Retry::soon(
             format!("Couldn't reach {who} ({error}). Check the connection and try again."),
             None,
         )
+        .into()),
+        // The connection went after the request went out: it may be running
+        // (and billed) still, so it isn't sent again by itself.
+        Some(Msg::Failed { error, .. }) => Err(Retry {
+            words: format!(
+                "The connection to {who} dropped before it answered ({error}). Try again."
+            ),
+            after: None,
+            tries: 0,
+        }
         .into()),
         Some(Msg::Line(_)) | None => {
             Err(Retry::soon(format!("Couldn't reach {who}."), None).into())
@@ -431,6 +467,34 @@ pub(crate) mod tests {
             r.words
         );
         assert_eq!(r.tries, 3);
+    }
+
+    #[test]
+    fn a_connection_lost_after_the_request_went_out_is_not_sent_again() {
+        // Reads the whole request, then closes without a word.
+        let base = serve_slowly("", vec![], Duration::ZERO);
+        let e = send(call(&base, IDLE), b"{}".to_vec(), "The model", &|| false)
+            .err()
+            .unwrap();
+        let r = e.downcast_ref::<Retry>().unwrap();
+        assert_eq!(r.tries, 0, "{}", r.words);
+        assert!(
+            r.words.starts_with("The connection to The model dropped"),
+            "{}",
+            r.words
+        );
+    }
+
+    #[test]
+    fn only_failures_before_sending_count_as_unsent() {
+        use std::io::{Error, ErrorKind as K};
+        assert!(unsent(&ureq::Error::HostNotFound));
+        assert!(unsent(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(unsent(&ureq::Error::Io(Error::from(K::ConnectionRefused))));
+        assert!(!unsent(&ureq::Error::Io(Error::from(K::ConnectionReset))));
+        assert!(!unsent(&ureq::Error::Io(Error::from(K::BrokenPipe))));
+        assert!(!unsent(&ureq::Error::Timeout(ureq::Timeout::RecvResponse)));
+        assert!(!unsent(&ureq::Error::Timeout(ureq::Timeout::SendBody)));
     }
 
     #[test]
