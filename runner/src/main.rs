@@ -292,7 +292,7 @@ fn main() {
             // A draft: the menu opens a sheet on the window that asks first.
             "save-app" | "discard-app" => {
                 show_talk(app, true);
-                sheet::ask(app, event.id().as_ref() == "save-app");
+                sheet::ask(app, event.id().as_ref() == "save-app", false);
             }
             "undo-change" => {
                 let me = app.state::<App>();
@@ -437,6 +437,9 @@ fn main() {
                 // Just saved in OpenVaffel: the window waits, hidden at the
                 // frame OpenVaffel chose, until its arrival is drawn there.
                 let arriving = !making && install_fx::arriving(app.handle(), &folder);
+                if !making {
+                    share::on_open(app.handle(), &folder);
+                }
                 let win = tauri::window::WindowBuilder::new(app, "main").title(&title).inner_size(start_w + if open_talk { TALK_W } else { 0.0 }, start_h).focused(!quiet_win).visible(!arriving).build()?;
                 let ab = wire!(tauri::webview::WebviewBuilder::new("app", url("/index.html"))).initialization_script(bridge());
                 // Not while it is being made: half-written files throw as they land.
@@ -734,13 +737,22 @@ mod tests {
         assert!(!serve::worker_script(&req(None)));
         let r = not_found();
         assert_eq!(r.status(), 404);
-        assert_eq!(r.headers()["Content-Security-Policy"], policy(false).as_str());
+        assert_eq!(
+            r.headers()["Content-Security-Policy"],
+            policy(false).as_str()
+        );
     }
 
     #[test]
     fn served_paths_are_read_as_file_names() {
-        assert_eq!(serve::file_path("my%20file.js").as_deref(), Some("my file.js"));
-        assert_eq!(serve::file_path("b%C3%B8lge.js").as_deref(), Some("bølge.js"));
+        assert_eq!(
+            serve::file_path("my%20file.js").as_deref(),
+            Some("my file.js")
+        );
+        assert_eq!(
+            serve::file_path("b%C3%B8lge.js").as_deref(),
+            Some("bølge.js")
+        );
         assert_eq!(serve::file_path("sub/a.js").as_deref(), Some("sub/a.js"));
         assert_eq!(serve::file_path("").as_deref(), Some(""));
         assert_eq!(serve::file_path("100%.png").as_deref(), Some("100%.png"));
@@ -814,10 +826,19 @@ mod tests {
     #[test]
     fn the_manager_page_keeps_its_hooks_and_plain_dashes() {
         // The window calls these by name; and UI copy uses "-" or "·", never an em dash.
-        for hook in ["window.__home", "window.__shared", "id=\"pdGet\"", "id=\"exploreVeil\"", "id=\"pill\""] {
+        for hook in [
+            "window.__home",
+            "window.__shared",
+            "id=\"pdGet\"",
+            "id=\"exploreVeil\"",
+            "id=\"pill\"",
+        ] {
             assert!(MANAGER_PAGE.contains(hook), "manager.html lost {hook}");
         }
-        assert!(!MANAGER_PAGE.contains('\u{2014}'), "manager.html has an em dash");
+        assert!(
+            !MANAGER_PAGE.contains('\u{2014}'),
+            "manager.html has an em dash"
+        );
         // Choices use the page's own menus: a native pop-up looks out of place in the window.
         assert!(
             !MANAGER_PAGE.contains("<select") && !MANAGER_PAGE.contains("el(\"select\""),

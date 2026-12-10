@@ -133,7 +133,7 @@ textarea::placeholder{color:var(--faint)}
 .hint{color:var(--faint);font-size:var(--small);line-height:17px;font-variant-numeric:tabular-nums;padding:0 18px 12px;margin-top:-8px}
 .hint.bad{color:var(--bad)}
 .row .grow,.rhead .grow{flex:1}
-/* The bar's tools over the app: code, fill the window, and Save as App once it's ready. */
+/* The bar's tools over the app: code, fill the window, share, and Save as App once it's ready. */
 .tools{display:flex;align-items:center;gap:2px;flex:none}
 .tb{width:30px;height:30px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--mute);display:grid;place-items:center;cursor:default}
 .tb:hover:not(:disabled),.tb.on{background:var(--you);color:var(--fg)}
@@ -173,7 +173,7 @@ body.inhome .code{inset:var(--bar,52px) 8px 8px calc(var(--tw) + 8px);border:1px
 </div>
 <div class="hint" id="hint"></div>
 </div>
-<div class="right" id="right"><div class="rhead" data-tauri-drag-region><span class="chip" id="chip" hidden></span><span class="grow" data-tauri-drag-region></span><div class="tools" id="tools" hidden><button class="tb" data-act="code" title="Show code" aria-label="Show code"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg></button><button class="tb" id="tbFull" title="Fill the window" aria-label="Fill the window"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg></button><button class="saveBtn" id="tbSave" hidden>Save as App</button></div></div><div class="stage"></div></div>
+<div class="right" id="right"><div class="rhead" data-tauri-drag-region><span class="chip" id="chip" hidden></span><span class="grow" data-tauri-drag-region></span><div class="tools" id="tools" hidden><button class="tb" data-act="code" title="Show code" aria-label="Show code"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg></button><button class="tb" id="tbFull" title="Fill the window" aria-label="Fill the window"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg></button><button class="tb" id="tbShare" title="Share" aria-label="Share"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5.5l3-3 3 3M3.5 8.5v5h9v-5"/></svg></button><button class="saveBtn" id="tbSave" hidden>Save as App</button></div></div><div class="stage"></div></div>
 <div class="code" id="code"><div class="tabs" id="tabs"><span class="x" id="codeX" title="Close" style="margin-left:auto">✕</span></div><pre id="src"></pre></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -475,6 +475,12 @@ function render() {
   $("tools").querySelector('[data-act="code"]').disabled = !shown;
   if (!full) $("tbFull").disabled = !shown;
   $("tbSave").hidden = !(m && m.phase === "done" && !S.moved && chosenName == null && !discarding);
+  // Share: the saved app, or a finished draft (saved first); never one
+  // still being built, saved or thrown away.
+  const sb = $("tbShare");
+  sb.disabled = sharing || !(shareSaved() || shareFirst(m));
+  sb.title = m && !S.moved && m.phase !== "done" ? "It can be shared once it's ready" : "Share";
+  sb.setAttribute("aria-label", sb.title);
   $("close").style.display = S.mode === "making" ? "none" : "";
   $("homeLink").hidden = !S.home;
   const t = $("t"), send = $("send"), empty = !t.value.trim();
@@ -597,12 +603,14 @@ $("close").onclick = () => oa.hide();
 // Save as App and Discard live in the menu bar. Their sheet asks first
 // (the name, or whether to throw it away) and hands the answer here.
 let discarding = false;
-window.__oaChose = async (save, name) => {
+window.__oaChose = async (save, name, share) => {
   if (chosenName != null || discarding || (S && S.moved)) return;
   follow = true; lastSig = "";
   if (save) {
     chosenName = name || (S && S.making && S.making.name) || ""; chosenAt = Date.now(); render();
-    try { await oa.choose(true, chosenName); } catch (e) { chosenName = null; lastSig = ""; render(); }
+    // Save and Share: the new app shares itself once it opens.
+    try { await oa.choose(true, chosenName, !!share); sendErr = ""; }
+    catch (e) { chosenName = null; lastSig = ""; sendErr = "It wasn't saved. " + plainError(e && e.message || e); render(); }
   } else {
     discarding = true; render();
     try { await oa.choose(false, ""); } catch (e) { discarding = false; lastSig = ""; render(); }
@@ -626,6 +634,31 @@ function setFull(on, local) {
 }
 $("tbFull").onclick = () => setFull(!full);
 $("tbSave").onclick = () => oa.ask(true);
+// Share: a saved app goes straight to the share sheet, under the button; a
+// finished draft opens Save as App as "Save and Share", and the new app
+// shares itself once it opens. On Windows the file goes to Downloads and
+// File Explorer shows it.
+let sharing = false;
+const shareSaved = () => !!(S && S.moved && S.moved.id);
+const shareFirst = m => !!m && S.mode === "making" && m.phase === "done" && !S.moved && chosenName == null && !discarding;
+$("tbShare").onclick = async () => {
+  if (!S || sharing) return;
+  const m = S.making, nm = (m && m.name) || "it";
+  const fail = e => { sendErr = "Couldn't share " + nm + ". " + plainError(e && e.message || e); };
+  if (shareFirst(m)) {
+    try { await oa.ask(true, true); } catch (e) { fail(e); render(); }
+    return;
+  }
+  if (!shareSaved()) return;
+  const b = $("tbShare").getBoundingClientRect(), rect = { x: b.left, y: b.top, w: b.width, h: b.height };
+  sharing = true; sendErr = ""; render();
+  try {
+    const r = await run({ op: "share_export" });
+    if (r.error) fail(r.error);
+    else if (!r.ok.revealed) await oa.shareSheet(r.ok.file, rect);
+  } catch (e) { fail(e); }
+  sharing = false; render();
+};
 document.addEventListener("keydown", e => { if (e.key === "Escape" && full && !$("code").classList.contains("on")) setFull(false); });
 $("nameBtn").onclick = e => {
   if (!S || !S.home) return;

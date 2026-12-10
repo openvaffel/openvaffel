@@ -4,10 +4,17 @@
 //! there, so no page can share anything else. OpenVaffel's window shows it
 //! at the app's tile; an app's own menu, at the top of its window.
 //!
+//! Save and Share, from the bar over a draft in OpenVaffel's window, saves
+//! the draft as Save as App does and marks it (`mark_on_open`); the new
+//! app's first window then shares itself as its own Share… does
+//! (`on_open`, `window_shown`).
+//!
 //! Windows has no share sheet here yet: the Helper puts the file in
 //! Downloads and File Explorer shows it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -38,7 +45,8 @@ pub(crate) fn share_sheet(
     app: AppHandle,
 ) -> Result<(), String> {
     let who = app.state::<Who>();
-    if webview.label() != "main" || !who.home.manager {
+    // Home's tiles, and the bar over a saved draft.
+    if !matches!(webview.label(), "main" | "talk") || !who.home.manager {
         return Err("not allowed".into());
     }
     let sharing = openvaffel_platform::names::sharing_dir(&crate::app::root(&who.home));
@@ -79,6 +87,72 @@ pub(crate) fn from_menu(app: &AppHandle) {
             Ok(None) => {}
             Err(e) => tell(&app, &name, &e),
         }
+    });
+}
+
+/// The mark a draft saved with Save and Share carries into the app's folder
+/// (the draft folder becomes it): its words are when Save was chosen, in
+/// seconds since 1970.
+const ON_OPEN: &str = ".share-on-open";
+/// A mark older than this is from a save that never opened (it failed and
+/// the draft was saved later some other way): it doesn't count.
+const ON_OPEN_FRESH: u64 = 10 * 60;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Marks the draft in `folder` to share once it opens as an app, or, for a
+/// plain Save as App, takes an earlier mark away.
+pub(crate) fn mark_on_open(folder: &Path, share: bool) -> std::io::Result<()> {
+    let file = folder.join(ON_OPEN);
+    if share {
+        return std::fs::write(file, now_secs().to_string());
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the app in `folder` was just saved with Save and Share: the mark
+/// is taken, so it counts for this launch only, and only if it's fresh.
+fn take_on_open(folder: &Path, now: u64) -> bool {
+    let file = folder.join(ON_OPEN);
+    let asked = std::fs::read_to_string(&file).ok();
+    let _ = std::fs::remove_file(&file);
+    asked
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .is_some_and(|t| now.abs_diff(t) < ON_OPEN_FRESH)
+}
+
+/// This launch shares the app once its window shows (`window_shown`).
+struct OnOpen(AtomicBool);
+
+/// At an app's launch: if it was just saved with Save and Share, its window
+/// shares it once it shows. Never in a test run, which shows nothing.
+pub(crate) fn on_open(app: &AppHandle, folder: &Path) {
+    let quiet = openvaffel_platform::names::var("QUIET_WINDOW").is_ok();
+    if take_on_open(folder, now_secs()) && !quiet {
+        app.manage(OnOpen(AtomicBool::new(true)));
+    }
+}
+
+/// The app's window shows: after `wait` (for the install moment's light to
+/// clear), the share sheet opens at its top, once, as from its own menu.
+pub(crate) fn window_shown(app: &AppHandle, wait: Duration) {
+    let Some(on) = app.try_state::<OnOpen>() else {
+        return;
+    };
+    if !on.0.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        from_menu(&app);
     });
 }
 
@@ -446,6 +520,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn save_and_share_marks_the_draft_for_its_first_launch_only() {
+        let dir = tmp("mark");
+        let now = now_secs();
+        // Save and Share: the next launch shares, and only that one.
+        mark_on_open(&dir, true).unwrap();
+        assert!(take_on_open(&dir, now));
+        assert!(!dir.join(ON_OPEN).exists());
+        assert!(!take_on_open(&dir, now));
+        // A plain Save as App after a Save and Share that didn't go through
+        // takes the mark away; with no mark, that's fine too.
+        mark_on_open(&dir, true).unwrap();
+        mark_on_open(&dir, false).unwrap();
+        assert!(!take_on_open(&dir, now));
+        mark_on_open(&dir, false).unwrap();
+        // An old mark, or one that can't be read, is taken but doesn't count.
+        std::fs::write(dir.join(ON_OPEN), (now - ON_OPEN_FRESH).to_string()).unwrap();
+        assert!(!take_on_open(&dir, now));
+        assert!(!dir.join(ON_OPEN).exists());
+        std::fs::write(dir.join(ON_OPEN), "soon").unwrap();
+        assert!(!take_on_open(&dir, now));
+        assert!(!dir.join(ON_OPEN).exists());
+        // A clock a little off either way still counts.
+        std::fs::write(dir.join(ON_OPEN), (now + 5).to_string()).unwrap();
+        assert!(take_on_open(&dir, now));
+        // A folder that can't hold the mark says so.
+        assert!(mark_on_open(&dir.join("gone"), true).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The page, the bridge and this command use the same names.
     #[test]
     fn the_home_page_reaches_the_sheet_by_name() {
@@ -464,6 +568,17 @@ mod tests {
                 crate::MANAGER_PAGE.contains(hook),
                 "manager.html lost {hook}"
             );
+        }
+        // The bar over a draft: its button, the saved app's sheet under it,
+        // and Save and Share for one not saved yet.
+        for hook in [
+            "id=\"tbShare\"",
+            r#"run({ op: "share_export" })"#,
+            "oa.shareSheet(r.ok.file, rect)",
+            "oa.ask(true, true)",
+            "oa.choose(true, chosenName, !!share)",
+        ] {
+            assert!(crate::TALK_PAGE.contains(hook), "talk.html lost {hook}");
         }
     }
 

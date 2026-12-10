@@ -2,16 +2,20 @@
 //! happens in the menu and its sheet and never inside the conversation. In
 //! OpenVaffel's own window on a Mac, Save as App is a card of its own laid
 //! over the window (pages/card.html), which leads into the install moment;
-//! everywhere else, and for Discard, it's the system's own dialog.
+//! everywhere else, and for Discard, it's the system's own dialog. Asked
+//! from the bar's Share, Save as App reads "Save and Share": the answer says
+//! so, and the app shares itself once it opens (share.rs).
 
 use crate::talk::read_json;
 use crate::Who;
 use tauri::{AppHandle, Manager};
 
 /// Asks before saving (with the name to save under) or discarding the draft
-/// the build window shows. The answer goes to the conversation page, which
-/// shows the progress and makes the choice.
-pub(crate) fn ask(app: &AppHandle, save: bool) {
+/// the build window shows; `share` (with `save`) to share it once it's saved.
+/// The answer goes to the conversation page, which shows the progress and
+/// makes the choice.
+pub(crate) fn ask(app: &AppHandle, save: bool, share: bool) {
+    let share = save && share;
     let Some(talk) = app.get_webview("talk") else {
         return;
     };
@@ -31,7 +35,7 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
         let icon = std::fs::read(me.folder.join("icon.svg"))
             .ok()
             .map(|b| format!("data:image/svg+xml;base64,{}", crate::powers::b64(&b)));
-        if open_card(app, &name, icon) {
+        if open_card(app, &name, icon, share) {
             return;
         }
     }
@@ -41,14 +45,7 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
             let Some(t) = app2.get_webview("talk") else {
                 return;
             };
-            let js = match name {
-                Some(n) => format!(
-                    "window.__oaChose && window.__oaChose(true, {})",
-                    serde_json::Value::from(n)
-                ),
-                None => "window.__oaChose && window.__oaChose(false, '')".into(),
-            };
-            let _ = t.eval(js);
+            let _ = t.eval(chose_js(name.as_deref(), share));
         };
         #[cfg(target_os = "macos")]
         {
@@ -58,7 +55,7 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
             if let Ok(win) = talk.window().ns_window() {
                 // SAFETY: the window pointer is this live build window, used
                 // on the main thread.
-                unsafe { mac::sheet(win, save, &name, icon.as_deref(), answer) };
+                unsafe { mac::sheet(win, save, share, &name, icon.as_deref(), answer) };
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -72,7 +69,7 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
                 format!("\u{201c}{name}\u{201d}")
             };
             let (text, yes) = if save {
-                (format!("Save {shown} as an app?"), "Save as App")
+                (format!("Save {shown} as an app?"), save_label(share))
             } else {
                 (format!("Discard {shown}? It won't be saved."), "Discard")
             };
@@ -93,20 +90,41 @@ pub(crate) fn ask(app: &AppHandle, save: bool) {
     });
 }
 
+/// The Save button's words.
+fn save_label(share: bool) -> &'static str {
+    if share {
+        "Save and Share"
+    } else {
+        "Save as App"
+    }
+}
+
+/// The answer, for the conversation page: save under `name` (and then share,
+/// if `share`), or, with no name, discard.
+fn chose_js(name: Option<&str>, share: bool) -> String {
+    match name {
+        Some(n) => format!(
+            "window.__oaChose && window.__oaChose(true, {}, {share})",
+            serde_json::Value::from(n)
+        ),
+        None => "window.__oaChose && window.__oaChose(false, '', false)".into(),
+    }
+}
+
 /// The card's webview label.
 pub(crate) const CARD: &str = "card";
 
 /// Lays the Save as App card (pages/card.html) over the whole window, on top
 /// of the conversation and the preview, and gives it the keyboard. Whether it
 /// opened; one already open stays.
-fn open_card(app: &AppHandle, name: &str, icon: Option<String>) -> bool {
+fn open_card(app: &AppHandle, name: &str, icon: Option<String>, share: bool) -> bool {
     if app.get_webview(CARD).is_some() {
         return true;
     }
     let Some(win) = app.get_window("main") else {
         return false;
     };
-    let data = serde_json::json!({ "name": name, "icon": icon });
+    let data = serde_json::json!({ "name": name, "icon": icon, "share": share });
     let b = tauri::webview::WebviewBuilder::new(CARD, crate::serve::url("/__oa/card.html"))
         .transparent(true)
         .initialization_script(format!("window.__card = {data};"))
@@ -134,11 +152,12 @@ fn open_card(app: &AppHandle, name: &str, icon: Option<String>) -> bool {
 }
 
 /// The card's answer, after its exit: the name to save under, or nothing
-/// for Cancel. The card goes, and the answer goes to the conversation page
-/// as the system sheet's does.
+/// for Cancel, and whether it was Save and Share. The card goes, and the
+/// answer goes to the conversation page as the system sheet's does.
 #[tauri::command]
 pub fn card_done(
     name: Option<String>,
+    share: bool,
     webview: tauri::Webview,
     app: AppHandle,
 ) -> Result<(), String> {
@@ -151,10 +170,7 @@ pub fn card_done(
         let _ = t.set_focus();
     }
     if let (Some(t), Some(n)) = (talk, name) {
-        let _ = t.eval(format!(
-            "window.__oaChose && window.__oaChose(true, {})",
-            serde_json::Value::from(n)
-        ));
+        let _ = t.eval(chose_js(Some(&n), share));
     }
     Ok(())
 }
@@ -207,6 +223,7 @@ mod mac {
     pub(super) unsafe fn sheet(
         win: *mut c_void,
         save: bool,
+        share: bool,
         name: &str,
         icon: Option<&str>,
         answer: impl Fn(Option<String>) + 'static,
@@ -221,7 +238,7 @@ mod mac {
             (
                 "Save as App".to_string(),
                 "It goes in your Applications folder with its own icon and window. It can't reach your files or run programs unless you allow it.",
-                "Save as App",
+                super::save_label(share),
             )
         } else {
             (
@@ -273,5 +290,47 @@ mod mac {
             let _: () = msg_send![alert, release];
         });
         let _: () = msg_send![alert, beginSheetModalForWindow: win, completionHandler: &*done];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_says_whether_to_share_after_saving() {
+        assert_eq!(
+            chose_js(Some("Tea \"Timer\""), true),
+            r#"window.__oaChose && window.__oaChose(true, "Tea \"Timer\"", true)"#
+        );
+        assert_eq!(
+            chose_js(Some("Tea"), false),
+            r#"window.__oaChose && window.__oaChose(true, "Tea", false)"#
+        );
+        assert_eq!(
+            chose_js(None, true),
+            "window.__oaChose && window.__oaChose(false, '', false)"
+        );
+        assert_eq!(save_label(true), "Save and Share");
+        assert_eq!(save_label(false), "Save as App");
+    }
+
+    /// The card, the page and the bridge carry the same flag.
+    #[test]
+    fn save_and_share_reaches_the_card_and_back() {
+        let card = crate::CARD_PAGE;
+        for hook in [
+            r#"if (data.share) $("yes").textContent = "Save and Share""#,
+            r#"call("card_done", { name: save ? value : null, share: !!data.share })"#,
+        ] {
+            assert!(card.contains(hook), "card.html lost {hook}");
+        }
+        let bridge = crate::serve::oa_bridge("OpenVaffel");
+        for hook in [
+            r#"choose: (save, name, share) => call("talk_choose", { save, name, share: !!share })"#,
+            r#"ask: (save, share) => call("talk_ask", { save, share: !!share })"#,
+        ] {
+            assert!(bridge.contains(hook), "the bridge lost {hook}");
+        }
     }
 }
