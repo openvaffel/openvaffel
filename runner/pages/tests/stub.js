@@ -79,7 +79,7 @@
   };
   const words = a => {
     const { low, high } = a.left.builds, when = a.plan === "pro" ? "this month" : "today";
-    return high === 0 ? "No builds left " + when : low === high ? "About " + low + " builds left " + when : "About " + low + "-" + high + " builds left " + when;
+    return high === 0 ? "No builds left " + when : low === 1 && high === 1 ? "About 1 build left " + when : low === high ? "About " + low + " builds left " + when : "About " + low + "-" + high + " builds left " + when;
   };
   const accountView = () => W.session ? { signed_in: true, account: JSON.parse(JSON.stringify(W.session)), left: words(W.session) } : { signed_in: false };
   const prov = id => PROVIDERS.find(p => p.id === id);
@@ -198,7 +198,9 @@
       if (o.once) overrides.splice(overrides.indexOf(o), 1);
       return a;
     }
-    try { return { ok: OPS[req.op](req) }; } catch (e) { return { error: e.message }; }
+    if (!OPS[req.op]) { W.problems.push("the stub has no answer for " + req.op + " (add one to OPS)"); return { error: "no answer for " + req.op }; }
+    // An Error the stub throws on purpose is the Helper's {error}; anything else is the stub's own bug.
+    try { return { ok: OPS[req.op](req) }; } catch (e) { if (e.constructor !== Error) W.problems.push("the stub broke answering " + req.op + ": " + e); return { error: e.message }; }
   }
   function settle(job) {
     job.done = answer(job.req);
@@ -214,7 +216,8 @@
     if (req.op === "explore_install" && req.shown) for (const k of ["version", "sha256", "powers"]) if (req.shown[k] === undefined) missing.push("shown." + k);
     if (missing.length) { W.problems.push(req.op + " sent without " + missing.join(", ")); return Promise.resolve(failJob(req, "bad request (" + req.op + ")")); }
     W.log.push({ op: req.op, req: JSON.parse(JSON.stringify(req)), n: W.log.length });
-    if (PCSTUB.rejectStart.has(req.op)) return Promise.reject("The Helper isn't running.");
+    // The Runner refuses a request outright only when the page may not ask it.
+    if (PCSTUB.rejectStart.has(req.op)) return Promise.reject("not allowed");
     const job = { id: ++jobN, req, done: null, waiters: [], polls: 0 };
     jobs.set(job.id, job);
     const h = holds.find(h => h.op === req.op && (!h.match || h.match(req)));
@@ -265,6 +268,7 @@
       for (const j of held.slice()) if (j.req.op === op && (!match || match(j.req))) { held.splice(held.indexOf(j), 1); settle(j); n++; }
       return n;
     },
+    polls: () => [...jobs.values()].map(j => j.polls),
     sent: op => W.log.filter(e => e.op === op).map(e => e.req),
     ops: () => W.log.map(e => e.op),
   };

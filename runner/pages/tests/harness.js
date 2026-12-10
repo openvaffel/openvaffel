@@ -25,7 +25,7 @@
 
   // Anything the page throws or logs as an error fails the check it happens in.
   const said = [];
-  addEventListener("error", e => said.push("error: " + (e.message || e) + (e.lineno ? " (line " + e.lineno + ")" : "")));
+  addEventListener("error", e => said.push("error: " + (e.error && e.error.message || e.message || e) + (e.lineno ? " (line " + e.lineno + ")" : "")));
   addEventListener("unhandledrejection", e => said.push("unhandled rejection: " + (e.reason && e.reason.message || e.reason)));
   const ce = console.error;
   console.error = (...a) => { said.push("console.error: " + a.join(" ")); ce.apply(console, a); };
@@ -104,7 +104,7 @@
     if (!ready) checks.push({ name: "the page starts (update_status answered)", pass: false, detail: "it never asked; asked: " + PCSTUB.ops().join(", ") });
     else {
       await t.settle(30);
-      try { await chosen.body(t); } catch (e) { checks.push({ name: "the check ran to its end", pass: false, detail: e && e.stack ? e.message + "\n" + e.stack : String(e) }); }
+      try { await chosen.body(t); await t.settle(80); } catch (e) { checks.push({ name: "the check ran to its end", pass: false, detail: e && e.stack ? e.message + "\n" + e.stack : String(e) }); }
     }
     for (const p of PCSTUB.W.problems) checks.push({ name: "only requests the Helper and Runner know", pass: false, detail: p });
     for (const e of PC.errors) checks.push({ name: "the check files load", pass: false, detail: e });

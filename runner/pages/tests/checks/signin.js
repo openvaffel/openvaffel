@@ -106,6 +106,7 @@ PC.test("signin", "Send code is held while it sends", null, async t => {
   t.click("siSend");
   t.ok("the button is held", t.$("siSend").disabled);
   t.click("siSend");
+  await t.settle(100);
   t.eq("one request", t.count("sign_in_start"), 1);
   PCSTUB.release("sign_in_start");
   await t.until("then the code", () => t.vis("siCodeRow"));

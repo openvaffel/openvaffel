@@ -176,6 +176,7 @@ PC.test("ownkey", "the remove sheet can't be cancelled while it removes", twoKey
   t.click("rmCancel");
   t.ok("Cancel waits", t.vis("rmVeil"));
   t.click("rmGo");
+  await t.settle(100);
   t.eq("one removal only", t.count("key_remove"), 1);
   PCSTUB.release("key_remove");
   await t.until("then it closes", () => !t.vis("rmVeil"));

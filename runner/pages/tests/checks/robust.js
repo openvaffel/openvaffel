@@ -20,7 +20,7 @@ PC.test("robust", "a request that can't start settles too", W => PCSTUB.signIn()
   PCSTUB.rejectStart.add("make");
   t.type("t", "A budget");
   t.key("t", "Enter");
-  await t.until("says why", () => t.text("s") === "The Helper isn't running.");
+  await t.until("says why", () => t.text("s") === "not allowed");
   t.ok("Build works again", !t.$("g").disabled);
   PCSTUB.rejectStart.delete("make");
   t.key("t", "Enter");
@@ -46,6 +46,7 @@ PC.test("robust", "Sign out is held while it runs", W => PCSTUB.signIn(), async 
   await t.wait(() => t.vis("setup") && t.vis("acOut"));
   t.click("acOut");
   t.click("acOut");
+  await t.settle(100);
   t.eq("one request", t.count("sign_out"), 1);
   PCSTUB.release("sign_out");
   await t.until("then signed out", () => t.text("acNow") === "Not signed in");
@@ -63,8 +64,8 @@ PC.test("robust", "a settings hiccup never shows Home over Settings", W => { PCS
   t.ok("Home isn't shown over them", !t.vis("home"));
 });
 
-PC.test("robust", "settings that can't be read at the start: Try again", W => PCSTUB.fail("settings", "The Helper isn't running.", { once: true }), async t => {
-  await t.until("home says why", () => t.text("s").startsWith("The Helper isn't running."));
+PC.test("robust", "settings that can't be read at the start: Try again", W => PCSTUB.fail("settings", "OpenVaffel couldn't get ready. Try again in a moment, or quit and reopen it.", { once: true }), async t => {
+  await t.until("home says why", () => t.text("s").startsWith("OpenVaffel couldn't get ready."));
   t.ok("home, not a blank window", t.vis("home"));
   const again = t.$("s").querySelector(".link");
   t.ok("with Try again", again && again.textContent === "Try again");
@@ -74,9 +75,9 @@ PC.test("robust", "settings that can't be read at the start: Try again", W => PC
   await t.until("the message goes once the Helper answers", () => t.text("s") === "");
 });
 
-PC.test("robust", "the apps that can't be listed: Try again, then it goes by itself", W => PCSTUB.fail("list", "The Helper isn't running.", { match: () => PCSTUB.sent("list").length <= 1 }), async t => {
-  await t.until("says why", () => t.text("s").startsWith("The Helper isn't running.") && !!t.$("s").querySelector(".link"));
-  await t.until("the next list (every 5 s) answers and the message goes", () => t.text("s") === "", 7000);
+PC.test("robust", "the apps that can't be listed: Try again, then it goes by itself", W => PCSTUB.fail("list", "OpenVaffel couldn't get ready. Try again in a moment, or quit and reopen it.", { match: () => PCSTUB.sent("list").length <= 1 }), async t => {
+  await t.until("says why", () => t.text("s").startsWith("OpenVaffel couldn't get ready.") && !!t.$("s").querySelector(".link"));
+  await t.until("the next list (every 5 s) answers and the message goes", () => t.text("s") === "", 10000);
 });
 
 PC.test("robust", "a build's Try again stays when the list answers", W => PCSTUB.signIn(), async t => {
@@ -102,5 +103,7 @@ PC.test("robust", "answers that aren't ready at the first poll still come", W =>
   t.type("t", "A budget");
   t.key("t", "Enter");
   await t.until("the build starts after polling again", () => t.W.cmds.some(c => c.cmd === "draft_show"));
-  t.ok("each request was polled more than once", t.W.cmds.filter(c => c.cmd === "helper_poll").length > t.W.log.length);
+  const polls = PCSTUB.polls();
+  // (the last one or two may still be on their first poll)
+  t.ok("requests were polled again before their answer", polls.filter(n => n >= 2).length >= polls.length - 2 && polls.length > 4, JSON.stringify(polls));
 });

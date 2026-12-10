@@ -91,6 +91,7 @@ PC.test("settings", "Back is held while a switch is in flight", W => { PCSTUB.si
   t.click(card("key"));
   t.ok("nor does choosing another card", card("ov").getAttribute("aria-checked") === "true");
   t.click("setGo");
+  await t.settle(100);
   t.eq("nor a second press", t.count("connect"), 1);
   PCSTUB.release("connect");
   await t.until("once it works, home", () => t.vis("home") && !t.vis("setup"));

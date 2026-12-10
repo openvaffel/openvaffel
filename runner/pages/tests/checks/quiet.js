@@ -3,7 +3,7 @@ const withKey = W => { W.keys.add("anthropic"); W.provider = "anthropic"; W.buil
 
 PC.test("quiet", "the spending limit: shown with own keys, changed only above $0", withKey, async t => {
   t.click("pill");
-  await t.wait(() => t.vis("setup"));
+  await t.until("the step happens", () => t.vis("setup"));
   t.eq("what it is", t.text("spNow"), "Your keys stop at $20 a month");
   t.click("spEdit");
   t.ok("Change opens the field", t.vis("limM") && !t.vis("spNow"));
@@ -21,13 +21,13 @@ PC.test("quiet", "the spending limit: shown with own keys, changed only above $0
 });
 
 PC.test("quiet", "no spending limit without a key, nor on the first run", W => PCSTUB.firstRun(), async t => {
-  await t.wait(() => t.vis("setup"));
+  await t.until("the step happens", () => t.vis("setup"));
   t.ok("no limit line", !t.vis("spSec"));
 });
 
 PC.test("quiet", "updates in Settings: on, off, check now", W => { W.update = { updates: true, auto: true, page: "https://openvaffel.com/download/" }; }, async t => {
   t.click("pill");
-  await t.wait(() => t.vis("setup"));
+  await t.until("the step happens", () => t.vis("setup"));
   t.ok("the updates line", t.vis("updSec"));
   t.eq("checked daily", t.text("updNow"), "Updates: checked once a day");
   t.eq("Turn off", t.text("updToggle"), "Turn off");

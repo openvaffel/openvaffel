@@ -75,6 +75,7 @@ PC.test("gallery", "while getting: Getting…, and no second get", W => { six(W)
   t.eq("what's going on", t.text("pdMsg"), "Downloading it and checking it…");
   t.click("pdGet");
   t.click("pdPlain");
+  await t.settle(100);
   t.eq("one get only", t.count("explore_install"), 1);
   PCSTUB.release("explore_install");
   await t.until("then done", () => t.text("pdGet") === "Open");
