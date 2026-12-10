@@ -201,7 +201,7 @@ pub async fn system_run(
     let me = who.me(&webview)?;
     only_app(&webview, &me)?;
     if me.check.is_some() || me.making {
-        return Err("not-allowed: programs don't run while the app is being made".into());
+        return Err("not-allowed: programs don't run while the app is being made or checked".into());
     }
     need(&me, "full")?;
     let o = opts.unwrap_or(Value::Null);
