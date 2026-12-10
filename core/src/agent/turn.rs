@@ -199,7 +199,11 @@ pub(super) fn run_live(
         vec![json!({ "role": "user", "content": [{ "type": "text", "text": first }] })];
     log(&json!({ "request": request, "model": model() }));
     let mut finished: Option<Finished> = None;
-    let mut job_spent = 0.0;
+    // What this build has spent: each build (a new app, or one change) has
+    // the per-app limit to itself, checked before every call.
+    let mut run_spent = 0.0;
+    // Turns in a row with words but no tool call.
+    let mut talked = 0usize;
     let stopped = || (ev.stopped)() || live.stopped();
     let mut usd = 0.0;
     // Progress: the last failing call and how often it repeated, and steps
@@ -216,8 +220,8 @@ pub(super) fn run_live(
         if !free && month >= cap {
             return Err(LimitReached::month(month, cap).into());
         }
-        if !free && job_spent >= app_cap {
-            return Err(LimitReached::app(job_spent, app_cap).into());
+        if !free && run_spent >= app_cap {
+            return Err(LimitReached::app(run_spent, app_cap).into());
         }
         let mut tools = tool_schemas();
         // Big file contents stream as they're written, not in one burst at the end.
@@ -341,7 +345,8 @@ pub(super) fn run_live(
         live.set("think_ms", json!(think.ms(at)));
         live.ack_notes(&said);
         let dollars = client.cost(&model(), &t.usage);
-        job_spent = add_spend(job, dollars, &t.usage)?;
+        add_spend(job, dollars, &t.usage)?;
+        run_spent += dollars;
         usd += dollars;
         // OpenVaffel's model costs the person nothing here: no "$0.00".
         if client.is_account() {
@@ -349,7 +354,7 @@ pub(super) fn run_live(
         } else {
             live.set("usd", json!((usd * 100.0).round() / 100.0));
             (ev.say)(&format!(
-                "Step {turn} done · this app ${job_spent:.2} · this month ${:.2}",
+                "Step {turn} done · this build ${run_spent:.2} · this month ${:.2}",
                 spent_this_month()
             ));
         }
@@ -358,7 +363,7 @@ pub(super) fn run_live(
                      "content": t.content.iter().map(|b| { let mut b = b.clone(); if b.get("signature").is_some() { b["signature"] = json!("…"); } b }).collect::<Vec<_>>() }),
         );
         match t.stop_reason.as_str() {
-            "refusal" => bail!("the model declined this request"),
+            "refusal" => bail!("The model declined this request. Try asking in other words, or choose another model."),
             "pause_turn" => {
                 messages.push(json!({ "role": "assistant", "content": t.content }));
                 continue;
@@ -376,6 +381,19 @@ pub(super) fn run_live(
             if finished.is_some() {
                 break;
             }
+            // Words without building (a refusal in words, chat, answers cut
+            // off at the output limit) don't get 200 more turns.
+            talked += 1;
+            idle += 1;
+            if talked >= TALK_STOP {
+                let why = if t.stop_reason == "max_tokens" {
+                    "The model's answers kept getting cut off at its output limit."
+                } else {
+                    "The model kept answering in words instead of building."
+                };
+                log(&json!({ "stuck": why, "turn": turn }));
+                return keep_what_was_made(ws, new_app, why);
+            }
             if t.stop_reason == "max_tokens" {
                 messages.push(json!({ "role": "user", "content": [{ "type": "text", "text": "You reached the output limit. Continue, in smaller pieces." }] }));
             } else {
@@ -383,6 +401,7 @@ pub(super) fn run_live(
             }
             continue;
         }
+        talked = 0;
         let mut results = vec![];
         let mut changed = false;
         for c in &calls {
@@ -479,7 +498,7 @@ pub(super) fn run_live(
 pub(super) fn keep_what_was_made(ws: &Path, new_app: bool, why: &str) -> Result<Finished> {
     let page = std::fs::read_to_string(ws.join("app/index.html")).unwrap_or_default();
     if !new_app || page.trim().is_empty() {
-        bail!("{why} It stopped before finishing.");
+        bail!("{why}");
     }
     // The page's own title is the best name it gave the app.
     let title = page

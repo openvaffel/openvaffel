@@ -296,7 +296,7 @@ fn main() -> Result<()> {
         ["new", prompt] => {
             let (ws, f) = openvaffel_core::agent::new_draft(prompt, &make::Events::lines(&say))?;
             if let Some(why) = &f.unfinished {
-                eprintln!("It stopped before it was finished: {why}");
+                eprintln!("{why} What it made so far is saved; ask for changes to finish it.");
             }
             let info = make::install_draft(&ws, &f.name)?;
             println!("installed: {}
