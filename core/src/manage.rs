@@ -45,11 +45,7 @@ const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// dot, which drafts and staging folders have), the folder is a real
 /// folder (not a link) and holds a real app.json.
 pub fn saved_folder(apps: &Path, id: &str) -> Result<PathBuf> {
-    let plain = !id.is_empty()
-        && id.len() <= 100
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let plain = plain_id(id);
     let folder = apps.join(id);
     let real = |p: &Path, dir: bool| {
         std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
@@ -60,13 +56,31 @@ pub fn saved_folder(apps: &Path, id: &str) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Whether `id` could name a saved app's folder: one plain name, checked
+/// before any folder is looked at.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 100
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The setup's apps folder, for an id that could name an app in it.
+fn apps_for(id: &str) -> Result<PathBuf> {
+    if !plain_id(id) {
+        bail!(NOT_AN_APP);
+    }
+    Ok(paths::apps())
+}
+
 // ---- Change Icon… ----------------------------------------------------------
 
 /// Makes the picture at `file` the icon of the saved app `app`: its Dock
 /// and Finder icon (or its Start menu icon on Windows) and the one
 /// OpenVaffel shows. Answers the app as it is now.
 pub fn set_icon(app: &str, file: &Path) -> Result<AppInfo> {
-    let apps = paths::apps();
+    let apps = apps_for(app)?;
     // The app first: no picture is read for one that isn't there.
     saved_folder(&apps, app)?;
     let svg = icon_from_file(file)?;
@@ -301,7 +315,7 @@ pub struct Hands<'a> {
 /// app as it was.
 pub fn delete(app: &str) -> Result<AppInfo> {
     delete_in(
-        &paths::apps(),
+        &apps_for(app)?,
         app,
         &Hands {
             ours: &paths::in_install_dir,
