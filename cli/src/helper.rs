@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use openvaffel_core::account::{self, Vault};
-use openvaffel_core::{explore, make, model, paths};
+use openvaffel_core::{explore, gallery, make, model, paths};
 use openvaffel_platform::handover::{HelperId, MAX_LINE};
 use openvaffel_platform::ipc::{Conn, Listener};
 use serde_json::{json, Value};
@@ -285,6 +285,21 @@ pub enum Request {
     Reveal {
         app: String,
     },
+    /// Publish to Gallery…: the app's file and listing go for review
+    /// (`core::gallery::publish`). Signed out or with no @handle, nothing is
+    /// sent: the answer says which.
+    Publish {
+        app: String,
+        name: String,
+        tagline: String,
+        #[serde(default)]
+        description: String,
+        category: String,
+        licence: String,
+    },
+    /// Where each app here stands in the Gallery: sent, waiting for review,
+    /// or published (only those ever sent).
+    MyApps,
     /// A shared file someone sent: what it is, and its code, before installing.
     SharePeek {
         file: String,
@@ -417,6 +432,8 @@ impl Request {
             Request::Settings => "settings",
             Request::ShareExport { .. } => "share_export",
             Request::Reveal { .. } => "reveal",
+            Request::Publish { .. } => "publish",
+            Request::MyApps => "my_apps",
             Request::SharePeek { .. } => "share_peek",
             Request::ShareInstall { .. } => "share_install",
             Request::ExploreList => "explore_list",
@@ -460,6 +477,7 @@ impl Request {
             | Request::Undo { app }
             | Request::Open { app }
             | Request::ShareExport { app }
+            | Request::Publish { app, .. }
             | Request::Reveal { app } => Some(app),
             _ => None,
         }
@@ -561,6 +579,48 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
         Request::Reveal { app } => {
             openvaffel_platform::reveal(&installed_copy(&make::find(&app)?)?);
             Ok(json!({ "revealed": true }))
+        }
+        Request::Publish {
+            app,
+            name,
+            tagline,
+            description,
+            category,
+            licence,
+        } => {
+            let folder = make::find(&app)?;
+            let listing = gallery::Listing {
+                name,
+                tagline,
+                description,
+                category,
+                licence,
+            };
+            let server = account::Server::current()?;
+            Ok(
+                match gallery::publish(
+                    &server,
+                    &account::Keychain,
+                    &folder,
+                    &listing,
+                    explore::screenshot,
+                )? {
+                    account::Published::NeedsSignIn => json!({ "needs_sign_in": true }),
+                    account::Published::NeedsProfile => json!({ "needs_profile": true }),
+                    account::Published::Waiting { app: listed, .. } => {
+                        json!({ "sent": true, "listing": listed, "status": { "state": "waiting" } })
+                    }
+                },
+            )
+        }
+        Request::MyApps => {
+            let server = account::Server::current()?;
+            Ok(
+                match gallery::statuses(&server, &account::Keychain, &make::list()?)? {
+                    None => json!({ "signed_in": false, "apps": {} }),
+                    Some(apps) => json!({ "signed_in": true, "apps": apps }),
+                },
+            )
         }
         Request::SharePeek { file } => {
             let r = openvaffel_core::share::open(std::path::Path::new(&file))?;
@@ -1205,7 +1265,14 @@ fn connection(helper: &Arc<Shared>, stream: Conn, in_flight: InFlight) {
         let starts_work = writes
             || matches!(
                 req.get("op").and_then(Value::as_str),
-                Some("make" | "change" | "save_change" | "explore_install" | "share_install")
+                Some(
+                    "make"
+                        | "change"
+                        | "save_change"
+                        | "explore_install"
+                        | "share_install"
+                        | "publish"
+                )
             );
         if starts_work && helper.updating.load(Ordering::SeqCst) {
             bail!("OpenVaffel is restarting to update. Try again in a moment.");
@@ -1453,6 +1520,39 @@ mod tests {
         assert_eq!(installed_copy(&here).unwrap(), none.join("app"));
         for d in [none, gone, here] {
             let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn publishing_is_a_request_only_openvaffels_window_makes() {
+        let publish = json!({ "op": "publish", "app": "tea", "name": "Tea", "tagline": "Steeps",
+            "category": "Life", "licence": "MIT" });
+        let r: Request = serde_json::from_value(publish.clone()).unwrap();
+        assert_eq!((r.op(), r.app()), ("publish", Some("tea")));
+        assert!(matches!(&r, Request::Publish { description, .. } if description.is_empty()));
+        // Every field but the description is needed.
+        for k in ["app", "name", "tagline", "category", "licence"] {
+            let mut less = publish.clone();
+            less.as_object_mut().unwrap().remove(k);
+            assert!(serde_json::from_value::<Request>(less).is_err(), "{k}");
+        }
+        let mine: Request = serde_json::from_value(json!({ "op": "my_apps" })).unwrap();
+        assert_eq!((mine.op(), mine.app()), ("my_apps", None));
+        for r in [&r, &mine] {
+            assert!(allowed(&Caller::Manager, r.op(), r.app()));
+            assert!(allowed(&Caller::Owner, r.op(), r.app()));
+            // Not even an app publishing itself.
+            assert!(!allowed(&Caller::App("tea".into()), r.op(), r.app()));
+            assert!(!allowed(&Caller::App("tea".into()), r.op(), Some("tea")));
+        }
+        let say = |_: &str| {};
+        for req in [publish, json!({ "op": "my_apps" })] {
+            let e =
+                handle(&Caller::App("tea".into()), &req, &make::Events::lines(&say)).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("not allowed: {}", req["op"].as_str().unwrap())
+            );
         }
     }
 
