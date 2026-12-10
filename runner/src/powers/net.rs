@@ -428,8 +428,9 @@ pub(crate) enum PageWeb {
     /// Pictures, fonts, styles and media by https only. On a Mac without a
     /// proxy for pages (before macOS 14) the page's own requests would go
     /// straight to whatever a name points at, this computer included, and
-    /// could read the answer: it fetches and opens live feeds with
-    /// `app.fetch`, which checks every address.
+    /// could read the answer: it fetches with `app.fetch`, which checks
+    /// every address, and has no live feeds (wss) of its own. Pictures and
+    /// the like still go straight to the address a name gives.
     Pictures,
     /// Through the gate (any https and wss).
     On,
