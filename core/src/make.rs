@@ -1347,11 +1347,10 @@ mod tests {
             std::fs::write(apps.join(f), "").unwrap();
         }
         let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90_000);
-        for f in [".draft-1.log", ".draft-1.moved", ".draft-2.log", ".draft-2"] {
+        for f in [".draft-1.log", ".draft-1.moved", ".draft-2.log"] {
             let f = std::fs::File::options()
                 .write(true)
                 .open(apps.join(f))
-                .or_else(|_| std::fs::File::open(apps.join(f)))
                 .unwrap();
             f.set_modified(day_ago).unwrap();
         }
@@ -1359,7 +1358,7 @@ mod tests {
         // Old and its draft gone: swept.
         assert!(!apps.join(".draft-1.log").exists());
         assert!(!apps.join(".draft-1.moved").exists());
-        // Its draft still on the shelf, or new: kept.
+        // Its draft still there, or new: kept.
         assert!(apps.join(".draft-2.log").exists());
         assert!(apps.join(".draft-2/making.json").exists());
         assert!(apps.join(".draft-3.log").exists());

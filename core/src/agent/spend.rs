@@ -47,11 +47,22 @@ pub(super) fn ledger_dir() -> PathBuf {
 /// spelt out from HOME, as it always was, so the count goes on in the same
 /// file.
 fn default_ledger_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        PathBuf::from(std::env::var("HOME").unwrap_or_default())
-            .join("Library/Application Support/OpenVaffel")
+    default_ledger_dir_on(
+        cfg!(target_os = "macos"),
+        || PathBuf::from(std::env::var("HOME").unwrap_or_default()),
+        paths::root,
+    )
+}
+
+fn default_ledger_dir_on(
+    mac: bool,
+    home: impl FnOnce() -> PathBuf,
+    root: impl FnOnce() -> PathBuf,
+) -> PathBuf {
+    if mac {
+        home().join("Library/Application Support/OpenVaffel")
     } else {
-        paths::root()
+        root()
     }
 }
 
@@ -227,14 +238,17 @@ mod ledger_tests {
 
     #[test]
     fn the_default_is_the_apps_own_folder() {
-        let d = super::default_ledger_dir();
-        if cfg!(target_os = "macos") {
-            // As in 0.1.0, whatever else is set.
-            let home = PathBuf::from(std::env::var("HOME").unwrap());
-            assert_eq!(d, home.join("Library/Application Support/OpenVaffel"));
-        } else {
-            // Not $HOME/Library, which isn't a folder elsewhere.
-            assert_eq!(d, crate::paths::root());
-        }
+        use super::default_ledger_dir_on;
+        let (home, root) = (|| PathBuf::from("/h"), || PathBuf::from("/data/OpenVaffel"));
+        // On a Mac as in 0.1.0.
+        assert_eq!(
+            default_ledger_dir_on(true, home, || unreachable!()),
+            PathBuf::from("/h/Library/Application Support/OpenVaffel")
+        );
+        // Elsewhere the app's own folder, not a Mac path under the home folder.
+        assert_eq!(
+            default_ledger_dir_on(false, || unreachable!(), root),
+            PathBuf::from("/data/OpenVaffel")
+        );
     }
 }
