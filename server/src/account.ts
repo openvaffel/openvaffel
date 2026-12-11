@@ -2,7 +2,7 @@
 
 import type { Account } from './auth';
 import { deletePrefix, unlist } from './catalog';
-import { buildReserve, dailyBudget, freeInMonth, micro, proBestBuilds, proBuilds, proLeft, standardTier, tiers } from './credits';
+import { buildReserve, creditMicro, dailyBudget, daysBetween, freeCarryMax, freeInMonth, micro, monthlyBudget, proBestBuilds, proBuilds, proCarryMax, proLeft, standardTier, tiers, toppedUp } from './credits';
 import type { Env } from './env';
 import { isAdmin } from './profile';
 import { isPro } from './paddle';
@@ -39,7 +39,10 @@ export async function summary(env: Env, a: Account, now: number) {
   const perDay = await dailyBudget(env);
   const row = await env.DB.prepare('SELECT day, micro FROM daily_free WHERE mailbox = ?').bind(a.mailbox).first<{ day: string; micro: number }>();
   const starterUsed = a.starter_micro < STARTER_USED_BELOW;
-  const daily = row?.day === dayOf(now) ? row.micro : starterUsed ? Math.min(row?.micro ?? 0, 0) + perDay : 0;
+  const today = dayOf(now);
+  const carry = await freeCarryMax(env);
+  // Not yet given today: what the first call of the day will make it (credits.ts `refreshDaily`).
+  const daily = row?.day === today ? row.micro : starterUsed ? (row ? toppedUp(row.micro, perDay * daysBetween(row.day, today), carry) : perDay) : 0;
   const freeNow = pro && a.period_start !== null ? await freeInMonth(env, a, now) : a.monthly_micro;
   const left = pro
     ? // What new builds may still draw on: the month less what builds going may cost.
@@ -52,18 +55,43 @@ export async function summary(env: Env, a: Account, now: number) {
     const n = await proLeft(env, a, now);
     const all = tiers(env);
     const best = all.find((t) => t.pro);
-    builds = { low: n.builds, high: n.builds };
+    // With credits (CREDIT_USD set), Pro is limited by its budget, not a count of builds: apps from before
+    // credits are shown builds no more than the month's budget makes at about a build's cost each.
+    const credited = !!env.CREDIT_USD;
+    const perBuild = micro(num(env.BUILD_USD, 0.18)) || 1;
+    const perBest = micro(num(env.BUILD_USD_BEST ?? '', 2)) || 1;
+    const fit = (m: number, each: number) => (credited ? Math.floor(Math.max(0, m) / each) : Number.MAX_SAFE_INTEGER);
+    // At least one while a build may still start (credits.ts `standardStart`), and never more than `of`.
+    const of = Math.min(proBuilds(env), Math.max(1, fit(monthlyBudget(env), perBuild)));
+    const nLeft = Math.min(n.builds, of, Math.max(n.builds > 0 ? 1 : 0, fit(freeNow, perBuild)));
+    builds = { low: nLeft, high: nLeft };
     proBuildsLeft = {
-      left: n.builds,
-      of: proBuilds(env),
-      best_left: n.best,
-      best_of: proBestBuilds(env),
+      left: nLeft,
+      of,
+      best_left: Math.min(n.best, nLeft, Math.max(n.best > 0 ? 1 : 0, fit(freeNow, perBest))),
+      best_of: Math.min(proBestBuilds(env), fit(monthlyBudget(env), perBest)),
       // The tier a new build asking for the best gets now (while builds just run are kept for, maybe the standard one).
       next_model: n.builds === 0 ? null : n.best > 0 && best && freeNow >= buildReserve(env, true) ? best.name : (standardTier(all, env)?.name ?? null),
       // When the period ends and its builds go: Pro's paid period end.
       period_end: a.pro_until,
     };
   }
+  // Credits: what people see (CREDIT_USD of model cost each), worked out from the budgets above.
+  const unit = creditMicro(env);
+  const inCredits = (m: number) => Math.floor((Math.max(0, m) / unit) * 10) / 10;
+  const all = tiers(env);
+  const newApp = (best: boolean) => Math.round(micro(num(best ? env.BUILD_USD_BEST ?? '' : env.BUILD_USD, best ? 2 : 0.18)) / unit);
+  const credits = {
+    left: inCredits(total),
+    plan_left: inCredits(pro ? left.month : left.today + left.starter),
+    topup: 0,
+    per: inCredits(pro ? monthlyBudget(env) : perDay),
+    every: pro ? 'month' : 'day',
+    max: inCredits(pro ? proCarryMax(env) : carry),
+    renews_at: pro ? a.pro_until : Date.parse(`${today}T00:00:00Z`) + 86_400_000,
+    new_app: { standard: newApp(false), best: newApp(true) },
+    best: !!proBuildsLeft?.next_model && proBuildsLeft.next_model === all.find((t) => t.pro)?.name,
+  };
   return {
     email: a.email,
     handle: a.handle,
@@ -79,6 +107,7 @@ export async function summary(env: Env, a: Account, now: number) {
     pro_builds: proBuildsLeft,
     // The free budget each day once the sign-up budget is used, in dollars.
     daily_usd: usd(perDay),
+    credits,
   };
 }
 

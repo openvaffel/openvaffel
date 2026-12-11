@@ -67,6 +67,8 @@ export interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
   prompt_tokens_details?: { cached_tokens?: number } | null;
+  /** What the provider says the call cost, in dollars (OpenRouter's `usage.cost`). */
+  cost?: number;
 }
 
 /**
@@ -137,6 +139,9 @@ const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(
 
 /** A call's cost in millionths of a dollar: at the long-context prices if its prompt is long enough for them. */
 export function costOf(t: Tier, u: Usage): number {
+  // What the provider charged, when it says: it knows its own discounts
+  // (a cache it didn't apply, thinking it doesn't count as tokens).
+  if (typeof u.cost === 'number' && Number.isFinite(u.cost) && u.cost >= 0) return Math.ceil(u.cost * 1_000_000);
   const input = count(u.prompt_tokens);
   const cached = Math.min(input, count(u.prompt_tokens_details?.cached_tokens));
   const out = count(u.completion_tokens);
@@ -174,6 +179,19 @@ export const starterBudget = (env: Env): number => micro(num(env.STARTER_USD, 0.
 export const monthlyBudget = (env: Env): number => micro(num(env.PRO_MONTHLY_MAX_USD, 14));
 export const dailyBudget = async (env: Env): Promise<number> => micro(await setting(env, 'free_daily_usd'));
 const overdraft = (env: Env): number => micro(num(env.OVERDRAFT_USD, 0.3));
+/** The most Free's daily budget piles up to, unused: never less than a day's. */
+export const freeCarryMax = async (env: Env): Promise<number> => Math.max(micro(num(env.FREE_CARRY_MAX_USD ?? '', 0)), await dailyBudget(env));
+/** The most Pro's month carries into a new paid period with its new budget: never less than a month's. */
+export const proCarryMax = (env: Env): number => Math.max(micro(num(env.PRO_CARRY_MAX_USD ?? '', 0)), monthlyBudget(env));
+/** What a new build needs left to start (0: its first call's hold must fit whole). */
+export const startMin = (env: Env): number => micro(num(env.START_MIN_USD ?? '', 0));
+/** Millionths of a dollar a credit is. */
+export const creditMicro = (env: Env): number => micro(num(env.CREDIT_USD ?? '', 0.1)) || 100_000;
+/** Whole UTC days from `from` to `to` (YYYY-MM-DD), at least one. */
+export const daysBetween = (from: string, to: string): number =>
+  Math.max(1, Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) || 1);
+/** A budget a new day tops up: what each day since adds, no higher than what may pile up (`most`, never less than a day's). */
+export const toppedUp = (left: number, add: number, most: number): number => Math.min(left + add, most);
 
 export type Pool = 'monthly' | 'starter' | 'daily';
 export interface Hold {
@@ -189,22 +207,28 @@ export interface Hold {
 }
 export type Held = { ok: true; hold: Hold } | { ok: false; why: 'out_of_credits' | 'free_cap' | 'build_limit' };
 
-/** The statement taking `amount` from `pool`, only if it stays at or above `floor`. */
-function take(env: Env, a: Account, pool: Pool, amount: number, floor: number, day: string): D1PreparedStatement {
+/** The statement taking `amount` from `pool`, only if it stays at or above `floor`, and the pool has at least `least` before. */
+function take(env: Env, a: Account, pool: Pool, amount: number, floor: number, day: string, least = -Number.MAX_SAFE_INTEGER): D1PreparedStatement {
   if (pool === 'daily')
-    return env.DB.prepare('UPDATE daily_free SET micro = micro - ?1 WHERE mailbox = ?2 AND day = ?3 AND micro - ?1 >= ?4').bind(amount, a.mailbox, day, floor);
+    return env.DB.prepare('UPDATE daily_free SET micro = micro - ?1 WHERE mailbox = ?2 AND day = ?3 AND micro - ?1 >= ?4 AND micro >= ?5').bind(
+      amount, a.mailbox, day, floor, least,
+    );
   const col = pool === 'monthly' ? 'monthly_micro' : 'starter_micro';
-  return env.DB.prepare(`UPDATE accounts SET ${col} = ${col} - ?1 WHERE id = ?2 AND ${col} - ?1 >= ?3`).bind(amount, a.id, floor);
+  return env.DB.prepare(`UPDATE accounts SET ${col} = ${col} - ?1 WHERE id = ?2 AND ${col} - ?1 >= ?3 AND ${col} >= ?4`).bind(amount, a.id, floor, least);
 }
 
-/** Today's budget for the mailbox, if it hasn't had today's yet: the rest
- *  of the day before goes; what it overspent is taken from today's. */
+/** Today's budget for the mailbox, if it hasn't had today's yet: a day's
+ *  for each day since the last (`toppedUp`): what is left piles up to
+ *  FREE_CARRY_MAX_USD (with none set, the rest of the day before goes), and
+ *  what it overspent is taken from the new. */
 export async function refreshDaily(env: Env, mailbox: string, day: string): Promise<void> {
   await env.DB.prepare(
     `INSERT INTO daily_free (mailbox, day, micro) VALUES (?1, ?2, ?3)
-     ON CONFLICT (mailbox) DO UPDATE SET micro = MIN(micro, 0) + ?3, day = ?2 WHERE day IS NOT ?2`,
+     ON CONFLICT (mailbox) DO UPDATE SET
+       micro = MIN(micro + ?3 * MAX(1, CAST(ROUND(julianday(?2) - julianday(day)) AS INTEGER)), MAX(?4, ?3)), day = ?2
+     WHERE day IS NOT ?2`,
   )
-    .bind(mailbox, day, await dailyBudget(env))
+    .bind(mailbox, day, await dailyBudget(env), await freeCarryMax(env))
     .run();
 }
 
@@ -239,13 +263,16 @@ export async function hold(env: Env, a: Account, continuing: boolean, most: numb
   // A new build waits while free use is at the cap; a build already going never does.
   if (!(await countTowardsCap(env, day, most, continuing))) return { ok: false, why: 'free_cap' };
   const held = (pool: Pool): Held => ({ ok: true, hold: { pool, microUsd: most, free: true, day, account: a.id, mailbox: a.mailbox } });
-  const takes = async (pool: Pool, floor: number) => (await take(env, a, pool, most, floor, day).run()).meta.changes === 1;
+  const takes = async (pool: Pool, floor: number, least?: number) => (await take(env, a, pool, most, floor, day, least).run()).meta.changes === 1;
   try {
     if (await takes('starter', 0)) return held('starter');
     // The sign-up budget can't pay: today's comes now.
     await refreshDaily(env, a.mailbox, day);
     if (await takes('daily', 0)) return held('daily');
     if (continuing && (await takes('daily', -overdraft(env)))) return held('daily');
+    // A new build with at least START_MIN_USD left starts, its holds down to the overdraft too.
+    const least = startMin(env);
+    if (!continuing && least > 0 && (await takes('daily', -overdraft(env), least))) return held('daily');
   } catch (e) {
     await uncount(env, day, most).run().catch(() => {});
     throw e;
@@ -271,6 +298,9 @@ export function standardTier(all: Tier[], env: Env): Tier | null {
 /** What is kept free in Pro's month for a build still going, on the best tier or not: about the most a build was seen to cost. */
 export const buildReserve = (env: Env, best: boolean): number =>
   Math.min(buildCeiling(env, best), best ? micro(num(env.BUILD_RESERVE_USD_BEST, 3.5)) : micro(num(env.BUILD_RESERVE_USD_STANDARD, 0.25)));
+
+/** What Pro's month must have free for a new standard build: its reserve, or (with START_MIN_USD) no more than that. */
+export const standardStart = (env: Env): number => (startMin(env) > 0 ? Math.min(startMin(env), buildReserve(env, false)) : buildReserve(env, false));
 
 /** How long after its last call began or ended a Pro build counts as going, for what is kept free for it. A call running
  *  longer has its own hold out of the month already; only the build's next calls are no longer kept for. */
@@ -336,7 +366,7 @@ export async function claimBuild(env: Env, a: Account, build: string, wantsBest:
     )
       .bind(
         a.id, now - buildWindow(env), build, a.period_start, wantsBest ? 1 : 0, proBestBuilds(env), buildCeiling(env, true), buildCeiling(env, false), now, proBuilds(env),
-        buildReserve(env, true), buildReserve(env, false),
+        buildReserve(env, true), standardStart(env),
       )
       .first<{ best: number }>();
     if (claimed) return { ok: true, best: claimed.best === 1, fresh: true };
@@ -348,7 +378,7 @@ export async function claimBuild(env: Env, a: Account, build: string, wantsBest:
   }
   if (await usedAll(env, a)) return { ok: false, why: 'used' };
   // The month itself has no room for a standard build: used up until it renews. Else only what builds going are kept stands in the way.
-  return { ok: false, why: a.monthly_micro < buildReserve(env, false) ? 'budget' : 'busy' };
+  return { ok: false, why: a.monthly_micro < standardStart(env) ? 'budget' : 'busy' };
 }
 
 /** Whether the period's builds are all claimed (or there is no paid period). */
@@ -368,7 +398,7 @@ async function usedAll(env: Env, a: Account): Promise<boolean> {
 export async function proLeft(env: Env, a: Account, _now: number): Promise<{ builds: number; best: number }> {
   if (a.period_start === null) return { builds: 0, best: 0 };
   const month = a.monthly_micro;
-  if (month < buildReserve(env, false)) return { builds: 0, best: 0 };
+  if (month < standardStart(env)) return { builds: 0, best: 0 };
   const used = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(best), 0) AS best FROM pro_builds WHERE account_id = ? AND period_start = ?')
     .bind(a.id, a.period_start)
     .first<{ n: number; best: number }>();
@@ -402,7 +432,9 @@ export async function holdPro(env: Env, a: Account, build: string, continuing: b
   const giveBack = () => db.prepare('UPDATE pro_builds SET micro = micro + ?1 WHERE account_id = ?2 AND build_id = ?3').bind(most, a.id, build).run();
   let fromMonth: D1Result;
   try {
-    fromMonth = await take(env, a, 'monthly', most, continuing ? -overdraft(env) : 0, day).run();
+    // A build going may hold down to the overdraft; a new one only what fits, or (with START_MIN_USD) down to it too once it has that much.
+    const least = startMin(env);
+    fromMonth = await take(env, a, 'monthly', most, continuing || least > 0 ? -overdraft(env) : 0, day, continuing ? undefined : least > 0 ? least : undefined).run();
   } catch (e) {
     await giveBack().catch(() => {});
     throw e;
@@ -419,7 +451,7 @@ export async function holdPro(env: Env, a: Account, build: string, continuing: b
  * that cost more than was held takes its budget no lower than the overdraft
  * floor. Today's budget is settled only on the day it was held: a call
  * across UTC midnight gives back what it held but didn't spend to the new
- * day (never past a full day's), and takes nothing more from it.
+ * day (never past what may pile up), and takes nothing more from it.
  */
 export async function settle(env: Env, h: Hold, cost: number, now?: number): Promise<void> {
   const db = env.DB;
@@ -431,7 +463,7 @@ export async function settle(env: Env, h: Hold, cost: number, now?: number): Pro
       db.prepare('UPDATE daily_free SET micro = MAX(micro - ?1, MIN(micro, ?2)) WHERE mailbox = ?3 AND day = ?4').bind(delta, floor, h.mailbox, h.day),
       db
         .prepare('UPDATE daily_free SET micro = MIN(micro - ?1, MAX(micro, ?2)) WHERE mailbox = ?3 AND day IS NOT ?4')
-        .bind(Math.min(delta, 0), await dailyBudget(env), h.mailbox, h.day),
+        .bind(Math.min(delta, 0), await freeCarryMax(env), h.mailbox, h.day),
     );
   } else {
     const col = h.pool === 'monthly' ? 'monthly_micro' : 'starter_micro';

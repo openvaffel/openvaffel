@@ -87,6 +87,17 @@ export interface Env {
   PRO_MONTHLY_MAX_USD: string;
   /** How far below zero a build already going may finish, in dollars. */
   OVERDRAFT_USD: string;
+  /** Free: the most unused daily budget that piles up, in dollars (unset or 0: none carries over). */
+  FREE_CARRY_MAX_USD?: string;
+  /** Pro: the most unused monthly budget carried into a new paid period, in dollars (unset or 0: none). */
+  PRO_CARRY_MAX_USD?: string;
+  /** What a new build needs left to start, in dollars; once it has that, its calls may hold down to the overdraft
+   *  (unset or 0: a new build's first call must fit whole, as before credits). */
+  START_MIN_USD?: string;
+  /** Dollars of model cost a credit is (the app's unit). */
+  CREDIT_USD?: string;
+  /** About what a new app costs on the best tier, in dollars (the credits it says, for words only). */
+  BUILD_USD_BEST?: string;
   /** How long after its first call a build counts as going, in minutes. */
   BUILD_MINUTES: string;
   /** How long after its last call began or ended a Pro build counts as

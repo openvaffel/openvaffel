@@ -75,7 +75,8 @@ describe('the model endpoint', () => {
       created: Math.floor(w.t.now / 1000),
       model: 'openvaffel',
       choices: [{ index: 0, message: { role: 'assistant', content: 'ok', reasoning_content: 'hm' }, finish_reason: 'stop' }],
-      usage: { ...USAGE, total_tokens: 11_000 },
+      // What the call cost, in credits ($0.0001 at $0.10 a credit); never the provider's dollars.
+      usage: { ...USAGE, total_tokens: 11_000, openvaffel_credits: 0.001 },
     });
 
     w.reply({ events: [{ choices: [], usage: USAGE }] });
@@ -132,6 +133,28 @@ describe('the model endpoint', () => {
     expect((await complete(w, token)).status).toBe(200);
     expect(await daily(w, 'ada@example.com')).toBe(DAILY - COST);
     expect((await row(w, 'ada@example.com')).starter_micro).toBe(1000);
+  });
+
+  it("charges what the provider says a call cost, when it says, and never passes that on", async () => {
+    const w = world();
+    const token = await w.signIn('ada@example.com');
+    // OpenRouter charged $0.0213 though the tokens at our prices come to less (no cache discount given).
+    w.reply({ json: { choices: [], usage: { ...USAGE, prompt_tokens_details: { cached_tokens: 10_000 }, cost: 0.0213 } } });
+    const res = await complete(w, token);
+    expect((await body(res)).usage).not.toHaveProperty('cost');
+    expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - 21_300);
+    expect(await spent(w)).toBe(21_300);
+    // Streamed: the cost in the usage event is charged, and the caller's usage event has none.
+    w.reply({ events: [{ choices: [{ delta: { content: 'hi' } }] }, { choices: [], usage: { ...USAGE, cost: 0.0042 } }] });
+    const text = await (await complete(w, token, { ...ask, stream: true })).text();
+    expect(text).toContain('"usage"');
+    expect(text).not.toContain('cost');
+    await w.settled();
+    expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - 21_300 - 4_200);
+    // A cost that isn't a number is ignored: the tokens are counted at our prices.
+    w.reply({ json: { choices: [], usage: { ...USAGE, cost: 'free' } } });
+    await complete(w, token);
+    expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - 21_300 - 4_200 - COST);
   });
 
   it('shows budgets in dollars and as about how many builds', async () => {
@@ -295,7 +318,7 @@ describe('the model endpoint', () => {
     expect((await body(await w.call('GET', '/v1/models', { token }))).data.map((m: any) => m.id)).toEqual(['openvaffel', 'openvaffel-best']);
   });
 
-  it("streams the answer through, rebuilt, and charges by the usage at its end", async () => {
+  it("streams the answer through, rebuilt, and charges what the usage at its end says", async () => {
     const w = world();
     const token = await w.signIn('ada@example.com');
     w.reply({
@@ -303,7 +326,7 @@ describe('the model endpoint', () => {
         { id: 'c1', model: 'real-provider-model', provider: 'SomeHost', choices: [{ index: 0, delta: { role: 'assistant', content: 'Hel', secret: 1 } }] },
         { id: 'c1', choices: [{ index: 0, delta: { reasoning_content: 'hm', tool_calls: [{ index: 0, id: 't1', type: 'function', function: { name: 'view', arguments: '{}' } }] } }] },
         { id: 'c1', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: null },
-        { id: 'c1', choices: [], usage: { ...USAGE, cost: 1 } },
+        { id: 'c1', choices: [], usage: { ...USAGE, cost: 0.004 } },
       ],
     });
     const res = await complete(w, token, { ...ask, stream: true });
@@ -312,9 +335,10 @@ describe('the model endpoint', () => {
     expect(events[0]).toEqual({ id: 'c1', object: 'chat.completion.chunk', created: Math.floor(w.t.now / 1000), model: 'openvaffel', choices: [{ index: 0, delta: { role: 'assistant', content: 'Hel' }, finish_reason: null }] });
     expect(events[1].choices[0].delta).toEqual({ reasoning_content: 'hm', tool_calls: [{ index: 0, id: 't1', type: 'function', function: { name: 'view', arguments: '{}' } }] });
     expect(events[2].usage).toBeUndefined();
-    expect(events[3].usage).toEqual(USAGE);
+    expect(events[3].usage).toEqual({ ...USAGE, openvaffel_credits: 0.04 });
     await w.settled();
-    expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - COST);
+    // Charged what the provider said it cost; the caller's usage had no cost.
+    expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - 4_000);
   });
 
   it("passes on the provider's error mid-stream as ours, and nothing else of its own lines", async () => {

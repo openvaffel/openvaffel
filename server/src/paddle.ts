@@ -41,7 +41,7 @@
 // yet gets 404, so Paddle tries it again.
 
 import type { Account } from './auth';
-import { monthlyBudget } from './credits';
+import { monthlyBudget, proCarryMax } from './credits';
 import type { Deps, Env } from './env';
 import { bumpStatement } from './stats';
 import { DAY_MS, dayOf, hmac, same } from './util';
@@ -384,13 +384,14 @@ async function follow(env: Env, a: Account, sub: Subscription, customer: string 
     return `not paid for (${s.status})`;
   }
   const steps = [link, ...became('pro'), db.prepare("UPDATE accounts SET plan = 'pro', pro_until = ? WHERE id = ?").bind(until, a.id)];
-  // A new paid period: a new month, less what the last one overspent. Its
+  // A new paid period: a new month, less what the last one overspent; what
+  // it left piles up to PRO_CARRY_MAX_USD (with none set, it goes). Its
   // builds start from none claimed (they are counted per period_start).
   if (s.paid_start && !s.paid_revoked)
     steps.push(
       db
-        .prepare('UPDATE accounts SET period_start = ?, monthly_micro = MIN(monthly_micro, 0) + ? WHERE id = ? AND (period_start IS NULL OR period_start < ?)')
-        .bind(s.paid_start, monthlyBudget(env), a.id, s.paid_start),
+        .prepare('UPDATE accounts SET period_start = ?1, monthly_micro = MIN(monthly_micro + ?2, MAX(?5, ?2)) WHERE id = ?3 AND (period_start IS NULL OR period_start < ?4)')
+        .bind(s.paid_start, monthlyBudget(env), a.id, s.paid_start, proCarryMax(env)),
     );
   await db.batch(steps);
   return paid ? 'paid' : `pro (${s.status})`;

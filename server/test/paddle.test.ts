@@ -29,8 +29,8 @@ const paid = (account: string, start: number, subscription = 'sub_1') => ({
   data: { id: `txn_${start}`, status: 'completed', subscription_id: subscription, customer_id: 'ctm_1', custom_data: { account_id: account }, items, billing_period: { starts_at: iso(start), ends_at: iso(start + 30 * DAY) } },
 });
 
-async function setup() {
-  const w = world();
+async function setup(over: Parameters<typeof world>[0] = {}) {
+  const w = world(over);
   const token = await w.signIn('ada@example.com');
   const id = (await w.env.DB.prepare('SELECT id FROM accounts').first<{ id: string }>())!.id;
   const me = async () => body(await w.call('GET', '/v1/account', { token }));
@@ -104,6 +104,31 @@ describe('Paddle', () => {
     // A late or retried payment for an earlier period fills nothing.
     await send(w, { ...paid(id, start + 30 * DAY), data: { ...paid(id, start + 30 * DAY).data, id: 'txn_late' } });
     expect((await row()).monthly_micro).toBe(13_800_000);
+  });
+
+  it('carries what a period left into the next, up to PRO_CARRY_MAX_USD, and still takes back what one overspent', async () => {
+    const { w, id, row } = await setup({ PRO_MONTHLY_MAX_USD: '10', PRO_CARRY_MAX_USD: '20' });
+    const start = w.t.now;
+    await send(w, sub(id, 'active', start));
+    await send(w, paid(id, start));
+    expect((await row()).monthly_micro).toBe(10_000_000);
+    // $4 left: the next period adds its $10 to it.
+    await w.env.DB.prepare('UPDATE accounts SET monthly_micro = 4000000').run();
+    w.t.now = start + 30 * DAY;
+    await send(w, paid(id, start + 30 * DAY));
+    expect((await row()).monthly_micro).toBe(14_000_000);
+    // Never more than $20 in all.
+    w.t.now = start + 60 * DAY;
+    await send(w, paid(id, start + 60 * DAY));
+    expect((await row()).monthly_micro).toBe(20_000_000);
+    w.t.now = start + 90 * DAY;
+    await send(w, paid(id, start + 90 * DAY));
+    expect((await row()).monthly_micro).toBe(20_000_000);
+    // Overspent: the next period pays it back.
+    await w.env.DB.prepare('UPDATE accounts SET monthly_micro = -200000').run();
+    w.t.now = start + 120 * DAY;
+    await send(w, paid(id, start + 120 * DAY));
+    expect((await row()).monthly_micro).toBe(9_800_000);
   });
 
   it('applies an event once, and an older one not at all', async () => {

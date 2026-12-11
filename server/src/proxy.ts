@@ -11,7 +11,7 @@
 
 import type { Account } from './auth';
 import {
-  buildCeiling, claimBuild, claimSlot, costOf, hold, holdFor, holdPro, likelyInput, mostOutput, releaseBuild, releaseSlot, settle, standardTier, tiers,
+  buildCeiling, claimBuild, claimSlot, costOf, creditMicro, hold, holdFor, holdPro, likelyInput, mostOutput, releaseBuild, releaseSlot, settle, standardTier, tiers,
   type Hold, type Sent, type Tier, type Usage,
 } from './credits';
 import type { Deps, Env } from './env';
@@ -35,8 +35,8 @@ const PASSED = [
 ] as const;
 
 export const FREE_CAP = 'Free builds are taken for today. Get OpenVaffel Pro, or use your own key.';
-export const FREE_USED = "Today's free build is used. Get OpenVaffel Pro for more each month, or use your own key.";
-export const PRO_USED = "This month's Pro builds are used up. Use your own key until they renew.";
+export const FREE_USED = 'No credits left. More come tomorrow, or get OpenVaffel Pro for 100 a month, or use your own key.';
+export const PRO_USED = 'No Pro credits left. More come when your month renews; use your own key until then.';
 /** The month's cost backstop reached: builds come back with the next period (`date`, its start), or, when Pro is set to end, don't. */
 export const proBudgetUsed = (date: string | null): string =>
   date ? `This month's Pro budget is used up. Builds come back on ${date}.` : "This month's Pro budget is used up.";
@@ -269,14 +269,14 @@ export async function chatCompletions(req: Request, env: Env, deps: Deps, accoun
         // No usage report: the hold stands (the most the call could have cost).
         await settle(env, hold_, isObject(answer?.usage) ? costOf(tier, answer.usage) : hold_.microUsd, deps.now());
         if (!answer) return answered(fail(502, 'model_unavailable', "OpenVaffel's model sent an answer that couldn't be read."));
-        return answered(json(answerOf(answer, tier, now)));
+        return answered(json(answerOf(answer, tier, now, creditMicro(env))));
       }
 
       // The stream is passed on as it comes, rebuilt event by event; its
       // last event carries the usage, and the hold is settled once it ends.
       answered(new Response(readable, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' } }));
       // The slot stays taken while the rest is drained: the provider is still writing (and charging) until then.
-      const { usage, outputBytes } = await relay(upstream.body, writable, (e) => eventOf(e, tier, now));
+      const { usage, outputBytes } = await relay(upstream.body, writable, (e) => eventOf(e, tier, now, creditMicro(env)));
       await settle(env, hold_, usage ? costOf(tier, usage) : cutShort(tier, sent, maxOut, outputBytes, deps.now() - started, hold_.microUsd), deps.now());
     })()
       .catch((e: unknown) => {
@@ -310,14 +310,23 @@ function defined<T extends Record<string, unknown>>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
-function usageOf(u: unknown): Record<string, unknown> | undefined {
+/** A usage report as the caller gets it: the token counts, and what the call cost in credits
+ *  (`openvaffel_credits`, to the thousandth; the provider's dollar charge itself stays here). */
+function usageOf(u: unknown, t: Tier, unit: number): Record<string, unknown> | undefined {
   if (!isObject(u)) return undefined;
   const cached = isObject(u.prompt_tokens_details) ? whole(u.prompt_tokens_details.cached_tokens) : undefined;
-  return defined({
+  const counted: Usage = {
     prompt_tokens: whole(u.prompt_tokens),
     completion_tokens: whole(u.completion_tokens),
-    total_tokens: whole(u.total_tokens),
     prompt_tokens_details: cached === undefined ? undefined : { cached_tokens: cached },
+    cost: costIn(u),
+  };
+  return defined({
+    prompt_tokens: counted.prompt_tokens,
+    completion_tokens: counted.completion_tokens,
+    total_tokens: whole(u.total_tokens),
+    prompt_tokens_details: counted.prompt_tokens_details,
+    openvaffel_credits: Math.round((costOf(t, counted) / unit) * 1000) / 1000,
   });
 }
 
@@ -343,7 +352,7 @@ function messageOf(m: unknown): Record<string, unknown> {
 }
 
 /** A whole answer, rebuilt: the tier's name as the model, nothing of the provider's own. */
-function answerOf(a: Record<string, unknown>, t: Tier, now: number): Record<string, unknown> {
+function answerOf(a: Record<string, unknown>, t: Tier, now: number, unit: number): Record<string, unknown> {
   const choices = Array.isArray(a.choices) ? a.choices.filter(isObject) : [];
   return defined({
     id: str(a.id) ?? `chatcmpl-${randomHex(12)}`,
@@ -351,12 +360,12 @@ function answerOf(a: Record<string, unknown>, t: Tier, now: number): Record<stri
     created: whole(a.created) ?? Math.floor(now / 1000),
     model: t.name,
     choices: choices.map((c, i) => defined({ index: whole(c.index) ?? i, message: messageOf(c.message), finish_reason: str(c.finish_reason) ?? null })),
-    usage: usageOf(a.usage),
+    usage: usageOf(a.usage, t, unit),
   });
 }
 
 /** One stream event, rebuilt the same way; an error from the provider becomes ours. */
-function eventOf(e: Record<string, unknown>, t: Tier, now: number): Record<string, unknown> {
+function eventOf(e: Record<string, unknown>, t: Tier, now: number, unit: number): Record<string, unknown> {
   if (e.error !== undefined) return { error: { code: 'model_unavailable', message: STOPPED, type: 'model_unavailable' } };
   const choices = Array.isArray(e.choices) ? e.choices.filter(isObject) : [];
   return defined({
@@ -365,7 +374,7 @@ function eventOf(e: Record<string, unknown>, t: Tier, now: number): Record<strin
     created: whole(e.created) ?? Math.floor(now / 1000),
     model: t.name,
     choices: choices.map((c, i) => defined({ index: whole(c.index) ?? i, delta: messageOf(c.delta), finish_reason: str(c.finish_reason) ?? null })),
-    usage: e.usage === null || e.usage === undefined ? undefined : usageOf(e.usage),
+    usage: e.usage === null || e.usage === undefined ? undefined : usageOf(e.usage, t, unit),
   });
 }
 
@@ -416,7 +425,8 @@ export async function relay(
     }
     if (!isObject(event)) return DROP;
     const out = rewrite(event);
-    if (isObject(out.usage)) usage = out.usage as Usage;
+    // The cost stays here: it is the provider's charge, not the caller's.
+    if (isObject(out.usage)) usage = { ...(out.usage as Usage), cost: costIn(event.usage) };
     for (const c of (out.choices as { delta?: Record<string, unknown> }[] | undefined) ?? []) {
       const d = c.delta ?? {};
       const calls = (d.tool_calls as { function?: { arguments?: string } }[] | undefined) ?? [];
@@ -469,3 +479,6 @@ export const models = (env: Env, account: Account, now: number): Response =>
       .filter((t) => !t.pro || isPro(account, now))
       .map((t) => ({ id: t.name, object: 'model', owned_by: 'openvaffel' })),
   });
+
+/** The provider's charge for a call (OpenRouter's `usage.cost`, in dollars), if it says. */
+const costIn = (u: unknown): number | undefined => (isObject(u) && typeof u.cost === 'number' ? u.cost : undefined);
