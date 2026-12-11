@@ -16,7 +16,7 @@ import type { Env } from './env';
 import { iconIsInert, MAX_ICON } from './icon';
 import { allow, DAY } from './limits';
 import { listingProblem, MAX_FILE, MAX_SCREENSHOT, pictureType, POWERS, powersIn, validId, type Entry } from './listing';
-import { makerOf } from './profile';
+import { isAdmin, makerOf } from './profile';
 import { readVaffel, VaffelError } from './vaffel';
 import { cappedStream, dayOf, fail, json, num, randomHex, sha256, strictUtf8 } from './util';
 
@@ -114,6 +114,11 @@ export async function submit(env: Env, a: Account, req: Request, now: number): P
   if (!validId(appId)) return fail(400, 'bad_listing', 'The id must be lowercase letters, digits and -, at most 40 characters, not starting with -.');
   const owner = await env.DB.prepare('SELECT account_id FROM apps WHERE id = ?').bind(appId).first<{ account_id: string | null }>();
   if (owner && owner.account_id !== a.id) return fail(403, 'id_taken', 'That id belongs to another app. Choose another.');
+  // A new id ends in the maker's handle (`<app>--<handle>`, its _ as -), as
+  // OpenVaffel makes them, so no one takes a name another maker would want.
+  // Ids already the maker's stay theirs; the admins may choose any.
+  if (!owner && !isAdmin(env, a) && !ownsId(appId, a.handle))
+    return fail(400, 'bad_listing', `A new app's id ends in --${idHandle(a.handle)}.`);
 
   // The file: its size, its hash as the maker computed it, and what's inside.
   const file = await fileBytes(form, 'file', MAX_FILE);
@@ -410,3 +415,12 @@ export async function mine(env: Env, a: Account): Promise<Response> {
     .all();
   return json({ apps: apps.map((p) => ({ ...p, listed: !!p.listed })), submissions: subs });
 }
+
+/** The handle as it ends an app id: its _ as -. */
+export const idHandle = (handle: string | null): string => (handle ?? '').replace(/_/g, '-');
+
+/** Whether `id` is `<app>--<handle>` for this handle. */
+export const ownsId = (id: string, handle: string | null): boolean => {
+  const end = `--${idHandle(handle)}`;
+  return !!handle && id.length > end.length && id.endsWith(end);
+};
