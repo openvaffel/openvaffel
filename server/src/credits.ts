@@ -190,8 +190,8 @@ export const creditMicro = (env: Env): number => micro(num(env.CREDIT_USD ?? '',
 /** Whole UTC days from `from` to `to` (YYYY-MM-DD), at least one. */
 export const daysBetween = (from: string, to: string): number =>
   Math.max(1, Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) || 1);
-/** A budget a new day or period tops up: each day's (or the period's) added, up to what may pile up. */
-export const toppedUp = (left: number, add: number, most: number): number => Math.min(left + add, Math.max(most, add));
+/** A budget a new day tops up: what each day since adds, no higher than what may pile up (`most`, never less than a day's). */
+export const toppedUp = (left: number, add: number, most: number): number => Math.min(left + add, most);
 
 export type Pool = 'monthly' | 'starter' | 'daily';
 export interface Hold {

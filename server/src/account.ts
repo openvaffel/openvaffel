@@ -61,12 +61,14 @@ export async function summary(env: Env, a: Account, now: number) {
     const perBuild = micro(num(env.BUILD_USD, 0.18)) || 1;
     const perBest = micro(num(env.BUILD_USD_BEST ?? '', 2)) || 1;
     const fit = (m: number, each: number) => (credited ? Math.floor(Math.max(0, m) / each) : Number.MAX_SAFE_INTEGER);
-    const nLeft = Math.min(n.builds, fit(freeNow, perBuild));
+    // At least one while a build may still start (credits.ts `standardStart`), and never more than `of`.
+    const of = Math.min(proBuilds(env), Math.max(1, fit(monthlyBudget(env), perBuild)));
+    const nLeft = Math.min(n.builds, of, Math.max(n.builds > 0 ? 1 : 0, fit(freeNow, perBuild)));
     builds = { low: nLeft, high: nLeft };
     proBuildsLeft = {
       left: nLeft,
-      of: Math.min(proBuilds(env), fit(monthlyBudget(env), perBuild)),
-      best_left: Math.min(n.best, nLeft, fit(freeNow, perBest)),
+      of,
+      best_left: Math.min(n.best, nLeft, Math.max(n.best > 0 ? 1 : 0, fit(freeNow, perBest))),
       best_of: Math.min(proBestBuilds(env), fit(monthlyBudget(env), perBest)),
       // The tier a new build asking for the best gets now (while builds just run are kept for, maybe the standard one).
       next_model: n.builds === 0 ? null : n.best > 0 && best && freeNow >= buildReserve(env, true) ? best.name : (standardTier(all, env)?.name ?? null),
@@ -88,7 +90,7 @@ export async function summary(env: Env, a: Account, now: number) {
     max: inCredits(pro ? proCarryMax(env) : carry),
     renews_at: pro ? a.pro_until : Date.parse(`${today}T00:00:00Z`) + 86_400_000,
     new_app: { standard: newApp(false), best: newApp(true) },
-    best: pro && !!all.find((t) => t.pro) && freeNow >= buildReserve(env, true),
+    best: !!proBuildsLeft?.next_model && proBuildsLeft.next_model === all.find((t) => t.pro)?.name,
   };
   return {
     email: a.email,

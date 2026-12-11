@@ -43,9 +43,9 @@ describe('credits', () => {
   it('tops a budget up by what each day or period adds, no higher than what may pile up', () => {
     expect(toppedUp(200_000, 500_000, 3_000_000)).toBe(700_000);
     expect(toppedUp(2_900_000, 500_000, 3_000_000)).toBe(3_000_000);
+    // Days away add up, never past the most.
+    expect(toppedUp(200_000, 1_500_000, 500_000)).toBe(500_000);
     expect(toppedUp(-100_000, 500_000, 3_000_000)).toBe(400_000);
-    // Never less than one day's room, whatever is set.
-    expect(toppedUp(0, 500_000, 0)).toBe(500_000);
     expect(daysBetween('2026-12-08', '2026-12-10')).toBe(2);
     expect(daysBetween('2026-11-30', '2026-12-01')).toBe(1);
     expect(daysBetween('2026-12-10', '2026-12-10')).toBe(1);
@@ -79,6 +79,12 @@ describe('credits', () => {
     await w.signIn('ada@example.com');
     const mailbox = (await row(w, 'ada@example.com')).mailbox;
     await setDaily(w, 'ada@example.com', 400_000, '2026-12-05');
+    await refreshDaily(w.env, mailbox, TODAY);
+    expect((await daily(w, 'ada@example.com'))!.micro).toBe(500_000);
+    // What the account says before the first call of the day matches what that call then gives.
+    const token = await w.signIn('ada@example.com');
+    await setDaily(w, 'ada@example.com', 200_000, '2026-12-07');
+    expect((await body(await w.call('GET', '/v1/account', { token }))).credits.left).toBe(5);
     await refreshDaily(w.env, mailbox, TODAY);
     expect((await daily(w, 'ada@example.com'))!.micro).toBe(500_000);
   });
@@ -159,6 +165,23 @@ describe('credits', () => {
     expect(me.credits).toMatchObject({ left: 82, plan_left: 82, per: 100, every: 'month', max: 200, renews_at: until, best: true });
     // An app from before credits: builds no more than the month makes at about $0.50 each.
     expect(me.pro_builds).toMatchObject({ left: 16, of: 20, best_left: 4, best_of: 5 });
+    // All best builds used: the best model isn't what a new build gets.
+    const a = await row(w, 'ada@example.com');
+    for (let i = 0; i < 1000; i++) {
+      await w.env.DB.prepare('INSERT INTO pro_builds (account_id, build_id, period_start, best, micro, claimed_at, last_at) VALUES (?, ?, ?, 1, 0, 0, 0)')
+        .bind(a.id, `old${i}`, a.period_start)
+        .run();
+      if (i >= 4) break;
+    }
+    me = await body(await w.call('GET', '/v1/account', { token }));
+    expect(me.credits.best).toBe(false);
+    // With little left, a build still starts: old apps see one, never more than the month's.
+    await w.env.DB.prepare('UPDATE accounts SET monthly_micro = 150000 WHERE id = ?').bind(a.id).run();
+    me = await body(await w.call('GET', '/v1/account', { token }));
+    expect(me.pro_builds.left).toBe(1);
+    expect(me.credits.left).toBe(1.5);
+    await w.env.DB.prepare('DELETE FROM pro_builds WHERE account_id = ?').bind(a.id).run();
+    await w.env.DB.prepare('UPDATE accounts SET monthly_micro = 8200000 WHERE id = ?').bind(a.id).run();
 
     reply(w, 0.0444);
     const r = await body(await complete(w, token, { 'openvaffel-build': 'p1' }));
