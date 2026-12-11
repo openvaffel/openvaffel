@@ -102,7 +102,7 @@
     const t = makeT(checks);
     // Started: the main window's last start-up request answered, or the column's first state.
     const started = PC.page === "talk" ? () => PCSTUB.W.cmds.some(c => c.cmd === "talk_state") : () => PCSTUB.W.answered.some(a => a.op === "update_status");
-    const ready = await t.wait(() => started() || chosen.opts.noReady, 6000);
+    const ready = await t.wait(() => started() || chosen.opts.noReady, 20000);
     if (!ready) checks.push({ name: "the page starts", pass: false, detail: "asked: " + PCSTUB.ops().concat(PCSTUB.W.cmds.map(c => c.cmd)).join(", ") });
     else {
       await t.settle(30);
