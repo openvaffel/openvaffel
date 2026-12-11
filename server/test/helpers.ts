@@ -42,6 +42,12 @@ export const ENV: Env = {
   BUILD_RESERVE_USD_STANDARD: '0.25',
   CALLS_AT_ONCE: '2',
   FREE_CAP_USD: '50',
+  // Credits off unless a test turns them on (the deploy's own wrangler.toml may set them).
+  CREDIT_USD: '',
+  FREE_CARRY_MAX_USD: '',
+  PRO_CARRY_MAX_USD: '',
+  START_MIN_USD: '',
+  BUILD_USD_BEST: '',
 };
 
 export const NOON = Date.parse('2026-12-10T12:00:00Z');
