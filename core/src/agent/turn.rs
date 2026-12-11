@@ -550,8 +550,6 @@ const LOGGED: usize = 4000;
 /// The messages at the end that are always sent whole (the last two turns).
 const KEPT_WHOLE: usize = 4;
 
-/// What a call that didn't get through cost, and its usage, when it may
-/// have cost anything (a reply cut off part way).
 /// Adds a call's credits (`oai::credits_of`) to the build's total, kept to
 /// 3 decimals; the new total, or None when the call didn't say.
 fn add_credits(total: &mut Option<f64>, usage: &Value) -> Option<f64> {
@@ -561,6 +559,9 @@ fn add_credits(total: &mut Option<f64>, usage: &Value) -> Option<f64> {
     Some(t)
 }
 
+/// What a call that didn't get through cost, and its usage, when it may
+/// have cost anything (a reply cut off part way). Its usage is a guess, so
+/// it carries no credits: a build's credits leave out tries cut off part way.
 fn cut_cost<'a>(client: &Backend, m: &str, e: &'a anyhow::Error) -> Option<(f64, &'a Value)> {
     let r = e.downcast_ref::<crate::stream::Retry>()?;
     if r.usage.is_null() {

@@ -435,45 +435,46 @@ pub struct Summary {
 }
 
 /// Credits as the server counts them (`credits` in `GET /v1/account`).
-/// Every part may be missing, so none of it is required. Amounts are
-/// numbers that may have a fraction.
+/// Every part may be missing, so none of it is required, and a part that
+/// can't be read is None on its own: an odd date never hides what's left.
+/// Amounts are numbers that may have a fraction.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Credits {
     /// Usable now, all pools together, rounded down to 0.1.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub left: Option<f64>,
     /// Of which today's (Free) or this period's (Pro).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub plan_left: Option<f64>,
     /// Bought credits, which never expire.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub topup: Option<f64>,
     /// What each day (Free) or paid period (Pro) adds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub per: Option<f64>,
     /// "day" (Free) or "month" (Pro).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub every: Option<String>,
     /// The most that carries over.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub max: Option<f64>,
     /// When more come (Unix milliseconds): the next UTC midnight on Free,
     /// the end of the paid period on Pro.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub renews_at: Option<i64>,
     /// About what a new app costs, in credits, by model tier.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub new_app: Option<NewApp>,
     /// Pro only: whether a build asking for the best model gets it now.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub best: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NewApp {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub standard: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "part")]
     pub best: Option<f64>,
 }
 
@@ -482,6 +483,15 @@ impl Credits {
     pub fn left(&self) -> Option<f64> {
         self.left.filter(|l| l.is_finite()).map(|l| l.max(0.0))
     }
+}
+
+/// One part of the credits block read if it can be, else None.
+fn part<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
 /// An optional part read if it can be: anything else is None rather than
@@ -1953,17 +1963,32 @@ mod tests {
 
         // Something unreadable in the block never makes the account unreadable:
         // the block goes, and the words fall back to builds.
-        for odd in [
-            json!("lots"),
-            json!({ "left": "4.3" }),
-            json!([1, 2]),
-            json!({ "every": 5 }),
-        ] {
+        for odd in [json!("lots"), json!([1, 2]), json!(7)] {
             v["credits"] = odd.clone();
             let a = summary_in(v.clone()).unwrap_or_else(|_| panic!("{odd}"));
             assert_eq!(a.credits, None, "{odd}");
             assert_eq!(a.left_words(), "About 4-5 builds left this month");
         }
+        // One odd part is None on its own; the rest stays.
+        v["credits"] = json!({ "left": 12.5, "every": 5, "renews_at": 1.797e12, "per": "100",
+            "new_app": { "standard": "five", "best": 20 } });
+        let c = summary_in(v.clone()).unwrap().credits.unwrap();
+        assert_eq!(
+            (c.left, c.every, c.renews_at, c.per),
+            (Some(12.5), None, None, None)
+        );
+        assert_eq!(
+            c.new_app.unwrap(),
+            NewApp {
+                standard: None,
+                best: Some(20.0)
+            }
+        );
+        // A left that isn't a number: no count, and the words fall back to builds.
+        v["credits"] = json!({ "left": "4.3", "per": 100 });
+        let a = summary_in(v.clone()).unwrap();
+        assert_eq!(a.credits.as_ref().and_then(Credits::left), None);
+        assert_eq!(a.left_words(), "About 4-5 builds left this month");
         // A block without a number left counts as no count.
         v["credits"] = json!({ "per": 100 });
         let a = summary_in(v).unwrap();

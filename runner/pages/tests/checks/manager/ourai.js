@@ -75,6 +75,23 @@ PC.test("ourai", "under one credit left says when more come", W => PCSTUB.signIn
   t.eq("the plan card", t.text("planFree"), "0.4 credits left · 5 more at " + next);
 });
 
+// A server that sends only `left`: the Helper answers every other part as null
+// (core `Summary::view`), and the page fills in the plan's numbers.
+const ONLY_LEFT = left => ({ left, plan_left: null, topup: null, per: null, every: null, max: null, renews_at: null, new_app: null, best: null });
+PC.test("ourai", "only what's left known, on Free", W => PCSTUB.signIn({ credits: ONLY_LEFT(4.3) }), async t => {
+  await t.until("the chip", () => t.text("pillText") === "Our AI · Free · 4.3 credits left");
+  await openSettings(t);
+  t.eq("the plan card", t.text("planFree"), "4.3 credits left · 5 more a day");
+});
+
+PC.test("ourai", "only what's left known, on Pro", W => PCSTUB.signIn({ plan: "pro", credits: ONLY_LEFT(40) }), async t => {
+  await t.until("the chip", () => t.text("pillText") === "Our AI · Pro · 40 credits left");
+  await openSettings(t);
+  t.eq("the plan card", t.text("planPro"), "40 credits left · 100 more each month");
+  t.click("setGo");
+  await t.until("Pro's best model, as the server didn't say otherwise", () => t.sent("connect").some(r => r.model === "openvaffel-best"));
+});
+
 // A server from before credits (`credits` missing): builds, as before.
 PC.test("ourai", "older server: builds left today", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 2, high: 2 } } }), async t => {
   await t.until("home's chip counts builds", () => t.text("pillText") === "Our AI · Free · 2 builds left today");
