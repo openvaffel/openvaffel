@@ -668,6 +668,11 @@ pub fn handle(caller: &Caller, req: &Value, ev: &make::Events) -> Result<Value> 
             )
         }
         Request::ShareInstall { file, name } => {
+            // Getting an app needs an account, from a file as from the
+            // Gallery: the window signs in, then presses Save again.
+            if !account::may_get(&account::Server::current()?, &account::Keychain)? {
+                return Ok(json!({ "needs_sign_in": true }));
+            }
             let info = match explore_listing(&file) {
                 Some(entry) => explore::install_verified(&entry, &std::fs::read(&file)?, &name)?,
                 None => {

@@ -550,6 +550,13 @@ pub fn summary(server: &Server, vault: &dyn Vault) -> Result<Option<Summary>> {
     signed(vault, |s| summary_in(server.get("/v1/account", Some(s))?))
 }
 
+/// Whether apps may be got here: getting one, from the Gallery or from a
+/// `.vaffel` file someone sent, needs an account the server still knows.
+/// Asked of the server each time, so a deleted or ended account can't.
+pub fn may_get(server: &Server, vault: &dyn Vault) -> Result<bool> {
+    Ok(summary(server, vault)?.is_some())
+}
+
 /// Sets the name, and the handle (once).
 pub fn set_profile(
     server: &Server,
@@ -1414,6 +1421,29 @@ mod tests {
         assert_eq!(vault.get(), None);
         // With no session, nothing is asked.
         assert_eq!(summary(&server, &vault).unwrap(), None);
+    }
+
+    #[test]
+    fn getting_an_app_needs_an_account_the_server_still_knows() {
+        // Signed out: no, and the server isn't asked.
+        let (base, seen) = serve(vec![]);
+        let server = Server::at(&base).unwrap();
+        assert!(!may_get(&server, &Memory::default()).unwrap());
+        assert!(seen.try_recv().is_err());
+        // Signed in: asked each time; an ended session is a no, and forgotten.
+        let (base, seen) = serve(vec![
+            json_answer(account(Some("ada"))),
+            refusal(401, "signed_out", "Sign in to OpenVaffel to do this."),
+        ]);
+        let server = Server::at(&base).unwrap();
+        let vault = signed_in_vault();
+        assert!(may_get(&server, &vault).unwrap());
+        assert_eq!(seen.recv().unwrap().path, "/v1/account");
+        assert!(!may_get(&server, &vault).unwrap());
+        assert_eq!(vault.get(), None);
+        // The server can't be reached: an error, never a yes.
+        let server = Server::at("http://127.0.0.1:9").unwrap();
+        assert!(may_get(&server, &signed_in_vault()).is_err());
     }
 
     /// A session the server ended is forgotten only while it is still the

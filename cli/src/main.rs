@@ -343,6 +343,8 @@ summary: {}", f.summary);
         // on Windows, in Downloads and shown), as JSON (`file`, `revealed`).
         ["share-export", app] => println!("{}", helper::share_export(&make::find(app)?, &paths::root())?),
         ["share", app, dir] => println!("{}", openvaffel_core::share::export(&make::find(app)?, Some(std::path::Path::new(dir)))?.display()),
+        // For people working on OpenVaffel from its source (the CI smoke
+        // test uses it); the window asks for an account before saving one.
         ["import", file] => {
             let r = openvaffel_core::share::open(std::path::Path::new(file))?;
             let info = openvaffel_core::share::install(&r, &r.name.clone())?;

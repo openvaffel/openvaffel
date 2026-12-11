@@ -65,6 +65,7 @@
     win: false, // the Helper on Windows: Share shows the file in File Explorer instead of a sheet
     // talk.html: what `talk_state` answers (runner/src/talk.rs), and its app's id when it isn't a draft.
     talk: null, talkApp: "tea-timer",
+    versions: [], // what `versions` answers for the column's app (core versions list)
     paddleCustomer: false, // Paddle knows the account (it paid once) without it being on Pro now
     gallery: [], galleryNow: {}, // listings; the server's newer listing by id
     mine: {}, // where each app here stands in the Gallery, by its id (core gallery `Status`)
@@ -221,8 +222,10 @@
       W.mine[r.app] = { state: "waiting" };
       return { sent: true, listing: r.app + "--" + W.session.handle.replace(/_/g, "-"), status: { state: "waiting" } };
     },
+    // The column over a saved app loads its versions shortly after it opens.
+    versions: () => ({ versions: JSON.parse(JSON.stringify(W.versions)) }),
     my_apps: () => W.session ? { signed_in: true, apps: JSON.parse(JSON.stringify(W.mine)) } : { signed_in: false, apps: {} },
-    share_install: r => { const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },
+    share_install: r => { if (!W.session) return { needs_sign_in: true }; const s = W.shared[r.file] || {}; return { id: "app-" + (r.name || s.name), name: r.name || s.name }; },
     explore_list: () => ({ apps: W.gallery }),
     explore_image: () => ({ src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" }),
     explore_install: r => {
