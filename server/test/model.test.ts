@@ -75,7 +75,8 @@ describe('the model endpoint', () => {
       created: Math.floor(w.t.now / 1000),
       model: 'openvaffel',
       choices: [{ index: 0, message: { role: 'assistant', content: 'ok', reasoning_content: 'hm' }, finish_reason: 'stop' }],
-      usage: { ...USAGE, total_tokens: 11_000 },
+      // What the call cost, in credits ($0.0001 at $0.10 a credit); never the provider's dollars.
+      usage: { ...USAGE, total_tokens: 11_000, openvaffel_credits: 0.001 },
     });
 
     w.reply({ events: [{ choices: [], usage: USAGE }] });
@@ -334,7 +335,7 @@ describe('the model endpoint', () => {
     expect(events[0]).toEqual({ id: 'c1', object: 'chat.completion.chunk', created: Math.floor(w.t.now / 1000), model: 'openvaffel', choices: [{ index: 0, delta: { role: 'assistant', content: 'Hel' }, finish_reason: null }] });
     expect(events[1].choices[0].delta).toEqual({ reasoning_content: 'hm', tool_calls: [{ index: 0, id: 't1', type: 'function', function: { name: 'view', arguments: '{}' } }] });
     expect(events[2].usage).toBeUndefined();
-    expect(events[3].usage).toEqual(USAGE);
+    expect(events[3].usage).toEqual({ ...USAGE, openvaffel_credits: 0.04 });
     await w.settled();
     // Charged what the provider said it cost; the caller's usage had no cost.
     expect((await row(w, 'ada@example.com')).starter_micro).toBe(STARTER - 4_000);
