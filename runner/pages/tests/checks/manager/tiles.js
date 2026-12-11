@@ -234,7 +234,9 @@ PC.test("tiles", "the shelf doesn't redraw under an open menu", W => { withApps(
   t.ok("the menu stays open", open());
   t.ok("its tile is the same one", d.isConnected && d.classList.contains("open"));
   t.has("the draft's tile waits", t.text(document.querySelector("#list .app:not([data-app])")), "Step 1 of 3");
-  t.key(document.activeElement, "Escape");
+  // Escape in the menu (an offscreen window on CI may not keep focus there).
+  const m = document.getElementById("tileMenu");
+  t.key(m.contains(document.activeElement) ? document.activeElement : m.querySelector("[role=menuitem]"), "Escape");
   await t.until("closed, the shelf catches up", () => t.text(document.querySelector("#list .app:not([data-app])")).includes("Step 2 of 3"));
   t.eq("focus on the tile as drawn again", document.activeElement, tile("tea-timer"));
 });
