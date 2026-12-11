@@ -28,6 +28,8 @@ textarea::placeholder{color:var(--faint)}
 .model .dot{width:7px;height:7px;background:var(--signal)}
 .model svg{opacity:.7}
 .msg{min-height:18px;margin-top:12px;color:var(--mute);font-size:13px;line-height:18px;text-align:center}.msg.bad{color:var(--bad)}
+/* The home line under the composer starts where the chip above it does. */
+#s{width:min(640px,100%);padding:0 18px;text-align:left}
 .ideas{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:min(640px,100%);margin:20px 0 0}
 .idea{padding:6px 12px;border:1px solid var(--line);border-radius:999px;color:var(--mute);font-size:13px;line-height:18px}
 .idea:hover{color:var(--fg);border-color:var(--faint)}
@@ -790,7 +792,18 @@ const SUGGEST = {
 // Which service a pasted key is for, from how it starts.
 const KEY_SHAPES = [[/^sk-ant-/, "anthropic"], [/^sk-or-/, "openrouter"], [/^hf_/, "huggingface"], [/^gsk_/, "groq"], [/^fw_/, "fireworks"], [/^tgp_/, "together"]];
 const ORDER = ["anthropic", "openrouter", "huggingface", "together", "groq", "fireworks", "ollama", "lmstudio", "vllm"];
-const nice = m => CLAUDE[m] || String(m || "").split(":")[0].split("/").pop();
+// A model's name as people know it: Claude's and the suggested ones by
+// name, any other from its id ("openai/gpt-6.2-sol" is GPT-6.2 Sol).
+const LABELS = Object.fromEntries(Object.values(SUGGEST).flat().map(([id, label]) => [id, label]));
+const BRANDS = { deepseek: "DeepSeek", minimax: "MiniMax", gpt: "GPT", glm: "GLM", qwen: "Qwen" };
+const tidy = id => {
+  const words = String(id || "").split(":")[0].split("/").pop().split("-").filter(Boolean);
+  const out = words.map(w => BRANDS[w.toLowerCase()] || w.charAt(0).toUpperCase() + w.slice(1));
+  // GPT and GLM keep their version joined ("GPT-6.2").
+  if (out.length > 1 && /^(GPT|GLM)$/.test(out[0]) && /^\d/.test(out[1])) out.splice(0, 2, out[0] + "-" + out[1]);
+  return out.join(" ");
+};
+const nice = m => CLAUDE[m] || LABELS[m] || tidy(m);
 const prov = id => S && S.providers.find(p => p.id === id);
 const kindOf = p => p ? p.kind || "cloud" : null;
 const byOrder = (a, b) => (ORDER.indexOf(a.id) + 1 || 99) - (ORDER.indexOf(b.id) + 1 || 99);
