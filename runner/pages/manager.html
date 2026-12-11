@@ -901,7 +901,8 @@ async function tryConnect(provider, model, key) {
 const connect = async (provider, model, key) => (await tryConnect(provider, model, key)).why;
 // OpenVaffel's model: the best one this account may use (Pro's best, unless the
 // server says it isn't to be had now).
-const ovModel = b => b && b.pro && !(b.credits && b.credits.best === false) ? BEST : STANDARD;
+// With credits Pro builds on the standard model too (the best costs about four times the credits); before credits, Pro got the best.
+const ovModel = b => b && b.pro && !b.credits ? BEST : STANDARD;
 async function connectOv() {
   const pro = ovModel(ourLeft()) === BEST;
   let why = await connect(OV, pro ? BEST : STANDARD);

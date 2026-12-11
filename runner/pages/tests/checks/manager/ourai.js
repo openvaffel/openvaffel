@@ -89,7 +89,8 @@ PC.test("ourai", "only what's left known, on Pro", W => PCSTUB.signIn({ plan: "p
   await openSettings(t);
   t.eq("the plan card", t.text("planPro"), "40 credits left · 100 more each month");
   t.click("setGo");
-  await t.until("Pro's best model, as the server didn't say otherwise", () => t.sent("connect").some(r => r.model === "openvaffel-best"));
+  await t.until("goes home", () => t.vis("home"));
+  t.ok("on the standard model: with credits Pro builds on it too, never the best", !t.sent("connect").some(r => r.model === "openvaffel-best"));
 });
 
 // A server from before credits (`credits` missing): builds, as before.
@@ -177,8 +178,8 @@ PC.test("ourai", "on Pro: credits left and when more come, Free can't be picked"
   t.eq("it says Done", t.text("setGo"), "Done");
   noBest(t);
   t.click("setGo");
-  await t.until("Done on Pro uses Pro's model", () => t.sent("connect").some(r => r.model === "openvaffel-best"));
-  await t.until("and goes home", () => t.vis("home"));
+  await t.until("goes home", () => t.vis("home"));
+  t.ok("Done on Pro keeps the standard model, as Free does, never the best", !t.sent("connect").some(r => r.model === "openvaffel-best"));
 });
 
 PC.test("ourai", "on Pro with the best model not to be had now, the standard one", W => { PCSTUB.signIn({ plan: "pro", credits: { left: 40, best: false } }); W.build_model = "openvaffel-best"; }, async t => {
