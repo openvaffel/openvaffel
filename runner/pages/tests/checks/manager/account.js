@@ -1,7 +1,8 @@
 // The account in Our AI's dropdown: Manage on Pro's card (Paddle's portal), when Pro ends, and Delete account.
 const plan = v => document.querySelector(`#plans [data-plan="${v}"]`);
 const openSettings = async t => { t.click("pill"); await t.wait(() => t.vis("setup")); await t.wait(() => t.count("account_summary") > 0 && PCSTUB.W.answered.some(a => a.op === "account_summary")); await t.settle(); };
-const PRO = { plan: "pro", left: { builds: { low: 12, high: 12 } }, pro_builds: { left: 12, of: 30 } };
+const RENEWS = Date.UTC(2027, 0, 12, 12);
+const PRO = { plan: "pro", credits: { left: 82, renews_at: RENEWS } };
 const ENDS = Date.UTC(2027, 0, 9, 12);
 const CANCEL_FIRST = "Cancel Pro first: Manage, then Cancel subscription.";
 const escape = t => t.key(document.activeElement || document.body, "Escape");
@@ -29,7 +30,8 @@ PC.test("account", "on Pro: Manage on Pro's card opens Paddle's page in the brow
   t.ok("inside Pro's card", plan("pro").contains(t.$("planManage")));
   t.ok("on its right side", t.$("planManage").getBoundingClientRect().left > plan("pro").querySelector(".tx").getBoundingClientRect().left + 100);
   t.ok("a real button (Tab and Enter reach it)", t.$("planManage").tagName === "BUTTON" && t.$("planManage").tabIndex === 0);
-  t.eq("Pro's card counts, no end date while it renews", t.text("planPro"), "12 of 30 builds left this month");
+  const short = new Date(RENEWS).toLocaleDateString([], { month: "short", day: "numeric" });
+  t.eq("Pro's card counts, and when more come while it renews", t.text("planPro"), "82 credits left · 100 more on " + short);
   t.click("planManage");
   await t.until("asks for the portal", () => t.count("billing_portal") === 1);
   await t.until("and says where it is", () => t.text("cs") === "Pro's billing page is open in your browser.");
@@ -57,8 +59,14 @@ PC.test("account", "Pro set to cancel says when it ends", W => PCSTUB.signIn(Obj
   await openSettings(t);
   const day = t.page("dayWords")(ENDS);
   t.ok("the day is a month and a day", /January/.test(day) && /\b9\b/.test(day), day);
-  t.eq("Pro's card", t.text("planPro"), "12 of 30 builds left this month · Pro ends on " + day);
+  t.eq("Pro's card: when it ends, not more to come", t.text("planPro"), "82 credits left · Pro ends on " + day);
   t.ok("Manage is still there", t.vis("planManage"));
+});
+
+PC.test("account", "older server: Pro set to cancel says when it ends", W => PCSTUB.signIn({ plan: "pro", credits: null, cancels_at: ENDS, left: { builds: { low: 12, high: 12 } }, pro_builds: { left: 12, of: 30 } }), async t => {
+  await openSettings(t);
+  const day = t.page("dayWords")(ENDS);
+  t.eq("Pro's card", t.text("planPro"), "12 of 30 builds left this month · Pro ends on " + day);
 });
 
 PC.test("account", "Delete account asks first; Cancel and Escape change nothing", W => PCSTUB.signIn(), async t => {

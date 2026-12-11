@@ -86,7 +86,14 @@
     return { provider: W.provider, build_model: W.build_model, providers, ready, first_run: !W.configured,
       monthly_limit: W.monthly_limit, spent_this_month: 0, signed_in: signed };
   };
+  // core/src/account.rs `credits_words`.
+  const creditWords = x => {
+    const n = Math.max(0, Number(x) || 0), s = String(n >= 10 ? Math.floor(n + 1e-9) : Math.floor((n + 1e-9) * 10) / 10);
+    return s === "1" ? "1 credit" : s + " credits";
+  };
+  // `Summary::left_words`: credits from a server that counts them, else builds.
   const words = a => {
+    if (a.credits && typeof a.credits.left === "number") return creditWords(a.credits.left) + " left";
     const { low, high } = a.left.builds, when = a.plan === "pro" ? "this month" : "today";
     return high === 0 ? "No builds left " + when : low === 1 && high === 1 ? "About 1 build left " + when : low === high ? "About " + low + " builds left " + when : "About " + low + "-" + high + " builds left " + when;
   };
@@ -358,8 +365,22 @@
     picked: null, pickFails: null, // what Change Icon…'s panel answers
     // Calls of a Runner command, their arguments in order.
     calls: cmd => W.cmds.filter(c => c.cmd === cmd).map(c => c.args),
-    // A signed-in account (core `Summary`), with what's given changed.
-    account: (o = {}) => Object.assign({ email: "ada@example.com", name: null, handle: null, plan: "free", past_due: false, cancels_at: null, left: { builds: { low: 3, high: 3 } }, pro_builds: null }, o),
+    // A server's `credits` block (the credits contract) for `plan`, with what's given changed.
+    credits: (plan, o = {}) => {
+      const d = new Date(), midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+      const base = plan === "pro"
+        ? { left: 100, plan_left: 100, topup: 0, per: 100, every: "month", max: 200, renews_at: Date.now() + 20 * 86400000, new_app: { standard: 5, best: 20 }, best: true }
+        : { left: 5, plan_left: 5, topup: 0, per: 5, every: "day", max: 30, renews_at: midnight, new_app: { standard: 5, best: 20 } };
+      return Object.assign(base, o);
+    },
+    // A signed-in account (core `Summary`), with what's given changed. It carries
+    // `credits` as the server does now, for its plan; `credits: {...}` changes parts
+    // of that block, `credits: null` is a server from before credits.
+    account: (o = {}) => {
+      const a = Object.assign({ email: "ada@example.com", name: null, handle: null, plan: "free", past_due: false, cancels_at: null, left: { builds: { low: 3, high: 3 } }, pro_builds: null }, o);
+      a.credits = o.credits === null ? null : PCSTUB.credits(a.plan, o.credits || {});
+      return a;
+    },
     signIn: (o = {}) => { W.session = PCSTUB.account(o); },
     firstRun: () => { W.configured = false; },
     // Put an answer in front of the world for `op` (`once`: the next one only).

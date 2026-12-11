@@ -44,9 +44,9 @@ pub const BEST: &str = "openvaffel-best";
 pub const SESSION_ITEM: &str = "account session";
 
 pub const SIGNED_OUT: &str = "Sign in to use OpenVaffel's model.";
-const OUT_FREE: &str = "You've used today's free builds. Get Pro, or use your own key.";
-const OUT_PRO: &str = "This month's Pro builds are used up. Use your own key until they renew.";
-const FREE_CAP: &str = "Free builds are taken for today. Get Pro, or use your own key.";
+const OUT_FREE: &str = "No credits left for now. Get Pro, or use your own key.";
+const OUT_PRO: &str = "No credits left. Use your own key until Pro's credits renew.";
+const FREE_CAP: &str = "Free use is at today's limit for everyone. Get Pro, or use your own key.";
 pub const PRO_ONLY: &str = "The best model comes with Pro.";
 /// Pro's builds still going hold the month's room; one ends in minutes.
 const PRO_BUSY: &str = "Too many builds at once. Try again in a few minutes.";
@@ -427,6 +427,94 @@ pub struct Summary {
     /// before Pro counted builds.
     #[serde(default)]
     pub pro_builds: Option<ProBuilds>,
+    /// What's left to build with, in credits (1 credit is $0.10 of model
+    /// cost). None from a server from before credits; a block that can't
+    /// be read is None too, so the window falls back to `left`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub credits: Option<Credits>,
+}
+
+/// Credits as the server counts them (`credits` in `GET /v1/account`).
+/// Every part may be missing, so none of it is required. Amounts are
+/// numbers that may have a fraction.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Credits {
+    /// Usable now, all pools together, rounded down to 0.1.
+    #[serde(default)]
+    pub left: Option<f64>,
+    /// Of which today's (Free) or this period's (Pro).
+    #[serde(default)]
+    pub plan_left: Option<f64>,
+    /// Bought credits, which never expire.
+    #[serde(default)]
+    pub topup: Option<f64>,
+    /// What each day (Free) or paid period (Pro) adds.
+    #[serde(default)]
+    pub per: Option<f64>,
+    /// "day" (Free) or "month" (Pro).
+    #[serde(default)]
+    pub every: Option<String>,
+    /// The most that carries over.
+    #[serde(default)]
+    pub max: Option<f64>,
+    /// When more come (Unix milliseconds): the next UTC midnight on Free,
+    /// the end of the paid period on Pro.
+    #[serde(default)]
+    pub renews_at: Option<i64>,
+    /// About what a new app costs, in credits, by model tier.
+    #[serde(default)]
+    pub new_app: Option<NewApp>,
+    /// Pro only: whether a build asking for the best model gets it now.
+    #[serde(default)]
+    pub best: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NewApp {
+    #[serde(default)]
+    pub standard: Option<f64>,
+    #[serde(default)]
+    pub best: Option<f64>,
+}
+
+impl Credits {
+    /// What's left, when the server said a usable number.
+    pub fn left(&self) -> Option<f64> {
+        self.left.filter(|l| l.is_finite()).map(|l| l.max(0.0))
+    }
+}
+
+/// An optional part read if it can be: anything else is None rather than
+/// an account that can't be read.
+fn lenient<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Value::deserialize(d)?;
+    // Only an object: serde would read a list as the fields in order.
+    Ok(v.is_object()
+        .then(|| serde_json::from_value(v).ok())
+        .flatten())
+}
+
+/// Credits as people read them: one decimal below 10, whole from 10 up,
+/// always rounded down (never more than there is); "1 credit" alone is
+/// singular.
+pub fn credits_words(n: f64) -> String {
+    let n = if n.is_finite() { n.max(0.0) } else { 0.0 };
+    let shown = if n >= 10.0 {
+        format!("{}", (n + 1e-9).floor())
+    } else {
+        let t = ((n + 1e-9) * 10.0).floor() / 10.0;
+        let s = format!("{t:.1}");
+        s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+    };
+    if shown == "1" {
+        "1 credit".into()
+    } else {
+        format!("{shown} credits")
+    }
 }
 
 /// Pro's builds as the server counts them. Each part may be missing (null,
@@ -468,8 +556,12 @@ impl Summary {
         self.plan == "pro"
     }
 
-    /// "About 2-4 builds left today", or this month on Pro.
+    /// "4.3 credits left", from a server that counts credits; else (an
+    /// older server) "About 2-4 builds left today", or this month on Pro.
     pub fn left_words(&self) -> String {
+        if let Some(n) = self.credits.as_ref().and_then(Credits::left) {
+            return format!("{} left", credits_words(n));
+        }
         let Builds { low, high } = self.left.builds;
         let when = if self.pro() { "this month" } else { "today" };
         match (low, high) {
@@ -1818,6 +1910,82 @@ mod tests {
         v["pro_builds"] = json!({ "left": 0, "of": 30, "next_model": null, "period_end": null });
         let p = summary_in(v).unwrap().pro_builds.unwrap();
         assert_eq!((p.left, p.best_left, p.next_model), (Some(0), None, None));
+    }
+
+    #[test]
+    fn credits_are_read_whole_partly_or_not_at_all() {
+        // A server from before credits: none, and the words count builds.
+        let mut v = account(Some("ada"));
+        let a = summary_in(v.clone()).unwrap();
+        assert_eq!(a.credits, None);
+        assert_eq!(a.view()["account"]["credits"], Value::Null);
+        assert_eq!(a.left_words(), "About 4-5 builds left today");
+        v["credits"] = Value::Null;
+        assert_eq!(summary_in(v.clone()).unwrap().credits, None);
+
+        // All of it, as the contract has it: passed on to the window as it came.
+        v["credits"] = json!({ "left": 4.3, "plan_left": 4.3, "topup": 0, "per": 5, "every": "day",
+            "max": 30, "renews_at": 1_797_000_000_000u64, "new_app": { "standard": 5, "best": 20 } });
+        let a = summary_in(v.clone()).unwrap();
+        let c = a.credits.clone().unwrap();
+        assert_eq!(
+            (c.left, c.plan_left, c.topup, c.per, c.max),
+            (Some(4.3), Some(4.3), Some(0.0), Some(5.0), Some(30.0))
+        );
+        assert_eq!(c.every.as_deref(), Some("day"));
+        assert_eq!(c.renews_at, Some(1_797_000_000_000));
+        assert_eq!(c.new_app.as_ref().unwrap().best, Some(20.0));
+        assert_eq!(c.best, None);
+        assert_eq!(a.view()["account"]["credits"]["left"], json!(4.3));
+        assert_eq!(a.view()["account"]["credits"]["per"], json!(5.0));
+        assert_eq!(a.view()["left"], "4.3 credits left");
+
+        // Pro, with only some of it: the rest is None.
+        v["plan"] = json!("pro");
+        v["credits"] = json!({ "left": 82.7, "every": "month", "best": true, "renews_at": null });
+        let a = summary_in(v.clone()).unwrap();
+        let c = a.credits.clone().unwrap();
+        assert_eq!(
+            (c.left, c.best, c.per, c.renews_at),
+            (Some(82.7), Some(true), None, None)
+        );
+        assert_eq!(a.left_words(), "82 credits left");
+
+        // Something unreadable in the block never makes the account unreadable:
+        // the block goes, and the words fall back to builds.
+        for odd in [
+            json!("lots"),
+            json!({ "left": "4.3" }),
+            json!([1, 2]),
+            json!({ "every": 5 }),
+        ] {
+            v["credits"] = odd.clone();
+            let a = summary_in(v.clone()).unwrap_or_else(|_| panic!("{odd}"));
+            assert_eq!(a.credits, None, "{odd}");
+            assert_eq!(a.left_words(), "About 4-5 builds left this month");
+        }
+        // A block without a number left counts as no count.
+        v["credits"] = json!({ "per": 100 });
+        let a = summary_in(v).unwrap();
+        assert_eq!(a.credits.as_ref().and_then(Credits::left), None);
+        assert_eq!(a.left_words(), "About 4-5 builds left this month");
+    }
+
+    #[test]
+    fn credits_in_words() {
+        let w = credits_words;
+        assert_eq!(w(4.3), "4.3 credits");
+        assert_eq!(w(0.3), "0.3 credits");
+        assert_eq!(w(1.0), "1 credit");
+        assert_eq!(w(1.04), "1 credit");
+        assert_eq!(w(5.0), "5 credits");
+        assert_eq!(w(0.0), "0 credits");
+        // Rounded down, never up: 9.96 isn't 10 yet.
+        assert_eq!(w(9.96), "9.9 credits");
+        assert_eq!(w(10.0), "10 credits");
+        assert_eq!(w(82.7), "82 credits");
+        assert_eq!(w(-2.0), "0 credits");
+        assert_eq!(w(f64::NAN), "0 credits");
     }
 
     #[test]

@@ -139,7 +139,7 @@ PC.test("ownkey", "Remove asks, then removes; the key in use hands over to our A
   t.eq("says what happened", t.text("cs"), "Your Anthropic key is removed. Our AI builds your apps now.");
   t.eq("our AI builds", t.W.provider, "openvaffel");
   t.click("pBack");
-  t.eq("the chip says so", t.text("pillText"), "Free · 3 builds to start, then 1 a day");
+  t.eq("the chip says so", t.text("pillText"), "Free · 5 credits a day");
 });
 
 PC.test("ownkey", "removing a key not in use switches nothing", twoKeys, async t => {

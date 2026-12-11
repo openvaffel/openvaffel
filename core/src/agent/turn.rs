@@ -54,7 +54,8 @@ pub fn run_shown(
             live.set_now("part", json!(parts + 1));
             // The app's story: each request and what came of it.
             let entry = json!({ "kind": st["kind"], "request": shown, "summary": f.summary, "name": f.name, "t": now(),
-                                "minutes": live.get("minutes"), "steps": st["step"], "usd": live.get("usd"), "notes": st["notes"] });
+                                "minutes": live.get("minutes"), "steps": st["step"], "usd": live.get("usd"),
+                                "credits": live.get("credits"), "notes": st["notes"] });
             use std::io::Write;
             if let Ok(mut o) = std::fs::OpenOptions::new()
                 .create(true)
@@ -214,6 +215,9 @@ pub(super) fn run_live(
     let mut talked = 0usize;
     let stopped = || (ev.stopped)() || live.stopped();
     let mut usd = 0.0;
+    // What this build cost in credits, on OpenVaffel's model: None until a
+    // call says (a server from before credits never does).
+    let mut credits: Option<f64> = None;
     // Progress: the last failing call and how often it repeated, and steps
     // since a file last changed.
     let (mut last_fail, mut same_fail, mut idle) = (String::new(), 0usize, 0usize);
@@ -387,8 +391,12 @@ pub(super) fn run_live(
         add_spend(job, dollars, &t.usage)?;
         run_spent += dollars;
         usd += dollars;
-        // OpenVaffel's model costs the person nothing here: no "$0.00".
+        // OpenVaffel's model costs the person no money here, no "$0.00":
+        // credits, when its server counts them.
         if client.is_account() {
+            if let Some(c) = add_credits(&mut credits, &t.usage) {
+                live.set("credits", json!(c));
+            }
             (ev.say)(&format!("Step {turn} done"));
         } else {
             live.set("usd", json!((usd * 100.0).round() / 100.0));
@@ -544,6 +552,15 @@ const KEPT_WHOLE: usize = 4;
 
 /// What a call that didn't get through cost, and its usage, when it may
 /// have cost anything (a reply cut off part way).
+/// Adds a call's credits (`oai::credits_of`) to the build's total, kept to
+/// 3 decimals; the new total, or None when the call didn't say.
+fn add_credits(total: &mut Option<f64>, usage: &Value) -> Option<f64> {
+    let c = crate::oai::credits_of(usage)?;
+    let t = ((total.unwrap_or(0.0) + c) * 1000.0).round() / 1000.0;
+    *total = Some(t);
+    Some(t)
+}
+
 fn cut_cost<'a>(client: &Backend, m: &str, e: &'a anyhow::Error) -> Option<(f64, &'a Value)> {
     let r = e.downcast_ref::<crate::stream::Retry>()?;
     if r.usage.is_null() {
@@ -706,6 +723,32 @@ mod cost_tests {
         let busy: anyhow::Error = Retry::soon("busy".into(), None).into();
         assert!(super::cut_cost(&mine, "m", &busy).is_none());
         assert!(super::cut_cost(&mine, "m", &anyhow::anyhow!("no")).is_none());
+    }
+
+    #[test]
+    fn a_builds_credits_add_up_and_none_said_is_none() {
+        let mut total = None;
+        // A server from before credits: no total at all, never 0.
+        assert_eq!(
+            super::add_credits(&mut total, &json!({ "input_tokens": 9 })),
+            None
+        );
+        assert_eq!(total, None);
+        assert_eq!(
+            super::add_credits(&mut total, &json!({ "openvaffel_credits": 0.1 })),
+            Some(0.1)
+        );
+        assert_eq!(
+            super::add_credits(&mut total, &json!({ "openvaffel_credits": 0.2 })),
+            Some(0.3)
+        );
+        // A call that doesn't say leaves the total as it was.
+        assert_eq!(super::add_credits(&mut total, &json!({})), None);
+        assert_eq!(total, Some(0.3));
+        assert_eq!(
+            super::add_credits(&mut total, &json!({ "openvaffel_credits": 4.1234 })),
+            Some(4.423)
+        );
     }
 }
 

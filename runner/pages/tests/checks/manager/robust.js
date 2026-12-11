@@ -72,7 +72,7 @@ PC.test("robust", "settings that can't be read at the start: Try again", W => PC
   t.ok("Try again said once", t.text("s") === "OpenVaffel couldn't get ready. If this keeps happening, quit and reopen it. Try again", t.text("s"));
   t.key(again, "Enter");
   await t.until("Try again from the keyboard reads them", () => t.page("S") !== null);
-  await t.until("the chip is drawn", () => t.text("pillText") === "Free · 3 builds to start, then 1 a day");
+  await t.until("the chip is drawn", () => t.text("pillText") === "Free · 5 credits a day");
   await t.until("the message goes once the Helper answers", () => t.text("s") === "");
 });
 

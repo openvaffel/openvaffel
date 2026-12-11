@@ -4,7 +4,7 @@ const openSettings = async t => { t.click("pill"); await t.wait(() => t.vis("set
 const noBest = t => t.ok("no \"best model\" anywhere", !/best model/i.test(document.body.innerText), (document.body.innerText.match(/.{0,40}best model.{0,40}/i) || [""])[0]);
 
 PC.test("ourai", "signed out: the row says so, and the button is Continue", null, async t => {
-  t.eq("home's chip", t.text("pillText"), "Free · 3 builds to start, then 1 a day");
+  t.eq("home's chip", t.text("pillText"), "Free · 5 credits a day");
   t.ok("only the chip and Gallery under the box", !document.getElementById("toOwn") && t.vis("toExplore"));
   await openSettings(t);
   t.ok("Our AI's dropdown", t.vis("detOv"));
@@ -16,9 +16,9 @@ PC.test("ourai", "signed out: the row says so, and the button is Continue", null
   t.ok("no Sign out", !t.vis("acOut"));
   t.eq("the button", t.text("setGo"), "Continue");
   t.ok("not gold", !t.$("setGo").classList.contains("gold"));
-  t.eq("Free's words", t.text("planFree"), "3 builds to start, then 1 a day");
+  t.eq("Free's words", t.text("planFree"), "5 credits a day");
   t.eq("Pro's name and price", t.text(plan("pro").querySelector("b")), "Pro · $15 a month");
-  t.eq("Pro's words", t.text("planPro"), "30 builds a month");
+  t.eq("Pro's words", t.text("planPro"), "100 credits a month");
   t.eq("Free is the plan shown", plan("free").getAttribute("aria-checked"), "true");
   noBest(t);
   t.click("setGo");
@@ -36,16 +36,16 @@ PC.test("ourai", "signed out: the row says so, and the button is Continue", null
   t.eq("nothing switched", t.count("connect"), 0);
 });
 
-PC.test("ourai", "signed in on Free: the email, Sign out, builds left today", W => PCSTUB.signIn({ email: "ada@example.com", left: { builds: { low: 2, high: 2 } } }), async t => {
-  await t.until("home's chip counts builds", () => t.text("pillText") === "Our AI · Free · 2 builds left today");
+PC.test("ourai", "signed in on Free: the email, Sign out, credits left", W => PCSTUB.signIn({ email: "ada@example.com", credits: { left: 4.3 } }), async t => {
+  await t.until("home's chip counts credits", () => t.text("pillText") === "Our AI · Free · 4.3 credits left");
   await openSettings(t);
   t.eq("the row has the email", t.text("acNow"), "ada@example.com");
   t.ok("and an avatar with its first letter", t.vis("acAv") && t.text("acAv") === "A");
   t.ok("Sign out", t.vis("acOut") && t.text("acOut") === "Sign out");
   t.ok("no Sign in or Create account", !t.vis("acIn") && !t.vis("acNew"));
   t.ok("no signed-out line", !t.vis("ovLeft"));
-  t.eq("Free says what's left", t.text("planFree"), "2 builds left today");
-  t.eq("Pro still says what it gives", t.text("planPro"), "30 builds a month");
+  t.eq("Free says what's left", t.text("planFree"), "4.3 credits left · 5 more a day");
+  t.eq("Pro still says what it gives", t.text("planPro"), "100 credits a month");
   t.eq("the button", t.text("setGo"), "Done");
   t.ok("Choose a name, with no handle yet", t.vis("acName"));
   noBest(t);
@@ -54,29 +54,62 @@ PC.test("ourai", "signed in on Free: the email, Sign out, builds left today", W 
   t.eq("nothing to switch", t.count("connect"), 0);
 });
 
-PC.test("ourai", "one build left reads in the singular", W => PCSTUB.signIn({ left: { builds: { low: 1, high: 1 } } }), async t => {
+PC.test("ourai", "one credit left reads in the singular", W => PCSTUB.signIn({ credits: { left: 1 } }), async t => {
+  await t.until("the chip", () => t.text("pillText") === "Our AI · Free · 1 credit left");
+  await openSettings(t);
+  t.eq("the plan card", t.text("planFree"), "1 credit left · 5 more a day");
+});
+
+PC.test("ourai", "credits: one decimal below 10, whole from 10 up, never rounded up", W => PCSTUB.signIn({ credits: { left: 9.96 } }), async t => {
+  await t.until("9.96 is 9.9", () => t.text("pillText") === "Our AI · Free · 9.9 credits left");
+  for (const [n, want] of [[27.9, "27 credits"], [10, "10 credits"], [5, "5 credits"], [0.3, "0.3 credits"], [0, "0 credits"], [1.04, "1 credit"]])
+    t.eq(n + " reads " + want, t.page("credits(" + n + ")"), want);
+  t.ok("no range anywhere", !/\d+\s*[-–]\s*\d+/.test(document.body.innerText), (document.body.innerText.match(/.{0,30}\d+\s*[-–]\s*\d+.{0,30}/) || [""])[0]);
+});
+
+PC.test("ourai", "under one credit left says when more come", W => PCSTUB.signIn({ credits: { left: 0.4 } }), async t => {
+  await t.until("the chip", () => t.text("pillText") === "Our AI · Free · 0.4 credits left");
+  await openSettings(t);
+  const next = t.page("nextFree()");
+  t.ok("the next time is a clock time", /\d/.test(next), next);
+  t.eq("the plan card", t.text("planFree"), "0.4 credits left · 5 more at " + next);
+});
+
+// A server from before credits (`credits` missing): builds, as before.
+PC.test("ourai", "older server: builds left today", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 2, high: 2 } } }), async t => {
+  await t.until("home's chip counts builds", () => t.text("pillText") === "Our AI · Free · 2 builds left today");
+  await openSettings(t);
+  t.eq("Free says what's left", t.text("planFree"), "2 builds left today");
+  t.eq("Pro says what it gives now", t.text("planPro"), "100 credits a month");
+});
+
+PC.test("ourai", "older server: one build left reads in the singular", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 1, high: 1 } } }), async t => {
   await t.until("the chip", () => t.text("pillText") === "Our AI · Free · 1 build left today");
   await openSettings(t);
   t.eq("the plan card", t.text("planFree"), "1 build left today");
 });
 
-PC.test("ourai", "builds left are one number, never a range", W => PCSTUB.signIn({ left: { builds: { low: 40, high: 50 } } }), async t => {
+PC.test("ourai", "older server: builds left are one number, never a range", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 40, high: 50 } } }), async t => {
   await t.until("the chip says the sure number", () => t.text("pillText") === "Our AI · Free · 40 builds left today");
   await openSettings(t);
   t.eq("so does the plan card", t.text("planFree"), "40 builds left today");
   t.ok("no range anywhere", !/\d+\s*[-–]\s*\d+/.test(document.body.innerText), (document.body.innerText.match(/.{0,30}\d+\s*[-–]\s*\d+.{0,30}/) || [""])[0]);
 });
 
-PC.test("ourai", "low unsure, the high number counts", W => PCSTUB.signIn({ left: { builds: { low: 0, high: 2 } } }), async t => {
+PC.test("ourai", "older server: low unsure, the high number counts", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 0, high: 2 } } }), async t => {
   await t.until("the chip", () => t.text("pillText") === "Our AI · Free · 2 builds left today");
 });
 
-PC.test("ourai", "none left today says when the next one comes", W => PCSTUB.signIn({ left: { builds: { low: 0, high: 0 } } }), async t => {
+PC.test("ourai", "older server: none left today says when the next one comes", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 0, high: 0 } } }), async t => {
   await t.until("the chip", () => t.text("pillText") === "Our AI · No free builds left today");
   await openSettings(t);
   const next = t.page("nextFree()");
   t.ok("the next time is a clock time", /\d/.test(next), next);
   t.eq("the plan card", t.text("planFree"), "None left today · next one at " + next);
+});
+
+PC.test("ourai", "a credits block without a number left counts as an older server", W => PCSTUB.signIn({ credits: { left: null } }), async t => {
+  await t.until("the chip counts builds", () => t.text("pillText") === "Our AI · Free · 3 builds left today");
 });
 
 PC.test("ourai", "picking Pro turns the button gold: Get Pro opens the checkout", W => PCSTUB.signIn(), async t => {
@@ -112,11 +145,14 @@ PC.test("ourai", "a failed checkout says why", W => PCSTUB.signIn(), async t => 
   t.ok("as a problem", t.$("cs").classList.contains("bad"));
 });
 
-PC.test("ourai", "on Pro: what's left this month, Free can't be picked", W => PCSTUB.signIn({ plan: "pro", left: { builds: { low: 12, high: 12 } }, pro_builds: { left: 12, of: 30 } }), async t => {
-  await t.until("the chip", () => t.text("pillText") === "Our AI · Pro · 12 builds left this month");
+const RENEWS = Date.UTC(2027, 0, 12, 12);
+const short = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+PC.test("ourai", "on Pro: credits left and when more come, Free can't be picked", W => PCSTUB.signIn({ plan: "pro", credits: { left: 82.7, renews_at: RENEWS } }), async t => {
+  await t.until("the chip", () => t.text("pillText") === "Our AI · Pro · 82 credits left");
   await openSettings(t);
   t.eq("Pro is the plan", plan("pro").getAttribute("aria-checked"), "true");
-  t.eq("Pro's card counts", t.text("planPro"), "12 of 30 builds left this month");
+  t.eq("Pro's card counts", t.text("planPro"), "82 credits left · 100 more on " + short(RENEWS));
+  t.eq("Free's card says what it gives", t.text("planFree"), "5 credits a day");
   t.eq("Free is greyed", plan("free").getAttribute("aria-disabled"), "true");
   t.click(plan("free"));
   t.eq("and can't be picked", plan("pro").getAttribute("aria-checked"), "true");
@@ -128,14 +164,42 @@ PC.test("ourai", "on Pro: what's left this month, Free can't be picked", W => PC
   await t.until("and goes home", () => t.vis("home"));
 });
 
-PC.test("ourai", "Pro never counts below none", W => PCSTUB.signIn({ plan: "pro", left: { builds: { low: 0, high: 0 } }, pro_builds: { left: -2, of: 30 } }), async t => {
+PC.test("ourai", "on Pro with the best model not to be had now, the standard one", W => { PCSTUB.signIn({ plan: "pro", credits: { left: 40, best: false } }); W.build_model = "openvaffel-best"; }, async t => {
+  await openSettings(t);
+  t.click("setGo");
+  await t.until("Done switches to the standard model", () => t.sent("connect").some(r => r.model === "openvaffel"));
+  t.ok("never the best", !t.sent("connect").some(r => r.model === "openvaffel-best"));
+  await t.until("and goes home", () => t.vis("home"));
+});
+
+PC.test("ourai", "on Pro with no renewal date known: more each month", W => PCSTUB.signIn({ plan: "pro", credits: { left: 12, renews_at: null } }), async t => {
+  await openSettings(t);
+  t.eq("Pro's card", t.text("planPro"), "12 credits left · 100 more each month");
+});
+
+PC.test("ourai", "Pro never counts credits below none", W => PCSTUB.signIn({ plan: "pro", credits: { left: -2 } }), async t => {
+  await t.until("the chip says 0", () => t.text("pillText") === "Our AI · Pro · 0 credits left");
+  await openSettings(t);
+  t.has("Pro's card says 0", t.text("planPro"), "0 credits left · ");
+  t.ok("no negative number shown", !/-\s?\d/.test(document.body.innerText));
+});
+
+PC.test("ourai", "older server on Pro: what's left this month", W => PCSTUB.signIn({ plan: "pro", credits: null, left: { builds: { low: 12, high: 12 } }, pro_builds: { left: 12, of: 30 } }), async t => {
+  await t.until("the chip", () => t.text("pillText") === "Our AI · Pro · 12 builds left this month");
+  await openSettings(t);
+  t.eq("Pro's card counts", t.text("planPro"), "12 of 30 builds left this month");
+  t.click("setGo");
+  await t.until("Done on Pro uses Pro's model", () => t.sent("connect").some(r => r.model === "openvaffel-best"));
+});
+
+PC.test("ourai", "older server: Pro never counts below none", W => PCSTUB.signIn({ plan: "pro", credits: null, left: { builds: { low: 0, high: 0 } }, pro_builds: { left: -2, of: 30 } }), async t => {
   await t.until("the chip says 0", () => t.text("pillText") === "Our AI · Pro · 0 builds left this month");
   await openSettings(t);
   t.eq("Pro's card says 0 of 30", t.text("planPro"), "0 of 30 builds left this month");
   t.ok("no negative number shown", !/-\s?\d/.test(document.body.innerText));
 });
 
-PC.test("ourai", "Pro from an older server counts from what's left", W => PCSTUB.signIn({ plan: "pro", left: { builds: { low: 5, high: 5 } } }), async t => {
+PC.test("ourai", "Pro from an older server counts from what's left", W => PCSTUB.signIn({ plan: "pro", credits: null, left: { builds: { low: 5, high: 5 } } }), async t => {
   await openSettings(t);
   t.eq("Pro's card", t.text("planPro"), "5 builds left this month");
 });
