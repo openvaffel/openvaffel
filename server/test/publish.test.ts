@@ -89,23 +89,23 @@ describe('app files', () => {
 describe('publishing', () => {
   it('needs a session and a profile', async () => {
     const w = world();
-    expect((await publish(w, '', await publishForm('tide', await app()))).status).toBe(401);
+    expect((await publish(w, '', await publishForm('tide--ada', await app()))).status).toBe(401);
     const ada = await w.signIn('ada@example.com');
-    expect((await body(await publish(w, ada, await publishForm('tide', await app())))).error.code).toBe('profile_needed');
+    expect((await body(await publish(w, ada, await publishForm('tide--ada', await app())))).error.code).toBe('profile_needed');
   });
 
   it('checks the file, hash, icon, screenshot, permissions and listing like the app does', async () => {
     const w = world({ SUBMITS_PER_DAY: '100' });
     const ada = await w.maker('ada');
     const file = await app();
-    const refused = async (over: Record<string, string | Blob | null>, f = file) => (await body(await publish(w, ada, await publishForm('tide', f, over)))).error.code;
+    const refused = async (over: Record<string, string | Blob | null>, f = file) => (await body(await publish(w, ada, await publishForm('tide--ada', f, over)))).error.code;
     expect(await refused({ sha256: 'a'.repeat(64) })).toBe('bad_hash');
     expect(await refused({ sha256: null })).toBe('bad_hash');
     expect(await refused({ id: 'Tide Clock' })).toBe('bad_listing');
     expect(await refused({ name: 'x'.repeat(61) })).toBe('bad_listing');
     expect(await refused({ tagline: 'two\nlines' })).toBe('bad_listing');
     expect(await refused({ description: 'x'.repeat(1001) })).toBe('bad_listing');
-    expect(await refused({ remixed_from: 'tide' })).toBe('bad_listing');
+    expect(await refused({ remixed_from: 'tide--ada' })).toBe('bad_listing');
     expect(await refused({ remixed_from: 'Not An Id' })).toBe('bad_listing');
     expect(await refused({ screenshot: new File([new TextEncoder().encode('GIF89a')], 'x.gif') })).toBe('bad_screenshot');
     expect(await refused({ screenshot: new File([concat([PNG, new Uint8Array(4 * 1024 * 1024)])], 'x.png') })).toBe('bad_screenshot');
@@ -130,7 +130,7 @@ describe('publishing', () => {
   it('limits sendings per account a day, counting refused ones', async () => {
     const w = world({ SUBMITS_PER_DAY: '2' });
     const ada = await w.maker('ada');
-    const form = async () => publishForm('tide', await app(), { sha256: 'a'.repeat(64) });
+    const form = async () => publishForm('tide--ada', await app(), { sha256: 'a'.repeat(64) });
     expect((await body(await publish(w, ada, await form()))).error.code).toBe('bad_hash');
     expect((await body(await publish(w, ada, await form()))).error.code).toBe('bad_hash');
     expect((await body(await publish(w, ada, await form()))).error.code).toBe('too_many');
@@ -157,7 +157,7 @@ describe('publishing', () => {
     const w = world();
     const ada = await w.maker('ada');
     const big = new Uint8Array(25 * 1024 * 1024 + 1);
-    const res = await publish(w, ada, await publishForm('tide', big));
+    const res = await publish(w, ada, await publishForm('tide--ada', big));
     expect(res.status).toBe(413);
   });
 
@@ -165,7 +165,7 @@ describe('publishing', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const res = await publish(w, ada, await publishForm('tide', await app(), { powers: '["internet","notifications"]' }));
+    const res = await publish(w, ada, await publishForm('tide--ada', await app(), { powers: '["internet","notifications"]' }));
     expect(res.status).toBe(201);
     const { submission } = await body(res);
     // Ada is no reviewer.
@@ -173,7 +173,7 @@ describe('publishing', () => {
     expect((await w.call('POST', `/v1/admin/submissions/${submission}/approve`, { token: ada })).status).toBe(403);
     const queue = await body(await w.call('GET', '/v1/admin/submissions', { token: boss }));
     expect(queue.submissions).toHaveLength(1);
-    expect(queue.submissions[0]).toMatchObject({ app: 'tide', maker: '@ada', detected_powers: ['internet'], listing: { powers: ['internet', 'notifications'] } });
+    expect(queue.submissions[0]).toMatchObject({ app: 'tide--ada', maker: '@ada', detected_powers: ['internet'], listing: { powers: ['internet', 'notifications'] } });
     const file = await w.call('GET', `/v1/admin/submissions/${submission}/icon`, { token: boss });
     expect(file.headers.get('content-disposition')).toContain('attachment');
     expect(await file.text()).toBe(ICON);
@@ -186,50 +186,50 @@ describe('publishing', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const first = await listed(w, ada, boss, 'tide');
+    const first = await listed(w, ada, boss, 'tide--ada');
     expect(first).toMatchObject({
-      id: 'tide', name: 'Tide Clock', maker: 'ADA (@ada)', version: 1, published: '2026-12-10', powers: ['internet'],
-      file: 'apps/tide/1.vaffel', icon: 'apps/tide/icon.svg', screenshot: 'apps/tide/1.png', size: (await app()).length,
+      id: 'tide--ada', name: 'Tide Clock', maker: 'ADA (@ada)', version: 1, published: '2026-12-10', powers: ['internet'],
+      file: 'apps/tide--ada/1.vaffel', icon: 'apps/tide--ada/icon.svg', screenshot: 'apps/tide--ada/1.png', size: (await app()).length,
     });
-    await listed(w, ada, boss, 'moon', await app({ 'app/x.js': 'moon' }));
+    await listed(w, ada, boss, 'moon--ada', await app({ 'app/x.js': 'moon--ada' }));
     // A new version keeps its place.
     w.t.now += 86_400_000;
     const v2 = await app({ 'app/index.html': '<p>v2</p>' });
-    const second = await listed(w, ada, boss, 'tide', v2);
-    expect(second).toMatchObject({ version: 2, file: 'apps/tide/2.vaffel', sha256: await sha(v2), powers: [], published: '2026-12-11' });
+    const second = await listed(w, ada, boss, 'tide--ada', v2);
+    expect(second).toMatchObject({ version: 2, file: 'apps/tide--ada/2.vaffel', sha256: await sha(v2), powers: [], published: '2026-12-11' });
     const idx = await index(w);
     expect(idx.format).toBe(1);
     expect(idx.updated).toBe('2026-12-11');
-    expect(idx.apps.map((a: any) => [a.id, a.version])).toEqual([['tide', 2], ['moon', 1]]);
+    expect(idx.apps.map((a: any) => [a.id, a.version])).toEqual([['tide--ada', 2], ['moon--ada', 1]]);
     // The files are served beside it, and match the listing.
-    const got = new Uint8Array(await (await w.call('GET', '/explore/apps/tide/2.vaffel')).arrayBuffer());
+    const got = new Uint8Array(await (await w.call('GET', '/explore/apps/tide--ada/2.vaffel')).arrayBuffer());
     expect(await sha(got)).toBe(second.sha256);
-    const icon = await w.call('GET', '/explore/apps/tide/icon.svg');
+    const icon = await w.call('GET', '/explore/apps/tide--ada/icon.svg');
     expect(icon.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8');
     expect(icon.headers.get('content-security-policy')).toContain("default-src 'none'");
     expect(await icon.text()).toBe(ICON); // read to the end: an unread R2 body upsets the test runner
-    expect((await w.call('GET', '/explore/apps/tide%2F..%2F..%2Fpending%2Fx')).status).toBe(404);
+    expect((await w.call('GET', '/explore/apps/tide--ada%2F..%2F..%2Fpending%2Fx')).status).toBe(404);
   });
 
   it('withdraws a sending being approved when its maker removes the app, and the catalog then refuses to list it', async () => {
     const w = world();
     const ada = await w.maker('ada');
-    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     // The reviewer's approval has claimed it when the maker removes the app.
     await w.env.DB.prepare("UPDATE submissions SET status = 'approving' WHERE id = ?").bind(submission).run();
-    expect((await w.call('DELETE', '/v1/apps/tide', { token: ada })).status).toBe(200);
+    expect((await w.call('DELETE', '/v1/apps/tide--ada', { token: ada })).status).toBe(200);
     const s = await w.env.DB.prepare('SELECT status FROM submissions WHERE id = ?').bind(submission).first<{ status: string }>();
     expect(s!.status).toBe('withdrawn');
     // Listing is guarded on the submission still being approved.
     const { listStatement } = await import('../src/catalog');
-    await listStatement(w.env, { id: 'tide' } as any, submission).run();
+    await listStatement(w.env, { id: 'tide--ada' } as any, submission).run();
     expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM catalog').first('n')).toBe(0);
   });
 
   it('withdraws, through the real approval, when the maker removes the app half-way, leaving nothing public', async () => {
     const w = world();
     const ada = await w.maker('ada');
-    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     const { approve, remove } = await import('../src/publish');
     const maker = (await w.env.DB.prepare("SELECT * FROM accounts WHERE handle = 'ada'").first<any>())!;
     // The maker removes the app while the files are being copied.
@@ -241,7 +241,7 @@ describe('publishing', () => {
             const out = await target.put(...args);
             if (!removed) {
               removed = true;
-              await remove(w.env, maker, 'tide', false, w.t.now);
+              await remove(w.env, maker, 'tide--ada', false, w.t.now);
             }
             return out;
           };
@@ -260,7 +260,7 @@ describe('publishing', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     await w.env.FILES.delete(`pending/${submission}/icon.svg`);
     // The handler throws; the Worker's entry point turns that into a 500.
     await expect(w.call('POST', `/v1/admin/submissions/${submission}/approve`, { token: boss })).rejects.toThrow('pending file missing');
@@ -268,13 +268,13 @@ describe('publishing', () => {
     expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM catalog').first('n')).toBe(0);
     // Nothing of it was left public, and the version listed before stays.
     expect((await w.env.FILES.list({ prefix: 'explore/apps/' })).objects).toHaveLength(0);
-    const v1 = await listed(w, ada, boss, 'moon');
-    const { submission: again } = await body(await publish(w, ada, await publishForm('moon', await app({ 'app/x.js': 'v2' }))));
+    const v1 = await listed(w, ada, boss, 'moon--ada');
+    const { submission: again } = await body(await publish(w, ada, await publishForm('moon--ada', await app({ 'app/x.js': 'v2' }))));
     await w.env.FILES.delete(`pending/${again}/icon.svg`);
     await expect(w.call('POST', `/v1/admin/submissions/${again}/approve`, { token: boss })).rejects.toThrow('pending file missing');
     expect((await index(w)).apps).toEqual([v1]);
-    expect((await w.env.FILES.list({ prefix: 'explore/apps/moon/' })).objects.map((o) => o.key).sort()).toEqual(
-      ['explore/apps/moon/1.png', 'explore/apps/moon/1.vaffel', 'explore/apps/moon/icon.svg'],
+    expect((await w.env.FILES.list({ prefix: 'explore/apps/moon--ada/' })).objects.map((o) => o.key).sort()).toEqual(
+      ['explore/apps/moon--ada/1.png', 'explore/apps/moon--ada/1.vaffel', 'explore/apps/moon--ada/icon.svg'],
     );
   });
 
@@ -282,9 +282,9 @@ describe('publishing', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const { submission: first } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission: first } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     await w.env.DB.prepare("UPDATE submissions SET status = 'approving', decided_at = ? WHERE id = ?").bind(w.t.now, first).run();
-    const { submission: second } = await body(await publish(w, ada, await publishForm('tide', await app({ 'app/x.js': 'v2' }))));
+    const { submission: second } = await body(await publish(w, ada, await publishForm('tide--ada', await app({ 'app/x.js': 'v2' }))));
     const res = await w.call('POST', `/v1/admin/submissions/${second}/approve`, { token: boss });
     expect((await body(res)).error.code).toBe('app_busy');
     expect((await w.env.DB.prepare('SELECT status FROM submissions WHERE id = ?').bind(second).first<{ status: string }>())!.status).toBe('pending');
@@ -295,11 +295,33 @@ describe('publishing', () => {
     expect((await index(w)).apps.map((a: any) => a.version)).toEqual([2]);
   });
 
+  it("takes a new id only when it ends in the maker's handle, the admins any", async () => {
+    const w = world();
+    const ada = await w.maker('ada');
+    const kari = await w.maker('kari_n');
+    const boss = await w.maker('boss');
+    const code = async (who: string, id: string) => {
+      const r = await publish(w, who, await publishForm(id, await app()));
+      return r.ok ? 'ok' : (await body(r)).error.code;
+    };
+    for (const id of ['tide', 'tide-ada', 'tide--adam', 'tide--kari-n', 'tide--ada-x', 'x--ada--eve']) expect(await code(ada, id)).toBe('bad_listing');
+    const refused = await body(await publish(w, ada, await publishForm('tide', await app())));
+    expect(refused.error.message).toBe("A new app's id ends in --ada.");
+    expect(await code(ada, 'tide--ada')).toBe('ok');
+    expect(await code(ada, 'a--b--ada')).toBe('ok');
+    // A handle's _ is - in the id.
+    expect(await code(kari, 'tide--kari_n')).toBe('bad_listing');
+    expect(await code(kari, 'tide--kari-n')).toBe('ok');
+    expect(await code(boss, 'clock')).toBe('ok');
+    // Nothing was kept for a refused id.
+    expect(await w.env.DB.prepare("SELECT 1 FROM apps WHERE id = 'tide'").first()).toBeNull();
+  });
+
   it('keeps every app in index.json when several are approved at once', async () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const ids = ['tide', 'moon', 'sun', 'star'];
+    const ids = ['tide--ada', 'moon--ada', 'sun--ada', 'star--ada'];
     const subs: string[] = [];
     for (const id of ids) subs.push((await body(await publish(w, ada, await publishForm(id, await app({ [`app/${id}.js`]: id }))))).submission);
     const rs = await Promise.all(subs.map((s) => w.call('POST', `/v1/admin/submissions/${s}/approve`, { token: boss })));
@@ -311,8 +333,8 @@ describe('publishing', () => {
     const w = world();
     const { writeIndex, listStatement } = await import('../src/catalog');
     const entry = (id: string) => ({ id, name: id }) as any;
-    await listStatement(w.env, entry('tide')).run();
-    // While the first write is on its way, another change lists 'moon' and writes the index first.
+    await listStatement(w.env, entry('tide--ada')).run();
+    // While the first write is on its way, another change lists 'moon--ada' and writes the index first.
     let raced = false;
     const files = new Proxy(w.env.FILES, {
       get(target, k) {
@@ -320,7 +342,7 @@ describe('publishing', () => {
           return async (...args: Parameters<R2Bucket['put']>) => {
             if (!raced) {
               raced = true;
-              await listStatement(w.env, entry('moon')).run();
+              await listStatement(w.env, entry('moon--ada')).run();
               await writeIndex(w.env, w.t.now);
             }
             return target.put(...args);
@@ -330,24 +352,24 @@ describe('publishing', () => {
       },
     });
     await writeIndex({ ...w.env, FILES: files }, w.t.now);
-    expect((await index(w)).apps.map((a: any) => a.id)).toEqual(['tide', 'moon']);
+    expect((await index(w)).apps.map((a: any) => a.id)).toEqual(['tide--ada', 'moon--ada']);
   });
 
   it("never lists a sending whose app no longer belongs to its maker", async () => {
     const w = world();
     const ada = await w.maker('ada');
-    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     const { listStatement } = await import('../src/catalog');
     await w.env.DB.prepare("UPDATE submissions SET status = 'approved' WHERE id = ?").bind(submission).run();
-    await w.env.DB.prepare("UPDATE apps SET account_id = NULL WHERE id = 'tide'").run();
-    await listStatement(w.env, { id: 'tide' } as any, submission).run();
+    await w.env.DB.prepare("UPDATE apps SET account_id = NULL WHERE id = 'tide--ada'").run();
+    await listStatement(w.env, { id: 'tide--ada' } as any, submission).run();
     expect(await w.env.DB.prepare('SELECT COUNT(*) AS n FROM catalog').first('n')).toBe(0);
   });
 
   it("lists nothing of an account deleted while one of its apps is being approved", async () => {
     const w = world();
     const ada = await w.maker('ada');
-    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     const { approve } = await import('../src/publish');
     const { deleteAccount } = await import('../src/account');
     const maker = (await w.env.DB.prepare("SELECT * FROM accounts WHERE handle = 'ada'").first<any>())!;
@@ -378,16 +400,16 @@ describe('publishing', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const res = await publish(w, ada, await publishForm('tide-mine', await app(), { remixed_from: 'tide' }));
+    const res = await publish(w, ada, await publishForm('tide-mine--ada', await app(), { remixed_from: 'tide--ada' }));
     await w.call('POST', `/v1/admin/submissions/${(await body(res)).submission}/approve`, { token: boss });
-    expect((await index(w)).apps[0].remixed_from).toBe('tide');
+    expect((await index(w)).apps[0].remixed_from).toBe('tide--ada');
   });
 
   it('rejects with a reason the maker sees', async () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const { submission } = await body(await publish(w, ada, await publishForm('tide', await app())));
+    const { submission } = await body(await publish(w, ada, await publishForm('tide--ada', await app())));
     expect((await w.call('POST', `/v1/admin/submissions/${submission}/reject`, { token: boss, body: { reason: 'Blank screen.' } })).status).toBe(200);
     expect((await w.call('POST', `/v1/admin/submissions/${submission}/approve`, { token: boss })).status).toBe(409);
     const mine = await body(await w.call('GET', '/v1/apps/mine', { token: ada }));
@@ -400,25 +422,25 @@ describe('publishing', () => {
     const ada = await w.maker('ada');
     const eve = await w.maker('eve');
     const boss = await w.maker('boss');
-    await listed(w, ada, boss, 'tide');
-    expect((await body(await publish(w, eve, await publishForm('tide', await app())))).error.code).toBe('id_taken');
-    expect((await body(await w.call('DELETE', '/v1/apps/tide', { token: eve }))).error.code).toBe('not_yours');
+    await listed(w, ada, boss, 'tide--ada');
+    expect((await body(await publish(w, eve, await publishForm('tide--ada', await app())))).error.code).toBe('id_taken');
+    expect((await body(await w.call('DELETE', '/v1/apps/tide--ada', { token: eve }))).error.code).toBe('not_yours');
     expect((await index(w)).apps).toHaveLength(1);
     // Ada removes it: gone from the catalog and the site; the id stays hers.
-    expect(await body(await w.call('DELETE', '/v1/apps/tide', { token: ada }))).toMatchObject({ removed: true });
+    expect(await body(await w.call('DELETE', '/v1/apps/tide--ada', { token: ada }))).toMatchObject({ removed: true });
     expect((await index(w)).apps).toHaveLength(0);
-    expect((await w.call('GET', '/explore/apps/tide/1.vaffel')).status).toBe(404);
-    expect((await body(await publish(w, eve, await publishForm('tide', await app())))).error.code).toBe('id_taken');
+    expect((await w.call('GET', '/explore/apps/tide--ada/1.vaffel')).status).toBe(404);
+    expect((await body(await publish(w, eve, await publishForm('tide--ada', await app())))).error.code).toBe('id_taken');
     // Sent again, it is version 2: a number is never used twice.
-    expect((await listed(w, ada, boss, 'tide')).version).toBe(2);
+    expect((await listed(w, ada, boss, 'tide--ada')).version).toBe(2);
   });
 
   it('lets a newer sending replace one still waiting', async () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const one = (await body(await publish(w, ada, await publishForm('tide', await app())))).submission;
-    await publish(w, ada, await publishForm('tide', await app(), { tagline: 'Better.' }));
+    const one = (await body(await publish(w, ada, await publishForm('tide--ada', await app())))).submission;
+    await publish(w, ada, await publishForm('tide--ada', await app(), { tagline: 'Better.' }));
     const queue = await body(await w.call('GET', '/v1/admin/submissions', { token: boss }));
     expect(queue.submissions.map((s: any) => s.listing.tagline)).toEqual(['Better.']);
     expect((await w.call('POST', `/v1/admin/submissions/${one}/approve`, { token: boss })).status).toBe(409);
@@ -435,9 +457,9 @@ describe('publishing', () => {
     expect((await w.call('POST', '/v1/admin/catalog/import', { token: ada, body: {} })).status).toBe(403);
     const res = await w.call('POST', '/v1/admin/catalog/import', { token: boss, body: { format: 1, apps: [old('habit-grid'), { id: 'Bad' }, old('tally')] } });
     expect(await body(res)).toEqual({ imported: ['habit-grid', 'tally'], skipped: ['Bad'] });
-    await listed(w, ada, boss, 'tide');
+    await listed(w, ada, boss, 'tide--ada');
     const idx = await index(w);
-    expect(idx.apps.map((a: any) => a.id)).toEqual(['habit-grid', 'tally', 'tide']);
+    expect(idx.apps.map((a: any) => a.id)).toEqual(['habit-grid', 'tally', 'tide--ada']);
     expect(idx.apps[0].extra).toBeUndefined();
     expect((await body(await publish(w, ada, await publishForm('tally', await app())))).error.code).toBe('id_taken');
   });
@@ -448,25 +470,25 @@ describe('getting apps from Explore', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    const entry = await listed(w, ada, boss, 'tide');
+    const entry = await listed(w, ada, boss, 'tide--ada');
     const bob = await w.signIn('bob@example.com');
-    expect((await w.call('POST', '/v1/explore/get', { body: { id: 'tide' } })).status).toBe(401);
+    expect((await w.call('POST', '/v1/explore/get', { body: { id: 'tide--ada' } })).status).toBe(401);
     expect((await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'nope' } })).status).toBe(404);
     expect((await w.call('POST', '/v1/explore/get', { token: bob, body: { id: '../x' } })).status).toBe(400);
-    const got = await body(await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'tide' } }));
+    const got = await body(await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'tide--ada' } }));
     expect(got).toEqual({
       app: entry,
-      file_url: 'https://site.test/explore/apps/tide/1.vaffel',
-      icon_url: 'https://site.test/explore/apps/tide/icon.svg',
-      screenshot_url: 'https://site.test/explore/apps/tide/1.png',
+      file_url: 'https://site.test/explore/apps/tide--ada/1.vaffel',
+      icon_url: 'https://site.test/explore/apps/tide--ada/icon.svg',
+      screenshot_url: 'https://site.test/explore/apps/tide--ada/1.png',
     });
-    await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'tide' } });
+    await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'tide--ada' } });
     w.t.now += 86_400_000;
-    await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'tide' } });
+    await w.call('POST', '/v1/explore/get', { token: bob, body: { id: 'tide--ada' } });
     expect((await w.env.DB.prepare('SELECT COUNT(*) AS n FROM gets').first<{ n: number }>())!.n).toBe(2);
-    expect(await body(await w.call('GET', '/v1/explore/gets', { token: bob }))).toEqual({ gets: [{ id: 'tide', last: '2026-12-11', listed: true }] });
+    expect(await body(await w.call('GET', '/v1/explore/gets', { token: bob }))).toEqual({ gets: [{ id: 'tide--ada', last: '2026-12-11', listed: true }] });
     // The maker sees how many accounts got it.
-    expect((await body(await w.call('GET', '/v1/apps/mine', { token: ada }))).apps).toEqual([{ id: 'tide', version: 1, listed: true, gets: 1 }]);
+    expect((await body(await w.call('GET', '/v1/apps/mine', { token: ada }))).apps).toEqual([{ id: 'tide--ada', version: 1, listed: true, gets: 1 }]);
     const s = await body(await w.call('GET', '/v1/admin/stats?days=2', { token: boss }));
     expect(s.days.map((d: any) => d.explore_gets)).toEqual([1, 1]);
   });
@@ -475,18 +497,18 @@ describe('getting apps from Explore', () => {
     const w = world({ GETS_PER_HOUR: '2' });
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    await listed(w, ada, boss, 'tide');
-    for (let i = 0; i < 2; i++) expect((await w.call('POST', '/v1/explore/get', { token: ada, body: { id: 'tide' } })).status).toBe(200);
-    expect((await w.call('POST', '/v1/explore/get', { token: ada, body: { id: 'tide' } })).status).toBe(429);
+    await listed(w, ada, boss, 'tide--ada');
+    for (let i = 0; i < 2; i++) expect((await w.call('POST', '/v1/explore/get', { token: ada, body: { id: 'tide--ada' } })).status).toBe(200);
+    expect((await w.call('POST', '/v1/explore/get', { token: ada, body: { id: 'tide--ada' } })).status).toBe(429);
   });
 
   it('takes reports, one per account and app, within a limit', async () => {
     const w = world({ REPORTS_PER_DAY: '2' });
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    await listed(w, ada, boss, 'tide');
+    await listed(w, ada, boss, 'tide--ada');
     const bob = await w.signIn('bob@example.com');
-    const rep = (reason: unknown) => w.call('POST', '/v1/apps/tide/report', { token: bob, body: { reason } });
+    const rep = (reason: unknown) => w.call('POST', '/v1/apps/tide--ada/report', { token: bob, body: { reason } });
     expect((await rep('')).status).toBe(400);
     expect((await rep('Asks for my password.')).status).toBe(200);
     expect((await rep('Still asks for my password.')).status).toBe(200);
@@ -494,7 +516,7 @@ describe('getting apps from Explore', () => {
     expect((await w.call('POST', '/v1/apps/nope/report', { token: ada, body: { reason: 'x' } })).status).toBe(404);
     expect((await w.call('GET', '/v1/admin/reports', { token: ada })).status).toBe(403);
     const r = await body(await w.call('GET', '/v1/admin/reports', { token: boss }));
-    expect(r.reports).toEqual([expect.objectContaining({ app: 'tide', reason: 'Still asks for my password.', count: 1 })]);
+    expect(r.reports).toEqual([expect.objectContaining({ app: 'tide--ada', reason: 'Still asks for my password.', count: 1 })]);
   });
 });
 
@@ -503,9 +525,9 @@ describe('deleting an account', () => {
     const w = world();
     const ada = await w.maker('ada');
     const boss = await w.maker('boss');
-    await listed(w, ada, boss, 'tide');
-    await publish(w, ada, await publishForm('moon', await app()));
-    await w.call('POST', '/v1/explore/get', { token: ada, body: { id: 'tide' } });
+    await listed(w, ada, boss, 'tide--ada');
+    await publish(w, ada, await publishForm('moon--ada', await app()));
+    await w.call('POST', '/v1/explore/get', { token: ada, body: { id: 'tide--ada' } });
     expect((await w.call('DELETE', '/v1/account', { token: ada })).status).toBe(200);
     expect((await w.call('GET', '/v1/account', { token: ada })).status).toBe(401);
     expect((await index(w)).apps).toHaveLength(0);
@@ -516,7 +538,7 @@ describe('deleting an account', () => {
     expect((await w.env.FILES.list({ prefix: 'pending/' })).objects).toHaveLength(0);
     // The id is no one's to take.
     const eve = await w.maker('eve');
-    expect((await body(await publish(w, eve, await publishForm('tide', await app())))).error.code).toBe('id_taken');
+    expect((await body(await publish(w, eve, await publishForm('tide--ada', await app())))).error.code).toBe('id_taken');
   });
 });
 
