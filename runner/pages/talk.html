@@ -204,8 +204,18 @@ const stepOf = m => {
 // An error as the person reads it: an older build may still carry a marker
 // like "[limit] " in front of its words.
 const plainError = e => { const t = String(e || "It stopped.").replace(/^\s*\[[a-z_-]+\]\s*/i, ""); return t.charAt(0).toUpperCase() + t.slice(1); };
-// What it cost and took, without the model's turn count.
-const costLine = (model, minutes, usd) => [model ? modelName(model) : "", minutes != null ? minutes + " min" : "", usd != null ? "$" + Number(usd).toFixed(2) : ""].filter(Boolean).map(esc).join(" · ");
+// What a build cost in credits (OpenVaffel's model, from a server that counts
+// them): one decimal, "1 credit" alone singular; "" when not known.
+const creditCost = c => {
+  if (typeof c !== "number" || !isFinite(c) || c < 0) return "";
+  if (c > 0 && c < 0.05) return "under 0.1 credits";
+  const s = String(Math.round(c * 10) / 10);
+  return s === "1" ? "1 credit" : s + " credits";
+};
+// What it cost and took, without the model's turn count: in credits on
+// OpenVaffel's model, in dollars on your own key.
+const costLine = (model, minutes, usd, credits) => [model ? modelName(model) : "", minutes != null ? minutes + " min" : "",
+  creditCost(credits) || (usd != null ? "$" + Number(usd).toFixed(2) : "")].filter(Boolean).map(esc).join(" · ");
 // Each step's Vaffel has its own colour while it works; done, it's Vaffel yellow.
 const STEP_COLOURS = ["#FF7A59", "#4FA3FF", "#34C38F", "#A07BFF", "#FF6FAE", "#22C3C3", "#8BC34A", "#FF9F43"];
 // A finished draft, not being saved or thrown away: it can still be changed.
@@ -253,7 +263,16 @@ const sumHtml = (key, text) => {
   return `<p class="summary zoom" data-zoom="${key}" role="button" tabindex="0" aria-expanded="false">${prose(f)} <span class="more">More</span></p>`;
 };
 
-const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || String(id).split(":")[0].split("/").pop();
+// A model's name as people know it (as the main window names it): any
+// other from its id, so "openai/gpt-6.2-sol" is GPT-6.2 Sol.
+const BRANDS = { deepseek: "DeepSeek", minimax: "MiniMax", gpt: "GPT", glm: "GLM", qwen: "Qwen" };
+const tidyModel = id => {
+  const words = String(id || "").split(":")[0].split("/").pop().split("-").filter(Boolean);
+  const out = words.map(w => BRANDS[w.toLowerCase()] || w.charAt(0).toUpperCase() + w.slice(1));
+  if (out.length > 1 && out[0] === "GPT" && /^\d/.test(out[1])) out.splice(0, 2, out[0] + "-" + out[1]);
+  return out.join(" ");
+};
+const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || tidyModel(id);
 let chosenName = null;
 // When Save as App was chosen (ms), so a save that failed after it
 // (making.json's `save_error`) gives the choice back.
@@ -294,7 +313,7 @@ function pastHtml(r) {
   if (r.phase === "done") h += r.unfinished ? `<p class="summary">${esc(r.unfinished)}</p>` : sumHtml("sum:" + r.started, r.summary);
   else if (r.phase === "failed") h += `<p class="bad">${esc(plainError(r.error))}</p>`;
   else h += `<p class="meta">Stopped.</p>`;
-  if (r.minutes != null) h += `<div class="meta">${costLine(r.model, r.minutes, r.usd)}</div>`;
+  if (r.minutes != null) h += `<div class="meta">${costLine(r.model, r.minutes, r.usd, r.credits)}</div>`;
   return h + `</div>`;
 }
 const foldHtml = m => {
@@ -353,7 +372,7 @@ function makingHtml(m) {
     else if (S.mode === "making" && chosenName != null) h += `<div class="ready"><div><b>Saving ${nm}…</b><span>Adding it to your Applications</span></div></div>`;
     else if (S.mode === "making" && m.save_error && !discarding) h += `<div class="ready"><div><b>It wasn't saved</b><span>${esc(m.save_error.text)}</span></div></div>`;
     else if (S.mode === "making" && discarding) h += `<div class="ready"><div><b>Discarding…</b></div></div>`;
-    h += `<div class="meta">${costLine(m.model, m.minutes, m.usd)}<span class="grow"></span>${S.home ? "" : '<span class="link" role="button" tabindex="0" data-act="code">Show code</span>'}</div>`;
+    h += `<div class="meta">${costLine(m.model, m.minutes, m.usd, m.credits)}<span class="grow"></span>${S.home ? "" : '<span class="link" role="button" tabindex="0" data-act="code">Show code</span>'}</div>`;
   } else if (m.phase === "failed") {
     const limit = m.limit || String(m.error || "").startsWith("[limit]");
     h += `<p class="bad">${limit ? "<b>Spending limit reached.</b> " : ""}${esc(plainError(m.error))}</p><p class="meta">${m.kind === "change" ? "Nothing changed in your app." : "Nothing was installed."}</p>`;
@@ -403,7 +422,7 @@ function storyHtml() {
     if (isLive) h += `<div class="ver"><b>${esc(name)}</b><span class="now">Using now</span></div>`;
     else if (kept) h += `<div class="ver"><b>${esc(name)}</b><span class="link" role="button" tabindex="0" data-act="restore" data-v="${kept.version}">Go back to this</span></div>`;
     const code = isLive ? `<span class="grow"></span><span class="link" role="button" tabindex="0" data-act="code">Show code</span>` : "";
-    if (e.minutes || isLive) h += `<div class="meta">${e.minutes ? costLine(null, e.minutes, e.usd) : ""}${code}</div>`;
+    if (e.minutes || isLive) h += `<div class="meta">${e.minutes ? costLine(null, e.minutes, e.usd, e.credits) : ""}${code}</div>`;
     h += `</div>`;
   });
   if (!entries.length) h += `<div class="empty">Ask for a change below. Your app keeps working while it changes, and every version is kept.</div>`;

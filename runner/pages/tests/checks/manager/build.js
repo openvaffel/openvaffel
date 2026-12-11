@@ -56,7 +56,7 @@ PC.test("build", "signed out: the sign-in card, then the build goes on", null, a
   t.key("t", "Enter");
   await t.until("the sign-in card opens", () => t.vis("signVeil"));
   t.eq("for a new account", t.text("svTitle"), "Create your account");
-  t.eq("what's free", t.text("svSub"), "Your first 3 builds are free. No card needed.");
+  t.eq("what's free", t.text("svSub"), "Free gives you 5 credits a day. No card needed.");
   t.ok("your own key is offered instead", t.vis("svOwn"));
   t.eq("no build yet", t.count("make"), 0);
   await t.wait(() => t.vis("siMail"));
@@ -105,38 +105,72 @@ PC.test("build", "Use your own AI key instead, from the sign-in card", null, asy
   t.eq("with the words typed", t.sent("make")[0].request, "A budget");
 });
 
-PC.test("build", "out of free builds: the out sheet", W => PCSTUB.signIn({ left: { builds: { low: 0, high: 0 } } }), async t => {
+PC.test("build", "out of credits on Free: the out sheet", W => PCSTUB.signIn({ credits: { left: 0.4 } }), async t => {
   t.type("t", "A budget");
   t.key("t", "Enter");
   await t.until("the out sheet opens", () => t.vis("outVeil"));
-  t.eq("its title", t.text("ouTitle"), "No free builds left today");
-  t.eq("when the next comes", t.text("ouWhen"), "Your next free build is ready at " + t.page("nextFree()") + ".");
+  t.eq("its title", t.text("ouTitle"), "No credits left");
+  t.eq("when more come", t.text("ouWhen"), "You get 5 more at " + t.page("nextFree()") + ".");
   t.ok("Get Pro", t.vis("ouPro") && t.text("ouPro") === "Get Pro · $15 a month");
+  t.eq("what Pro gives", t.text(t.$("ouPro").nextElementSibling), "100 credits a month.");
   t.ok("your own key and this computer", t.vis("ouKey") && t.vis("ouLocal"));
+  t.eq("their words", t.text("ouKey") + " / " + t.text("ouLocal"), "Use your own AI key / Use AI on this computer");
   t.eq("Wait for tomorrow", t.text("ouWait"), "Wait for tomorrow");
   t.eq("no build", t.count("make"), 0);
   t.click("ouPro");
   await t.until("Get Pro opens the checkout", () => t.count("pro_checkout") === 1);
   await t.until("and says so", () => t.text("ouMsg") === "The checkout is open in your browser. Pro shows here once it's paid.");
+  t.W.session.plan = "pro"; t.W.session.credits = PCSTUB.credits("pro");
+  window.dispatchEvent(new Event("focus"));
+  await t.until("back with credits, the sheet closes", () => !t.vis("outVeil"));
+  await t.until("and the build goes on", () => t.count("make") === 1);
+});
+
+PC.test("build", "one credit is enough to build", W => PCSTUB.signIn({ credits: { left: 1 } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.until("it builds", () => t.count("make") === 1);
+  t.ok("no out sheet", !t.vis("outVeil"));
+});
+
+PC.test("build", "Wait for tomorrow drops the build", W => PCSTUB.signIn({ credits: { left: 0 } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.wait(() => t.vis("outVeil"));
+  t.click("ouWait");
+  t.ok("the sheet closes", !t.vis("outVeil"));
+  t.W.session.credits.left = 5;
+  window.dispatchEvent(new Event("focus"));
+  await t.settle(150);
+  t.eq("nothing built", t.count("make"), 0);
+});
+
+PC.test("build", "out of credits on Pro: when more come, no Get Pro", W => PCSTUB.signIn({ plan: "pro", credits: { left: 0.8, renews_at: Date.now() + 5 * 86400000 } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.until("the out sheet opens", () => t.vis("outVeil"));
+  t.eq("its title", t.text("ouTitle"), "No credits left");
+  const back = t.page("dayWords")(t.W.session.credits.renews_at);
+  t.eq("when more come", t.text("ouWhen"), "You get 100 more on " + back + ".");
+  t.ok("no Get Pro", !t.vis("ouPro"));
+  t.eq("Not now", t.text("ouWait"), "Not now");
+});
+
+// A server from before credits: builds, as before.
+PC.test("build", "older server: out of free builds", W => PCSTUB.signIn({ credits: null, left: { builds: { low: 0, high: 0 } } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.until("the out sheet opens", () => t.vis("outVeil"));
+  t.eq("its title", t.text("ouTitle"), "No free builds left today");
+  t.eq("when the next comes", t.text("ouWhen"), "Your next free build is ready at " + t.page("nextFree()") + ".");
+  t.eq("no build", t.count("make"), 0);
   t.W.session.left.builds = { low: 30, high: 30 }; t.W.session.plan = "pro";
   window.dispatchEvent(new Event("focus"));
   await t.until("back with builds, the sheet closes", () => !t.vis("outVeil"));
   await t.until("and the build goes on", () => t.count("make") === 1);
 });
 
-PC.test("build", "Wait for tomorrow drops the build", W => PCSTUB.signIn({ left: { builds: { low: 0, high: 0 } } }), async t => {
-  t.type("t", "A budget");
-  t.key("t", "Enter");
-  await t.wait(() => t.vis("outVeil"));
-  t.click("ouWait");
-  t.ok("the sheet closes", !t.vis("outVeil"));
-  t.W.session.left.builds = { low: 1, high: 1 };
-  window.dispatchEvent(new Event("focus"));
-  await t.settle(150);
-  t.eq("nothing built", t.count("make"), 0);
-});
-
-PC.test("build", "out of Pro builds: when they come back, no Get Pro", W => PCSTUB.signIn({ plan: "pro", left: { builds: { low: 0, high: 0 } }, pro_builds: { left: 0, of: 30, period_end: Date.now() + 5 * 86400000 } }), async t => {
+PC.test("build", "older server: out of Pro builds, when they come back", W => PCSTUB.signIn({ plan: "pro", credits: null, left: { builds: { low: 0, high: 0 } }, pro_builds: { left: 0, of: 30, period_end: Date.now() + 5 * 86400000 } }), async t => {
   t.type("t", "A budget");
   t.key("t", "Enter");
   await t.until("the out sheet opens", () => t.vis("outVeil"));
@@ -144,7 +178,6 @@ PC.test("build", "out of Pro builds: when they come back, no Get Pro", W => PCST
   const back = new Date(t.W.session.pro_builds.period_end).toLocaleDateString([], { month: "long", day: "numeric" });
   t.eq("when they come back", t.text("ouWhen"), "They come back on " + back + ".");
   t.ok("no Get Pro", !t.vis("ouPro"));
-  t.eq("Not now", t.text("ouWait"), "Not now");
 });
 
 PC.test("build", "words typed while a build starts are kept", signedIn, async t => {
@@ -212,7 +245,15 @@ PC.test("build", "Escape closes the sign-in card, like its close", null, async t
   t.eq("the words stay", t.$("t").value, "A budget");
 });
 
-PC.test("build", "out of Pro builds with Pro set to end: no promise they come back", W => PCSTUB.signIn({ plan: "pro", cancels_at: Date.UTC(2027, 0, 9, 12), left: { builds: { low: 0, high: 0 } }, pro_builds: { left: 0, of: 30, period_end: Date.now() + 5 * 86400000 } }), async t => {
+PC.test("build", "out of credits with Pro set to end: no promise more come", W => PCSTUB.signIn({ plan: "pro", cancels_at: Date.UTC(2027, 0, 9, 12), credits: { left: 0 } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.until("the out sheet opens", () => t.vis("outVeil"));
+  const day = t.page("dayWords")(Date.UTC(2027, 0, 9, 12));
+  t.eq("when Pro ends, and what's after", t.text("ouWhen"), "Pro ends on " + day + ". After that, Free gives you 5 credits a day.");
+});
+
+PC.test("build", "older server: out of Pro builds with Pro set to end", W => PCSTUB.signIn({ plan: "pro", cancels_at: Date.UTC(2027, 0, 9, 12), credits: null, left: { builds: { low: 0, high: 0 } }, pro_builds: { left: 0, of: 30, period_end: Date.now() + 5 * 86400000 } }), async t => {
   t.type("t", "A budget");
   t.key("t", "Enter");
   await t.until("the out sheet opens", () => t.vis("outVeil"));

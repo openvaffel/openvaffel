@@ -48,7 +48,7 @@ PC.test("signin", "email, then the code, then signed in", null, async t => {
   await t.until("the name is saved", () => t.count("set_profile") === 1);
   await t.until("the card closes", () => !t.vis("signVeil"));
   await t.until("signed in from Settings, Our AI is set as with the button: home", () => t.vis("home") && !t.vis("setup"));
-  t.eq("the chip counts builds", t.text("pillText"), "Our AI · Free · 3 builds left today");
+  t.eq("the chip counts credits", t.text("pillText"), "Our AI · Free · 5 credits left");
   t.click("pill");
   await t.until("Settings show the account", () => t.text("acNow") === "ada@example.com");
   t.ok("with Sign out", t.vis("acOut"));

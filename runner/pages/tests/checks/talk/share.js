@@ -181,3 +181,10 @@ PC.test("talkshare", "a saved app's sheet that can't open says so", W => { W.tal
   t.click(hd());
   await t.until("says why", () => t.text("hint").startsWith("Couldn't share Earth and Moon."));
 });
+
+PC.test("talkshare", "the cost line names a model by its name, not its id", W => { W.talk = draft("done"); }, async t => {
+  const name = t.page("modelName");
+  t.eq("ours", name("openvaffel"), "OpenVaffel's model");
+  t.eq("from OpenRouter", ["openai/gpt-6.2-sol", "deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3"].map(name).join(" | "), "GPT-6.2 Sol | DeepSeek V4.1 Flash | GLM 5.3");
+  t.eq("the line", t.page("costLine")("openai/gpt-6.2-sol", 3, 0.444), "GPT-6.2 Sol · 3 min · $0.44");
+});

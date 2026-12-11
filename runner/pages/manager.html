@@ -28,6 +28,8 @@ textarea::placeholder{color:var(--faint)}
 .model .dot{width:7px;height:7px;background:var(--signal)}
 .model svg{opacity:.7}
 .msg{min-height:18px;margin-top:12px;color:var(--mute);font-size:13px;line-height:18px;text-align:center}.msg.bad{color:var(--bad)}
+/* The home line under the composer starts where the chip above it does. */
+#s{width:min(640px,100%);padding:0 18px;text-align:left}
 .ideas{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:min(640px,100%);margin:20px 0 0}
 .idea{padding:6px 12px;border:1px solid var(--line);border-radius:999px;color:var(--mute);font-size:13px;line-height:18px}
 .idea:hover{color:var(--fg);border-color:var(--faint)}
@@ -347,8 +349,8 @@ svg.av{border-radius:0}
         <div class="actx"><div class="dl" id="acNow"></div><div class="dm" id="ovLeft" hidden></div></div>
         <div class="acbtns"><button class="btn2" id="acName" hidden>Choose a name</button><button class="btn2" id="acIn" hidden>Sign in</button><button class="btn2" id="acNew" hidden>Create account</button><button class="btn2" id="acOut" hidden>Sign out</button><button class="btn2" id="acRetry" hidden>Try again</button></div></div>
       <div class="plans" id="plans" role="radiogroup" aria-label="Plan">
-        <div class="plan" data-plan="free" role="radio" aria-checked="true" tabindex="0"><i class="ring"></i><div class="tx"><b>Free</b><span id="planFree">3 builds to start, then 1 a day</span></div></div>
-        <div class="plan pro" data-plan="pro" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Pro · $15 a month</b><span id="planPro">30 builds a month</span></div><button class="manage" id="planManage" hidden>Manage</button></div>
+        <div class="plan" data-plan="free" role="radio" aria-checked="true" tabindex="0"><i class="ring"></i><div class="tx"><b>Free</b><span id="planFree">5 credits a day</span></div></div>
+        <div class="plan pro" data-plan="pro" role="radio" aria-checked="false" tabindex="-1"><i class="ring"></i><div class="tx"><b>Pro · $15 a month</b><span id="planPro">100 credits a month</span></div><button class="manage" id="planManage" hidden>Manage</button></div>
       </div>
       <div class="acfoot" id="acFoot" hidden><button class="acdel" id="acDel">Delete account…</button></div>
     </div>
@@ -409,11 +411,11 @@ svg.av{border-radius:0}
 </div></div>
 <div class="veil" id="outVeil" hidden><div class="sheet sm" aria-modal="true" role="dialog" aria-labelledby="ouTitle">
   <button class="x" id="ouClose" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
-  <h2 id="ouTitle">No free builds left today</h2>
+  <h2 id="ouTitle">No credits left</h2>
   <p class="sub" id="ouWhen"></p>
   <div class="stack">
     <button class="go wide" id="ouPro">Get Pro · $15 a month</button>
-    <div class="hint" style="text-align:center">30 builds a month.</div>
+    <div class="hint" style="text-align:center">100 credits a month.</div>
     <div class="hint" id="ouMsg"></div>
     <div class="buttons"><button class="btn2" id="ouKey">Use your own AI key</button><button class="btn2" id="ouLocal">Use AI on this computer</button></div>
   </div>
@@ -776,7 +778,7 @@ $("t").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposin
 // ---- Who builds the apps ---------------------------------------------------
 // OpenVaffel's model unless the person brings their own: a key, or a model on
 // this computer. Signing in comes when Build is pressed; price only when the
-// free builds run out. A switch takes effect only once the new source answers.
+// free credits run out. A switch takes effect only once the new source answers.
 let S = null;
 const OV = "openvaffel", STANDARD = "openvaffel", BEST = "openvaffel-best";
 const CLAUDE = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
@@ -790,7 +792,18 @@ const SUGGEST = {
 // Which service a pasted key is for, from how it starts.
 const KEY_SHAPES = [[/^sk-ant-/, "anthropic"], [/^sk-or-/, "openrouter"], [/^hf_/, "huggingface"], [/^gsk_/, "groq"], [/^fw_/, "fireworks"], [/^tgp_/, "together"]];
 const ORDER = ["anthropic", "openrouter", "huggingface", "together", "groq", "fireworks", "ollama", "lmstudio", "vllm"];
-const nice = m => CLAUDE[m] || String(m || "").split(":")[0].split("/").pop();
+// A model's name as people know it: Claude's and the suggested ones by
+// name, any other from its id ("openai/gpt-6.2-sol" is GPT-6.2 Sol).
+const LABELS = Object.fromEntries(Object.values(SUGGEST).flat().map(([id, label]) => [id, label]));
+const BRANDS = { deepseek: "DeepSeek", minimax: "MiniMax", gpt: "GPT", glm: "GLM", qwen: "Qwen" };
+const tidy = id => {
+  const words = String(id || "").split(":")[0].split("/").pop().split("-").filter(Boolean);
+  const out = words.map(w => BRANDS[w.toLowerCase()] || w.charAt(0).toUpperCase() + w.slice(1));
+  // GPT keeps its version joined ("GPT-6.2").
+  if (out.length > 1 && out[0] === "GPT" && /^\d/.test(out[1])) out.splice(0, 2, out[0] + "-" + out[1]);
+  return out.join(" ");
+};
+const nice = m => CLAUDE[m] || LABELS[m] || tidy(m);
 const prov = id => S && S.providers.find(p => p.id === id);
 const kindOf = p => p ? p.kind || "cloud" : null;
 const byOrder = (a, b) => (ORDER.indexOf(a.id) + 1 || 99) - (ORDER.indexOf(b.id) + 1 || 99);
@@ -801,10 +814,23 @@ const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;",
 function onEnterKeys(ids, go) { ids.forEach(id => $(id).addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(); } })); }
 // Who builds: OpenVaffel until something else is chosen.
 const source = () => !S || S.first_run ? OV : S.provider;
-// OpenVaffel builds left, as the account says (null: not known).
-function buildsLeft() {
+// What our AI has left, as the account says (null: not known). `credits`: what's
+// left in credits, from a server that counts them; null from an older one, which
+// counts builds (`low`, `high`, `of`, `ends`). `canBuild`: enough to start a build.
+function ourLeft() {
   const a = A && A.signed_in && A.account;
-  if (!(a && a.left && a.left.builds)) return null;
+  if (!a) return null;
+  const c = a.credits, num = x => typeof x === "number" && isFinite(x) ? x : null;
+  if (c && typeof c === "object" && num(c.left) !== null) {
+    const left = Math.max(0, c.left), pro = a.plan === "pro";
+    return { pro, canBuild: left >= 1, credits: { left, per: num(c.per) > 0 ? c.per : pro ? 100 : 5, renews: num(c.renews_at), best: c.best } };
+  }
+  const b = buildsLeft(a);
+  return b && Object.assign(b, { canBuild: !!b.high, credits: null });
+}
+// An older server's builds left (null: not known).
+function buildsLeft(a) {
+  if (!(a.left && a.left.builds)) return null;
   // Pro: the server's count of the period's builds (`pro_builds`), when it sends one.
   // Never fewer than none: a count past zero (builds still going when the
   // period's last one was taken) means none left.
@@ -823,19 +849,31 @@ const dayWords = ms => new Date(ms).toLocaleDateString([], { month: "long", day:
 // One number, never a range: the builds sure to be left (the server may allow one more).
 const count = b => String(b.low > 0 ? b.low : b.high);
 const builds = n => n + (n === "1" ? " build" : " builds");
-// Free builds come back each UTC day: the local time that happens.
+// Credits as people read them: one decimal below 10, whole from 10 up, always
+// rounded down (never more than there is); "1 credit" alone is singular
+// (core/src/account.rs `credits_words`).
+const credits = x => {
+  const n = Math.max(0, Number(x) || 0), s = String(n >= 10 ? Math.floor(n + 1e-9) : Math.floor((n + 1e-9) * 10) / 10);
+  return s === "1" ? "1 credit" : s + " credits";
+};
+// Free's credits come each UTC day: the local time that happens.
 function nextFree() {
   const d = new Date(), n = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
   return n.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
-const FREE = "Free · 3 builds to start, then 1 a day";
+// When Free's next credits come: the server's time when it says one still ahead.
+const freeAt = c => c && c.renews > Date.now() ? new Date(c.renews).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : nextFree();
+// When Pro's next credits come, if known ("12 Jan").
+const proAt = c => c && c.renews > Date.now() ? new Date(c.renews).toLocaleDateString([], { month: "short", day: "numeric" }) : "";
+const FREE = "Free · 5 credits a day";
 // The chip under the box: who builds, and who pays.
 function chipText() {
   const src = source(), p = prov(src);
   if (src === OV) {
-    const b = buildsLeft();
+    const b = ourLeft();
     if (!S || !S.signed_in) return FREE;
     if (!b) return "Our AI";
+    if (b.credits) return "Our AI · " + (b.pro ? "Pro" : "Free") + " · " + credits(b.credits.left) + " left";
     if (b.pro) return "Our AI · Pro · " + builds(count(b)) + " left this month";
     return b.high ? "Our AI · Free · " + builds(count(b)) + " left today" : "Our AI · No free builds left today";
   }
@@ -861,9 +899,12 @@ async function tryConnect(provider, model, key) {
   return { why, badKey: !!(r.ok && r.ok.bad_key) };
 }
 const connect = async (provider, model, key) => (await tryConnect(provider, model, key)).why;
-// OpenVaffel's model: the best one this account may use.
+// OpenVaffel's model: the best one this account may use (Pro's best, unless the
+// server says it isn't to be had now).
+// With credits Pro builds on the standard model too (the best costs about four times the credits); before credits, Pro got the best.
+const ovModel = b => b && b.pro && !b.credits ? BEST : STANDARD;
 async function connectOv() {
-  const pro = !!(buildsLeft() || {}).pro;
+  const pro = ovModel(ourLeft()) === BEST;
   let why = await connect(OV, pro ? BEST : STANDARD);
   if (why && pro) why = await connect(OV, STANDARD);
   return why;
@@ -887,9 +928,9 @@ async function build() {
       if (r.error) return sayRetry($("s"), r.error, build);
       A = r.ok; AErr = ""; drawAccount(); drawChip();
       if (!A.signed_in) { say($("s"), ""); await loadSettings(); pending = true; return openSign(resume); }
-      const b = buildsLeft();
-      if (b && !b.high) { say($("s"), ""); pending = true; return openOut(); }
-      const want = b && b.pro ? BEST : STANDARD;
+      const b = ourLeft();
+      if (b && !b.canBuild) { say($("s"), ""); pending = true; return openOut(); }
+      const want = ovModel(b);
       if (S.first_run || !S.ready || S.provider !== OV || S.build_model !== want) {
         const why = await connectOv();
         if (why) { if (!S.signed_in) { say($("s"), ""); pending = true; return openSign(resume); } return sayRetry($("s"), why, build); }
@@ -930,7 +971,7 @@ function svWords(step) {
   $("svTitle").textContent = { code: "Check your email", browser: "Finish in your browser", profile: "Choose a name" }[step] || (svNew ? "Create your account" : "Sign in");
   $("svSub").textContent = step === "code" ? "Enter the 6-digit code we sent to " + siEmailNow + "."
     : step === "browser" ? (build ? "Once you've signed in there, the build starts here." : "Once you've signed in there, come back here.")
-    : step === "profile" ? "It shows on apps you publish." : build ? "Your first 3 builds are free. No card needed." : "";
+    : step === "profile" ? "It shows on apps you publish." : build ? "Free gives you 5 credits a day. No card needed." : "";
   $("svSwap").hidden = step !== "pick" && step !== "email";
   $("svSwapQ").textContent = svNew ? "Already have an account?" : "New here?";
   $("svSwapGo").textContent = svNew ? "Sign in" : "Create an account";
@@ -938,15 +979,22 @@ function svWords(step) {
 // New or not, signing in goes the same way (a code, Google or Apple): only the words change.
 $("svSwapGo").onclick = () => { svNew = !svNew; svWords(siNow); };
 $("svOwn").onclick = () => { parkFrom($("svForm")); shut("signVeil"); openOwn("key"); };
-// Out of free builds: Pro, or the other ways on.
+// Out of credits (or, from an older server, builds): Pro, or the other ways on.
 function openOut() {
-  const pro = !!(buildsLeft() || {}).pro;
-  $("ouTitle").textContent = pro ? "No Pro builds left this month" : "No free builds left today";
-  const back = pro ? proBack(buildsLeft()) : "";
-  // Pro set to end: its builds don't come back; Free's daily one does.
+  const b = ourLeft() || {}, pro = !!b.pro, c = b.credits;
+  // Pro set to end: its credits don't come back; Free's daily ones do.
   const ends = pro && A && A.account && typeof A.account.cancels_at === "number" ? dayWords(A.account.cancels_at) : "";
-  $("ouWhen").textContent = ends ? "Pro ends on " + ends + ". After that, Free gives you 1 build a day."
-    : pro ? (back ? "They come back on " + back + "." : "They come back when your next month starts.") : "Your next free build is ready at " + nextFree() + ".";
+  if (c) {
+    const back = pro && c.renews > Date.now() ? dayWords(c.renews) : "";
+    $("ouTitle").textContent = "No credits left";
+    $("ouWhen").textContent = ends ? "Pro ends on " + ends + ". After that, Free gives you 5 credits a day."
+      : pro ? "You get " + c.per + " more " + (back ? "on " + back : "when your next month starts") + "." : "You get " + c.per + " more at " + freeAt(c) + ".";
+  } else {
+    const back = pro ? proBack(b) : "";
+    $("ouTitle").textContent = pro ? "No Pro builds left this month" : "No free builds left today";
+    $("ouWhen").textContent = ends ? "Pro ends on " + ends + ". After that, Free gives you 1 build a day."
+      : pro ? (back ? "They come back on " + back + "." : "They come back when your next month starts.") : "Your next free build is ready at " + nextFree() + ".";
+  }
   $("ouPro").hidden = $("ouPro").nextElementSibling.hidden = pro;
   $("ouWait").textContent = pro ? "Not now" : "Wait for tomorrow";
   $("ouMsg").textContent = ""; $("outVeil").hidden = false;
@@ -954,12 +1002,12 @@ function openOut() {
 $("ouPro").onclick = () => getPro($("ouPro"), $("ouMsg"));
 $("ouKey").onclick = () => { shut("outVeil"); openOwn("key"); };
 $("ouLocal").onclick = () => { shut("outVeil"); openOwn("local"); };
-// Back from the browser (a checkout): Pro, or builds again, lets the build go on.
+// Back from the browser (a checkout): Pro, or credits again, lets the build go on.
 window.addEventListener("focus", async () => {
   if ($("outVeil").hidden || !(A && A.signed_in)) return;
   await loadAccount();
-  const b = buildsLeft();
-  if (b && b.high && !$("outVeil").hidden) { shut("outVeil"); resume(); }
+  const b = ourLeft();
+  if (b && b.canBuild && !$("outVeil").hidden) { shut("outVeil"); resume(); }
 });
 // Your own key, or AI on this computer: the settings page with that card chosen
 // (`provider`: a key to paste again). A build that waits goes on after Continue.
@@ -1188,7 +1236,7 @@ function drawGo() {
   if (!S || $("setup").hidden) return;
   const done = S.first_run ? "Continue" : "Done", signed = A ? !!A.signed_in : !!S.signed_in;
   let label = done, get = false, again = false;
-  const wantPro = setCard === "ov" && plan === "pro" && !(buildsLeft() || {}).pro;
+  const wantPro = setCard === "ov" && plan === "pro" && !(ourLeft() || {}).pro;
   $("setGo").classList.toggle("gold", wantPro);
   // Signed out, Sign in and Create account are in the row; this one goes on with the card.
   if (setCard === "ov") label = !signed ? "Continue" : wantPro ? "Get Pro" : done;
@@ -1204,7 +1252,7 @@ $("setGo").onclick = async () => {
   if (setCard === "ov" && !(A ? A.signed_in : S.signed_in)) return openSign(async () => { await loadAccount(); if (!$("setup").hidden && setCard === "ov") $("setGo").click(); }, "account");
   if (setCard === "local" && !olPick) return findLocal();
   // Pro picked on Free: the checkout, in the browser.
-  if (setCard === "ov" && plan === "pro" && !(buildsLeft() || {}).pro) return getPro($("setGo"), $("cs"));
+  if (setCard === "ov" && plan === "pro" && !(ourLeft() || {}).pro) return getPro($("setGo"), $("cs"));
   goBusy = true; drawGo();
   let ok = false;
   try { ok = setCard === "ov" ? await useOv() : setCard === "key" ? await (($("okKey").value.trim() || !kSel) ? addKey() : useKey()) : await useLocal(); }
@@ -1213,7 +1261,7 @@ $("setGo").onclick = async () => {
 };
 // Our AI: the best model this account may use.
 async function useOv() {
-  const want = (buildsLeft() || {}).pro ? BEST : STANDARD;
+  const want = ovModel(ourLeft());
   if (source() === OV && S.ready && S.build_model === want) return true;
   say($("cs"), "Getting ready…");
   const why = await connectOv();
@@ -1525,9 +1573,9 @@ async function loadAccount() {
   if (!$("setup").hidden) drawCards();
 }
 const who = a => a.name ? a.name + (a.handle ? " (@" + a.handle + ")" : "") : a.email;
-// Our AI's details on the settings page: who's signed in and the builds left, or how to start.
+// Our AI's details on the settings page: who's signed in and what's left, or how to start.
 function drawAccount() {
-  const on = !!(A && A.signed_in), a = on ? A.account : null, b = on && buildsLeft();
+  const on = !!(A && A.signed_in), a = on ? A.account : null, b = on && ourLeft(), c = b && b.credits;
   $("acNow").textContent = on ? (a.email || who(a)) : AErr ? "Our AI can't be reached right now." : "Not signed in";
   $("acAv").hidden = !on; if (on) $("acAv").textContent = ((a.name || a.email || "?").trim()[0] || "?").toUpperCase();
   // The plans: Free and Pro as cards. On Pro, Pro is the one, with what's left.
@@ -1537,10 +1585,15 @@ function drawAccount() {
   $("acIn").hidden = $("acNew").hidden = on || !!AErr;
   // Signed in, the plan cards say what's left.
   $("ovLeft").textContent = "To build with our AI."; $("ovLeft").hidden = on || !!AErr;
-  $("planFree").textContent = on && b && !pro ? (b.high ? builds(count(b)) + " left today" : "None left today · next one at " + nextFree()) : "3 builds to start, then 1 a day";
+  // Fewer than one left: when the next come, as Build would say.
+  $("planFree").textContent = !(on && b && !pro) ? "5 credits a day"
+    : c ? credits(c.left) + " left · " + c.per + " more " + (c.left >= 1 ? "a day" : "at " + freeAt(c))
+    : b.high ? builds(count(b)) + " left today" : "None left today · next one at " + nextFree();
   // Pro set to cancel says when it ends; Manage (Paddle's portal) is on Pro's card.
-  const ends = pro && typeof a.cancels_at === "number" ? " · Pro ends on " + dayWords(a.cancels_at) : "";
-  $("planPro").textContent = pro ? proLeft(b) + ends : "30 builds a month";
+  const ends = pro && typeof a.cancels_at === "number" ? "Pro ends on " + dayWords(a.cancels_at) : "";
+  $("planPro").textContent = !pro ? "100 credits a month"
+    : c ? credits(c.left) + " left · " + (ends || (proAt(c) ? c.per + " more on " + proAt(c) : c.per + " more each month"))
+    : proLeft(b) + (ends ? " · " + ends : "");
   $("planManage").hidden = !pro;
   for (const c of $("plans").children) {
     const on2 = c.dataset.plan === plan;
@@ -1559,7 +1612,7 @@ $("acIn").onclick = () => signFromRow(false);
 $("acNew").onclick = () => signFromRow(true);
 // Picking a plan only shows it; the button below gets it (Get Pro).
 function pickPlan(v) {
-  if (goBusy || ((buildsLeft() || {}).pro && v === "free")) return;
+  if (goBusy || ((ourLeft() || {}).pro && v === "free")) return;
   plan = v; say($("cs"), ""); drawAccount();
 }
 for (const c of $("plans").children) {
@@ -1605,7 +1658,7 @@ function askDelete() {
   if (goBusy || !(A && A.signed_in)) return;
   $("delMsg").className = "hint"; $("delMsg").textContent = ""; $("delManage").hidden = true;
   // Pro set to end: the time still paid for goes with the account.
-  const a = A.account || {}, b = buildsLeft();
+  const a = A.account || {}, b = ourLeft();
   const left = b && b.pro && typeof a.cancels_at === "number" ? " Your Pro, paid until " + dayWords(a.cancels_at) + ", ends now too." : "";
   $("delSub").textContent = DEL_SUB + left;
   $("delGo").disabled = $("delCancel").disabled = false; $("delVeil").hidden = false; $("delCancel").focus();

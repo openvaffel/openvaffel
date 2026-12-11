@@ -95,7 +95,7 @@ PC.test("ownkey", "saved keys are cards, the one in use marked", twoKeys, async 
   await t.until("Done tries it with the saved key", () => t.count("connect") === 1);
   t.eq("what's sent", JSON.stringify(t.sent("connect")[0]), JSON.stringify({ op: "connect", provider: "openrouter", model: "deepseek/deepseek-v4.1-flash", key: "" }));
   await t.until("then home", () => t.vis("home"));
-  t.eq("OpenRouter builds now", t.text("pillText"), "Your OpenRouter key · deepseek-v4.1-flash");
+  t.eq("OpenRouter builds now, the model by its name", t.text("pillText"), "Your OpenRouter key · DeepSeek V4.1 Flash");
 });
 
 PC.test("ownkey", "another model for the key in use is saved as it is", twoKeys, async t => {
@@ -139,7 +139,7 @@ PC.test("ownkey", "Remove asks, then removes; the key in use hands over to our A
   t.eq("says what happened", t.text("cs"), "Your Anthropic key is removed. Our AI builds your apps now.");
   t.eq("our AI builds", t.W.provider, "openvaffel");
   t.click("pBack");
-  t.eq("the chip says so", t.text("pillText"), "Free · 3 builds to start, then 1 a day");
+  t.eq("the chip says so", t.text("pillText"), "Free · 5 credits a day");
 });
 
 PC.test("ownkey", "removing a key not in use switches nothing", twoKeys, async t => {
@@ -180,4 +180,11 @@ PC.test("ownkey", "the remove sheet can't be cancelled while it removes", twoKey
   t.eq("one removal only", t.count("key_remove"), 1);
   PCSTUB.release("key_remove");
   await t.until("then it closes", () => !t.vis("rmVeil"));
+});
+
+PC.test("ownkey", "a model not in the list is named from its id", W => { W.keys.add("openrouter"); W.provider = "openrouter"; W.build_model = "openai/gpt-6.2-sol"; }, async t => {
+  await t.until("the chip", () => t.text("pillText").startsWith("Your OpenRouter key"));
+  t.eq("GPT-6.2 Sol", t.text("pillText"), "Your OpenRouter key · GPT-6.2 Sol");
+  t.eq("each name tidied", ["deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.4", "minimax/minimax-m4", "moonshotai/kimi-k3.1-pro", "x:y"].map(m => t.page("nice")(m)).join(" | "),
+    "DeepSeek V4.1 Flash 1017 | GLM 5.4 | MiniMax M4 | Kimi K3.1 Pro | X");
 });

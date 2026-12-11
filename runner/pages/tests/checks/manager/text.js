@@ -44,7 +44,23 @@ PC.test("text", "plain words, signed out, through every sheet", W => { PCSTUB.fi
   plain(t, "a shared app's sheet");
 });
 
-PC.test("text", "plain words, signed in, with uncertain counts", W => { PCSTUB.signIn({ plan: "pro", left: { builds: { low: 40, high: 50 } }, pro_builds: { left: null, of: 30, best_left: 3, best_of: 10, next_model: "openvaffel-best" } }); W.keys.add("anthropic"); }, async t => {
+PC.test("text", "plain words, signed in on Pro, in credits", W => { PCSTUB.signIn({ plan: "pro", credits: { left: 82.7 } }); W.keys.add("anthropic"); }, async t => {
+  await t.until("the step happens", () => t.text("pillText").startsWith("Our AI · Pro"));
+  plain(t, "home on Pro");
+  t.eq("whole credits from 10 up", t.text("pillText"), "Our AI · Pro · 82 credits left");
+  t.click("pill");
+  await t.until("the step happens", () => t.vis("setup") && t.text("acNow") === "ada@example.com");
+  plain(t, "settings on Pro");
+});
+
+PC.test("text", "plain words, out of credits", W => PCSTUB.signIn({ credits: { left: 0.2 } }), async t => {
+  t.type("t", "A budget");
+  t.key("t", "Enter");
+  await t.until("the step happens", () => t.vis("outVeil"));
+  plain(t, "the out sheet");
+});
+
+PC.test("text", "plain words, signed in, with uncertain counts", W => { PCSTUB.signIn({ plan: "pro", credits: null, left: { builds: { low: 40, high: 50 } }, pro_builds: { left: null, of: 30, best_left: 3, best_of: 10, next_model: "openvaffel-best" } }); W.keys.add("anthropic"); }, async t => {
   await t.until("the step happens", () => t.text("pillText").startsWith("Our AI · Pro"));
   plain(t, "home on Pro");
   t.eq("the sure number, once", t.text("pillText"), "Our AI · Pro · 40 builds left this month");

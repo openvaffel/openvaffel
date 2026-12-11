@@ -217,6 +217,16 @@ pub fn sees_images(model: &str) -> bool {
     )
 }
 
+/// What a call to OpenVaffel's model cost in credits, as its usage says
+/// (`openvaffel_credits`): a number 0 or more, else None (a server from
+/// before credits, or something unreadable).
+pub fn credits_of(usage: &Value) -> Option<f64> {
+    usage
+        .get("openvaffel_credits")
+        .and_then(Value::as_f64)
+        .filter(|c| c.is_finite() && *c >= 0.0)
+}
+
 pub fn cost((i, o): (f64, f64), u: &Value) -> f64 {
     let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0) as f64 / 1e6;
     // Cached input is billed by some providers at a discount; count it at
@@ -537,6 +547,10 @@ impl Oai {
         if let Some(c) = usage.get("cost").filter(|c| c.is_number()) {
             counted["cost"] = c.clone();
         }
+        // What the call cost in credits, from OpenVaffel's own model only.
+        if let Some(c) = self.is_account().then(|| credits_of(&usage)).flatten() {
+            counted["openvaffel_credits"] = json!(c);
+        }
         let usage = counted;
         Ok(Turn {
             content,
@@ -697,6 +711,54 @@ mod tests {
     }
 
     #[test]
+    fn a_calls_credits_are_read_from_openvaffels_model_only() {
+        // The pure read: a number 0 or more, else none.
+        assert_eq!(
+            credits_of(&json!({ "openvaffel_credits": 0.437 })),
+            Some(0.437)
+        );
+        assert_eq!(credits_of(&json!({ "openvaffel_credits": 0 })), Some(0.0));
+        for odd in [
+            json!({}),
+            json!({ "openvaffel_credits": null }),
+            json!({ "openvaffel_credits": "0.4" }),
+            json!({ "openvaffel_credits": -1 }),
+            Value::Null,
+        ] {
+            assert_eq!(credits_of(&odd), None, "{odd}");
+        }
+
+        use crate::account::test_server::serve;
+        let with = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"openvaffel_credits\":0.437}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let without = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let (base, _seen) = serve(vec![
+            (200, "text/event-stream", with.into()),
+            (200, "text/event-stream", without.into()),
+            (200, "text/event-stream", with.into()),
+        ]);
+        let body =
+            json!({ "model": "openvaffel", "messages": [{ "role": "user", "content": "hi" }] });
+        let ours = Oai::for_account(format!("{base}/v1"), "ab".repeat(32), "openvaffel", "b");
+        let t = ours.turn(body.clone(), &mut |_| Ok(())).unwrap();
+        assert_eq!(t.usage["openvaffel_credits"], json!(0.437));
+        // A server from before credits: no count, never "0".
+        let t = ours.turn(body.clone(), &mut |_| Ok(())).unwrap();
+        assert!(t.usage.get("openvaffel_credits").is_none());
+        // Some other server saying it doesn't make it OpenVaffel's.
+        let mine = Oai::new(format!("{base}/v1"), "key".into(), "m");
+        let t = mine.turn(body, &mut |_| Ok(())).unwrap();
+        assert!(t.usage.get("openvaffel_credits").is_none());
+    }
+
+    #[test]
     fn openvaffels_model_gets_each_builds_id_and_its_refusals_in_words() {
         use crate::account::test_server::serve;
         let sse = concat!(
@@ -743,7 +805,7 @@ mod tests {
         let e = ours.turn(body, &mut |_| Ok(())).err().unwrap().to_string();
         assert_eq!(
             e,
-            "Free builds are taken for today. Get Pro, or use your own key."
+            "Free use is at today's limit for everyone. Get Pro, or use your own key."
         );
     }
 

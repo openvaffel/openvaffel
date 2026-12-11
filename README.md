@@ -12,8 +12,9 @@ https://github.com/user-attachments/assets/5ff544c2-524e-4947-a73e-48eabcb872ff
 
 Choose who builds your apps:
 
-- **Our AI.** Sign in with Google, Apple or an email code. Free: 3 builds to
-  start, then 1 a day. Pro: $15 a month for 30 builds.
+- **Our AI.** Sign in with Google, Apple or an email code. Free: 5 credits a
+  day, carried over up to 30. Pro: $15 a month for 100 credits. A new app
+  takes about 5 credits.
 - **Your own AI key.** Claude with an Anthropic key, GPT, Gemini and many more
   through OpenRouter, or open models through Hugging Face, Together, Groq or
   Fireworks. You pay the provider; no account with us. You see what an app will
