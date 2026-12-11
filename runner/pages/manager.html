@@ -397,6 +397,7 @@ svg.av{border-radius:0}
   <div id="shCode" hidden><div class="tabs" id="shTabs"></div><pre id="shSrc"></pre></div>
   <div class="row2"><button class="go" id="shInstall">Save as App</button><span class="back" id="shShow" role="button" tabindex="0">Show code</span><span class="grow"></span><span class="back" id="shCancel" role="button" tabindex="0">Cancel</span></div>
   <div class="msg" id="shMsg" style="text-align:left;min-height:0"></div>
+  <div id="shSign"></div>
 </div></div>
 <div class="veil" id="signVeil" hidden><div class="sheet auth" aria-modal="true" role="dialog" aria-labelledby="svTitle">
   <button class="x" id="svClose" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
@@ -1754,6 +1755,7 @@ window.__shared = async () => {
   nextLink();
 };
 async function nextShared() {
+  parkFrom($("shSign"));
   const file = shFile = shQueue.shift() || null; $("shareVeil").hidden = !file; if (!file) return;
   // Nothing of the last file stays, and Save waits for this one's details.
   $("shMsg").className = "msg"; $("shMsg").textContent = ""; $("shCode").hidden = true; $("shInstall").disabled = true; $("shShow").textContent = "Show code";
@@ -1776,6 +1778,13 @@ $("shInstall").onclick = async () => {
   const file = shFile, r = await run({ op: "share_install", file, name: $("shName").value.trim() });
   if (file !== shFile) { if (!r.error) load(); return; }
   if (r.error) { $("shMsg").className = "msg bad"; $("shMsg").textContent = r.error; $("shInstall").disabled = false; return; }
+  // Getting an app needs an account: sign in here, then Save again by itself.
+  if (r.ok && r.ok.needs_sign_in) {
+    A = { signed_in: false }; $("shMsg").textContent = "";
+    signIn($("shSign"), () => { if (shFile !== file) return; $("shInstall").disabled = false; $("shInstall").click(); },
+      "pick", ["Sign in to save " + ($("shName").value.trim() || "this app"), "It's free."]);
+    return;
+  }
   load(); nextShared();
 };
 $("shName").addEventListener("keydown", e => { if (e.key === "Enter") $("shInstall").click(); });

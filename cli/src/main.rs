@@ -344,6 +344,10 @@ summary: {}", f.summary);
         ["share-export", app] => println!("{}", helper::share_export(&make::find(app)?, &paths::root())?),
         ["share", app, dir] => println!("{}", openvaffel_core::share::export(&make::find(app)?, Some(std::path::Path::new(dir)))?.display()),
         ["import", file] => {
+            use openvaffel_core::account;
+            if !account::may_get(&account::Server::current()?, &account::Keychain)? {
+                anyhow::bail!("Getting apps needs an account. Sign in in OpenVaffel's window first.");
+            }
             let r = openvaffel_core::share::open(std::path::Path::new(file))?;
             let info = openvaffel_core::share::install(&r, &r.name.clone())?;
             println!("installed: {}", info.installed.map(|p| p.display().to_string()).unwrap_or_default());
