@@ -186,5 +186,5 @@ PC.test("ownkey", "a model not in the list is named from its id", W => { W.keys.
   await t.until("the chip", () => t.text("pillText").startsWith("Your OpenRouter key"));
   t.eq("GPT-6.2 Sol", t.text("pillText"), "Your OpenRouter key · GPT-6.2 Sol");
   t.eq("each name tidied", ["deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.4", "minimax/minimax-m4", "moonshotai/kimi-k3.1-pro", "x:y"].map(m => t.page("nice")(m)).join(" | "),
-    "DeepSeek V4.1 Flash 1017 | GLM-5.4 | MiniMax M4 | Kimi K3.1 Pro | X");
+    "DeepSeek V4.1 Flash 1017 | GLM 5.4 | MiniMax M4 | Kimi K3.1 Pro | X");
 });

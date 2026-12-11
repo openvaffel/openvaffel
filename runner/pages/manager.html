@@ -799,8 +799,8 @@ const BRANDS = { deepseek: "DeepSeek", minimax: "MiniMax", gpt: "GPT", glm: "GLM
 const tidy = id => {
   const words = String(id || "").split(":")[0].split("/").pop().split("-").filter(Boolean);
   const out = words.map(w => BRANDS[w.toLowerCase()] || w.charAt(0).toUpperCase() + w.slice(1));
-  // GPT and GLM keep their version joined ("GPT-6.2").
-  if (out.length > 1 && /^(GPT|GLM)$/.test(out[0]) && /^\d/.test(out[1])) out.splice(0, 2, out[0] + "-" + out[1]);
+  // GPT keeps its version joined ("GPT-6.2").
+  if (out.length > 1 && out[0] === "GPT" && /^\d/.test(out[1])) out.splice(0, 2, out[0] + "-" + out[1]);
   return out.join(" ");
 };
 const nice = m => CLAUDE[m] || LABELS[m] || tidy(m);

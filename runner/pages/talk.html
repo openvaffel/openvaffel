@@ -253,7 +253,16 @@ const sumHtml = (key, text) => {
   return `<p class="summary zoom" data-zoom="${key}" role="button" tabindex="0" aria-expanded="false">${prose(f)} <span class="more">More</span></p>`;
 };
 
-const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || String(id).split(":")[0].split("/").pop();
+// A model's name as people know it (as the main window names it): any
+// other from its id, so "openai/gpt-6.2-sol" is GPT-6.2 Sol.
+const BRANDS = { deepseek: "DeepSeek", minimax: "MiniMax", gpt: "GPT", glm: "GLM", qwen: "Qwen" };
+const tidyModel = id => {
+  const words = String(id || "").split(":")[0].split("/").pop().split("-").filter(Boolean);
+  const out = words.map(w => BRANDS[w.toLowerCase()] || w.charAt(0).toUpperCase() + w.slice(1));
+  if (out.length > 1 && out[0] === "GPT" && /^\d/.test(out[1])) out.splice(0, 2, out[0] + "-" + out[1]);
+  return out.join(" ");
+};
+const modelName = id => ({ "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5", openvaffel: "OpenVaffel's model", "openvaffel-best": "OpenVaffel's best model" })[id] || tidyModel(id);
 let chosenName = null;
 // When Save as App was chosen (ms), so a save that failed after it
 // (making.json's `save_error`) gives the choice back.
