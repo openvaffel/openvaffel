@@ -67,6 +67,8 @@ export interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
   prompt_tokens_details?: { cached_tokens?: number } | null;
+  /** What the provider says the call cost, in dollars (OpenRouter's `usage.cost`). */
+  cost?: number;
 }
 
 /**
@@ -137,6 +139,9 @@ const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(
 
 /** A call's cost in millionths of a dollar: at the long-context prices if its prompt is long enough for them. */
 export function costOf(t: Tier, u: Usage): number {
+  // What the provider charged, when it says: it knows its own discounts
+  // (a cache it didn't apply, thinking it doesn't count as tokens).
+  if (typeof u.cost === 'number' && Number.isFinite(u.cost) && u.cost >= 0) return Math.ceil(u.cost * 1_000_000);
   const input = count(u.prompt_tokens);
   const cached = Math.min(input, count(u.prompt_tokens_details?.cached_tokens));
   const out = count(u.completion_tokens);

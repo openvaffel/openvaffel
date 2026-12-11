@@ -30,6 +30,11 @@ describe('long-context prices', () => {
     );
     // A tier with no long-context prices stays flat.
     expect(costOf(best!, { prompt_tokens: 200_000, completion_tokens: 0 })).toBe(800_000);
+    // The provider's own charge wins, rounded up to a millionth of a dollar; a negative or odd one is ignored.
+    expect(costOf(std!, { prompt_tokens: 99_999, completion_tokens: 1000, cost: 0.4441234 })).toBe(444_124);
+    expect(costOf(std!, { prompt_tokens: 10, completion_tokens: 0, cost: 0 })).toBe(0);
+    expect(costOf(std!, { prompt_tokens: 1000, completion_tokens: 0, cost: -1 })).toBe(Math.ceil(1000 * 0.1));
+    expect(costOf(std!, { prompt_tokens: 1000, completion_tokens: 0, cost: Infinity })).toBe(Math.ceil(1000 * 0.1));
   });
 
   it('holds a request that could be long at the dearer prices', () => {

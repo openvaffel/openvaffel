@@ -416,7 +416,8 @@ export async function relay(
     }
     if (!isObject(event)) return DROP;
     const out = rewrite(event);
-    if (isObject(out.usage)) usage = out.usage as Usage;
+    // The cost stays here: it is the provider's charge, not the caller's.
+    if (isObject(out.usage)) usage = { ...(out.usage as Usage), cost: costIn(event.usage) };
     for (const c of (out.choices as { delta?: Record<string, unknown> }[] | undefined) ?? []) {
       const d = c.delta ?? {};
       const calls = (d.tool_calls as { function?: { arguments?: string } }[] | undefined) ?? [];
@@ -469,3 +470,6 @@ export const models = (env: Env, account: Account, now: number): Response =>
       .filter((t) => !t.pro || isPro(account, now))
       .map((t) => ({ id: t.name, object: 'model', owned_by: 'openvaffel' })),
   });
+
+/** The provider's charge for a call (OpenRouter's `usage.cost`, in dollars), if it says. */
+const costIn = (u: unknown): number | undefined => (isObject(u) && typeof u.cost === 'number' ? u.cost : undefined);
